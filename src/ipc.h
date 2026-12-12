@@ -1,0 +1,80 @@
+#ifndef MP_IPC_H
+#define MP_IPC_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+/* MangoWM IPC client.
+ *
+ * Connects to the compositor's AF_UNIX socket (path from
+ * MANGO_INSTANCE_SIGNATURE env var). Supports one-shot "get" commands and
+ * persistent "watch" streams that push JSON lines on events.
+ */
+
+/* A tag entry from "get all-tags" / watch stream. */
+typedef struct {
+    int index;
+    bool is_active;
+    bool is_urgent;
+    char layout[16];
+    int client_count;
+} IpcTag;
+
+/* A monitor entry from "get all-monitors". */
+typedef struct {
+    char name[64];
+    bool active;
+    int x, y, width, height;
+    int scale;
+    int tag_num;
+    int hide_clients;
+    char layout_symbol[16];
+    IpcTag tags[32];
+    int tag_count;
+    int active_tags[32];
+    int active_tag_count;
+} IpcMonitor;
+
+/* A client entry from "get all-clients". */
+typedef struct {
+    int id;
+    int pid;
+    char title[256];
+    char appid[128];
+    char monitor[64];
+    int tags[32];
+    int tag_count;
+    bool is_focused;
+    bool is_visible;
+    bool is_urgent;
+    bool is_floating;
+    bool is_fullscreen;
+    bool is_minimized;
+} IpcClient;
+
+/* IPC connection state. */
+typedef struct Ipc Ipc;
+
+/* Create an IPC connection. Returns NULL on failure. */
+Ipc *ipc_new(void);
+void ipc_free(Ipc *ipc);
+
+/* One-shot: send a command, read the full JSON response into *out (malloc'd).
+ * Returns true on success. */
+bool ipc_query(Ipc *ipc, const char *cmd, char **out);
+
+/* Dispatch a function call (e.g. "view,2"). Returns true on success. */
+bool ipc_dispatch(Ipc *ipc, const char *func_and_args);
+
+/* Start watching a stream (e.g. "watch all-tags"). The callback is invoked
+ * for each JSON line received. Returns true on success. */
+bool ipc_watch(Ipc *ipc, const char *stream,
+               void (*cb)(const char *json, void *userdata), void *userdata);
+
+/* Parse helpers: extract monitors/clients/tags from JSON strings.
+ * These use a minimal JSON walker (no external dep). */
+bool ipc_parse_monitors(const char *json, IpcMonitor *out, int max, int *count);
+bool ipc_parse_clients(const char *json, IpcClient *out, int max, int *count);
+bool ipc_parse_tags(const char *json, IpcMonitor *out, int max, int *count);
+
+#endif /* MP_IPC_H */

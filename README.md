@@ -123,16 +123,19 @@ falls back to the socket in `$XDG_RUNTIME_DIR`.
 
 ## Packaging
 
-A `PKGBUILD` is included. The package source is the release tarball produced by
-`make dist`, so build it as:
+A `PKGBUILD` is included. Build the package with:
 
 ```sh
-make dist
-makepkg -f
+make pkg
 ```
 
-The resulting package installs `/usr/bin/mangowm-panel` plus the default
-config and Lua modules under `/usr/share/mangowm-panel/`.
+This creates the release tarball, packages it in `.package/` (a separate
+directory, because `makepkg` extracts sources into `./src` and that would
+collide with this project's `src/` directory) and copies the resulting
+`mangowm-panel-<version>-<rel>-<arch>.pkg.tar.zst` next to the Makefile.
+
+The package installs `/usr/bin/mangowm-panel` plus the default config and Lua
+modules under `/usr/share/mangowm-panel/`.
 
 ## License
 

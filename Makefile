@@ -55,4 +55,13 @@ dist: clean
 	tar -czf $(BIN)-$(VERSION).tar.gz $(BIN)-$(VERSION)
 	rm -rf $(BIN)-$(VERSION)
 
-.PHONY: all clean install uninstall dist
+# Build the Arch package. makepkg extracts sources into ./src, which would
+# collide with this project's own src/ directory, so package in a subdirectory.
+pkg: dist
+	rm -rf .package
+	mkdir -p .package
+	cp PKGBUILD $(BIN)-$(VERSION).tar.gz .package/
+	cd .package && makepkg -f
+	cp .package/*.pkg.tar.zst .
+
+.PHONY: all clean install uninstall dist pkg

@@ -1,12 +1,13 @@
 # Maintainer: mangowm-panel contributors
 pkgname=mangowm-panel
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
-pkgdesc='Lightweight Wayland status bar for MangoWM, written in C with Lua scripting'
+pkgdesc='Lightweight Wayland status bar for MangoWM, written in C'
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('wayland' 'cairo' 'pango' 'lua53')
-makedepends=('make' 'gcc')
+optdepends=('curl: weather widget' 'librsvg: SVG icons and wallpapers')
+depends=('wayland' 'cairo' 'pango' 'gdk-pixbuf2' 'dbus')
+makedepends=('make' 'gcc' 'pkgconf')
 options=(!debug)
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')

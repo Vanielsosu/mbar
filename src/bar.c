@@ -1,0 +1,581 @@
+/* bar.c — one layer-shell bar per (BarCfg, output) with widget layout,
+ * state refresh, pointer routing and drop-down popups. */
+
+#include "bar.h"
+
+#include <linux/input.h>
+#include <wayland-client-protocol.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <cairo/cairo.h>
+#include <pango/pangocairo.h>
+
+#include "render.h"
+#include "wayland.h"
+#include "widget.h"
+#include "widgets/widget_int.h"
+
+#define MAX_BAR_WIDGETS 48
+
+struct Bar {
+    const Config *cfg;
+    BarCfg bcfg;
+    char output_name[64];
+
+    Wl *wl;
+    WlSurface *surface;
+    Ipc *ipc;
+    BarState state;
+    char monitor_name[64];
+
+    Widget *widgets[MAX_BAR_WIDGETS];
+    int nwidgets;
+    int nleft;      /* first nleft entries are the left section */
+
+    cairo_surface_t *cs;
+    cairo_t *cr;
+    PangoLayout *layout;
+    PangoFontDescription *font;
+    PangoFontDescription *icon_font;
+    int width, height;
+    bool configured;
+    bool dirty;
+
+    /* drop-down */
+    struct {
+        WlSurface *surface;
+        cairo_surface_t *cs;
+        cairo_t *cr;
+        PangoLayout *layout;
+        Widget *owner;
+        int w, h;
+        bool open;
+        long long close_at;
+    } dd;
+
+    /* auto-hide */
+    bool autohide;
+    bool hidden;
+    long long hide_at;
+    long long last_inside;
+};
+
+/* ------------------------------------------------------------------ */
+/* Accessors used by widgets                                           */
+/* ------------------------------------------------------------------ */
+
+const Config *bar_config(Bar *bar) { return bar->cfg; }
+Ipc *bar_ipc(Bar *bar) { return bar->ipc; }
+cairo_t *bar_cairo(Bar *bar) { return bar->cr; }
+PangoLayout *bar_layout(Bar *bar) { return bar->layout; }
+PangoFontDescription *bar_font(Bar *bar) { return bar->font; }
+PangoFontDescription *bar_icon_font(Bar *bar) { return bar->icon_font; }
+int bar_width(Bar *bar) { return bar->width; }
+int bar_height(Bar *bar) { return bar->height; }
+const BarState *bar_state(Bar *bar) { return &bar->state; }
+void bar_request_redraw(Bar *bar) { if (bar) bar->dirty = true; }
+void bar_redraw(Bar *bar) { if (bar) bar->dirty = true; }
+bool bar_configured(Bar *bar) { return bar && bar->configured; }
+bool bar_dropdown_is_open(Bar *bar) { return bar && bar->dd.open; }
+
+/* ------------------------------------------------------------------ */
+/* Rendering                                                           */
+/* ------------------------------------------------------------------ */
+
+static void bar_compute_layout(Bar *bar) {
+    int pad = bar->bcfg.padding;
+    int spacing = bar->bcfg.spacing;
+    int x = pad;
+
+    /* left section */
+    for (int i = 0; i < bar->nleft; i++) {
+        Widget *w = bar->widgets[i];
+        int mw = w->ops->measure ? w->ops->measure(w, bar->height) : 0;
+        if (mw < w->width_min) mw = w->width_min;
+        w->width = mw;
+        w->x = x;
+        x += mw + spacing;
+    }
+    /* centre section */
+    int total = 0;
+    for (int i = bar->nleft; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (!w->align_center) continue;
+        int mw = w->ops->measure ? w->ops->measure(w, bar->height) : 0;
+        if (mw < w->width_min) mw = w->width_min;
+        w->width = mw;
+        total += mw + spacing;
+    }
+    if (total > 0) total -= spacing;
+    int cx = (bar->width - total) / 2;
+    for (int i = bar->nleft; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (!w->align_center) continue;
+        w->x = cx;
+        cx += w->width + spacing;
+    }
+    /* right section */
+    x = bar->width - pad;
+    for (int i = bar->nwidgets - 1; i >= bar->nleft; i--) {
+        Widget *w = bar->widgets[i];
+        if (w->align_center) continue;
+        int mw = w->ops->measure ? w->ops->measure(w, bar->height) : 0;
+        if (mw < w->width_min) mw = w->width_min;
+        w->width = mw;
+        x -= mw;
+        w->x = x;
+        x -= spacing;
+    }
+}
+
+static void bar_draw_content(Bar *bar) {
+    bar_compute_layout(bar);
+
+    cairo_set_operator(bar->cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(bar->cr, 0, 0, 0, 0);
+    cairo_paint(bar->cr);
+    cairo_set_operator(bar->cr, CAIRO_OPERATOR_OVER);
+
+    double r = 0.12, g = 0.10, b = 0.08, a = 0.90;
+    if (!parse_color(bar->bcfg.background, &r, &g, &b, &a))
+        parse_color("#201b14e6", &r, &g, &b, &a);
+    cairo_set_source_rgba(bar->cr, r, g, b, a);
+    cairo_rectangle(bar->cr, 0, 0, bar->width, bar->height);
+    cairo_fill(bar->cr);
+
+    for (int i = 0; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        w->height = bar->height;
+        if (w->ops->draw)
+            w->ops->draw(w, bar->cr, w->x, 0, bar->height);
+    }
+}
+
+static void bar_blit(Bar *bar) {
+    void *pixels = NULL;
+    int32_t stride = 0;
+    struct wl_buffer *buf = wayland_surface_acquire(bar->surface,
+            (uint32_t)bar->width, (uint32_t)bar->height, &pixels, &stride);
+    if (!buf || !pixels) return;
+    unsigned char *src = cairo_image_surface_get_data(bar->cs);
+    int src_stride = cairo_image_surface_get_stride(bar->cs);
+    int rows = bar->height;
+    for (int y = 0; y < rows; y++)
+        memcpy((unsigned char *)pixels + (size_t)y * stride,
+               src + (size_t)y * src_stride, (size_t)bar->width * 4);
+    wayland_surface_commit(bar->surface, buf);
+    bar->dirty = false;
+}
+
+void bar_render_if_dirty(Bar *bar) {
+    if (!bar || !bar->configured || !bar->dirty) return;
+    bar_draw_content(bar);
+    cairo_surface_flush(bar->cs);
+    bar_blit(bar);
+}
+
+/* ------------------------------------------------------------------ */
+/* Drop-down                                                           */
+/* ------------------------------------------------------------------ */
+
+static void bar_dd_draw(Bar *bar);
+
+static void dd_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    bar->dd.w = w;
+    bar->dd.h = h;
+    if (bar->dd.cs) cairo_surface_destroy(bar->dd.cs);
+    if (bar->dd.cr) cairo_destroy(bar->dd.cr);
+    bar->dd.cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    bar->dd.cr = cairo_create(bar->dd.cs);
+    if (!bar->dd.layout && bar->cr)
+        bar->dd.layout = pango_cairo_create_layout(bar->dd.cr);
+    bar_dd_draw(bar);
+}
+
+static void dd_button(WlSurface *s, uint32_t button, uint32_t state,
+                      int32_t x, int32_t y, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
+    if (bar->dd.open && bar->dd.owner && bar->dd.owner->ops->dropdown_click)
+        bar->dd.owner->ops->dropdown_click(bar->dd.owner, button, x, y);
+}
+
+static void dd_enter(WlSurface *s, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    bar->dd.close_at = 0;
+}
+
+static void dd_leave(WlSurface *s, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    bar->dd.close_at = render_now_ms() + 300;
+}
+
+static void dd_key(WlSurface *s, uint32_t key, uint32_t state, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED && key == KEY_ESC)
+        bar_dropdown_close(bar);
+}
+
+
+static void bar_dd_draw(Bar *bar) {
+    if (!bar->dd.open || !bar->dd.cr || !bar->dd.owner) return;
+    cairo_save(bar->dd.cr);
+    cairo_set_operator(bar->dd.cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(bar->dd.cr, 0, 0, 0, 0);
+    cairo_paint(bar->dd.cr);
+    cairo_set_operator(bar->dd.cr, CAIRO_OPERATOR_OVER);
+    if (bar->dd.owner->ops->dropdown_draw)
+        bar->dd.owner->ops->dropdown_draw(bar->dd.owner, bar->dd.cr,
+                                          bar->dd.w, bar->dd.h);
+    cairo_restore(bar->dd.cr);
+    cairo_surface_flush(bar->dd.cs);
+
+    void *pixels = NULL;
+    int32_t stride = 0;
+    struct wl_buffer *buf = wayland_surface_acquire(bar->dd.surface,
+            (uint32_t)bar->dd.w, (uint32_t)bar->dd.h, &pixels, &stride);
+    if (!buf || !pixels) return;
+    unsigned char *src = cairo_image_surface_get_data(bar->dd.cs);
+    int src_stride = cairo_image_surface_get_stride(bar->dd.cs);
+    for (int y = 0; y < bar->dd.h; y++)
+        memcpy((unsigned char *)pixels + (size_t)y * stride,
+               src + (size_t)y * src_stride, (size_t)bar->dd.w * 4);
+    wayland_surface_commit(bar->dd.surface, buf);
+}
+
+void bar_dropdown_toggle(Bar *bar, Widget *owner) {
+    if (!bar || !owner) return;
+    if (bar->dd.open && bar->dd.owner == owner) {
+        bar_dropdown_close(bar);
+        return;
+    }
+    if (!owner->ops->dropdown_size || !owner->ops->dropdown_draw) return;
+
+    int w = 0, h = 0;
+    owner->ops->dropdown_size(owner, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    if (w > bar->width) w = bar->width;
+
+    bar->dd.owner = owner;
+    bar->dd.w = w;
+    bar->dd.h = h;
+    bar->dd.open = true;
+    bar->dd.close_at = 0;
+
+    int px = owner->x;
+    if (px + w > bar->width - 4) px = bar->width - w - 4;
+    if (px < 4) px = 4;
+
+    bool top = strcmp(bar->bcfg.position, "bottom") != 0;
+    /* The layer-surface margin is measured from the output edge, so the bar
+     * height must NOT be added again here: top bars get a 2px gap under the
+     * bar, bottom bars a 2px gap above it. */
+    int margin_y = 2;
+
+    if (!bar->dd.surface) {
+        WlSurfaceCfg sc = {
+            .ns = "mangowm-panel-dropdown",
+            .output = bar->output_name,
+            .layer = 3,
+            .anchor_top = top,
+            .full_width = false,
+            .width = w,
+            .height = h,
+            .exclusive = 0,
+            .margin_x = px,
+            .margin_y = margin_y,
+            .keyboard = true,
+        };
+        WlCallbacks cb = {
+            .configure = dd_configure,
+            .button = dd_button,
+            .enter = dd_enter,
+            .leave = dd_leave,
+            .key = dd_key,
+            .ud = bar,
+        };
+        bar->dd.surface = wayland_surface_create(bar->wl, &sc, &cb);
+    } else {
+        wayland_surface_set_exclusive(bar->dd.surface, 0);
+        wayland_surface_set_margin(bar->dd.surface, px, margin_y);
+        wayland_surface_set_size(bar->dd.surface, w, h);
+    }
+}
+
+void bar_dropdown_close(Bar *bar) {
+    if (!bar || !bar->dd.open) return;
+    bar->dd.open = false;
+    bar->dd.owner = NULL;
+    bar->dd.close_at = 0;
+    if (bar->dd.surface) wayland_surface_destroy(bar->dd.surface);
+    bar->dd.surface = NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Wayland callbacks                                                   */
+/* ------------------------------------------------------------------ */
+
+static void bar_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    if (w <= 0 || h <= 0) return;
+    if (bar->cs) cairo_surface_destroy(bar->cs);
+    if (bar->cr) cairo_destroy(bar->cr);
+    bar->width = w;
+    bar->height = h;
+    bar->cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    bar->cr = cairo_create(bar->cs);
+    if (!bar->layout) bar->layout = pango_cairo_create_layout(bar->cr);
+    cairo_font_options_t *fo = cairo_font_options_create();
+    cairo_font_options_set_hint_style(fo, CAIRO_HINT_STYLE_NONE);
+    cairo_font_options_set_antialias(fo, CAIRO_ANTIALIAS_GRAY);
+    cairo_set_font_options(bar->cr, fo);
+    cairo_font_options_destroy(fo);
+    if (bar->layout) pango_cairo_update_layout(bar->cr, bar->layout);
+    bar->configured = true;
+    bar->dirty = true;
+}
+
+static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
+                       int32_t x, int32_t y, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
+    /* Clicking the owner widget toggles its drop-down; any other bar click
+     * closes an open drop-down first. */
+    for (int i = 0; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (x >= w->x && x < w->x + w->width) {
+            if (bar->dd.open && bar->dd.owner == w) {
+                bar_dropdown_close(bar);
+                return;
+            }
+            if (bar->dd.open) bar_dropdown_close(bar);
+            /* Widget ops receive coordinates local to the widget. */
+            if (w->ops->click) w->ops->click(w, button, x - w->x, y);
+            return;
+        }
+    }
+    if (bar->dd.open) bar_dropdown_close(bar);
+}
+
+static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
+    (void)s; (void)x; (void)y;
+    Bar *bar = ud;
+    bar->last_inside = render_now_ms();
+}
+
+static void bar_axis(WlSurface *s, int32_t axis, int32_t value, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    for (int i = 0; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (w->ops->scroll) w->ops->scroll(w, axis, value);
+    }
+}
+
+static void bar_enter(WlSurface *s, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    bar->last_inside = render_now_ms();
+    if (bar->hidden) {
+        bar->hidden = false;
+        bar->hide_at = 0;
+        bool top = strcmp(bar->bcfg.position, "bottom") != 0;
+        (void)top;
+        wayland_surface_set_margin(bar->surface, 0, 0);
+        wayland_surface_set_exclusive(bar->surface,
+                bar->bcfg.exclusive ? bar->bcfg.height : 0);
+    }
+}
+
+static void bar_leave(WlSurface *s, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    if (bar->autohide) {
+        bar->hide_at = render_now_ms() + bar->cfg->hide_delay_ms;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Lifecycle                                                           */
+/* ------------------------------------------------------------------ */
+
+Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
+                Ipc *ipc, Wl *wl) {
+    Bar *bar = calloc(1, sizeof(*bar));
+    if (!bar) return NULL;
+    bar->cfg = cfg;
+    bar->bcfg = *bcfg;
+    bar->ipc = ipc;
+    bar->wl = wl;
+    snprintf(bar->output_name, sizeof(bar->output_name), "%s", output);
+    snprintf(bar->monitor_name, sizeof(bar->monitor_name), "%s", output);
+    bar->state.monitor_name = bar->monitor_name;
+    bar->autohide = bcfg->autohide_set ? bcfg->autohide : cfg->autohide;
+    bar->dirty = true;
+
+    snprintf(bar->monitor_name, sizeof(bar->monitor_name), "%s", output);
+
+    /* fonts */
+    char fd[160];
+    snprintf(fd, sizeof(fd), "%s", cfg->font);
+    bar->font = pango_font_description_from_string(fd);
+    snprintf(fd, sizeof(fd), "%s", cfg->font_icon);
+    bar->icon_font = pango_font_description_from_string(fd);
+
+    /* widgets: left, center, right */
+    int total = bcfg->nleft + bcfg->ncenter + bcfg->nright;
+    if (total > MAX_BAR_WIDGETS) total = MAX_BAR_WIDGETS;
+    for (int i = 0; i < bcfg->nleft && bar->nwidgets < MAX_BAR_WIDGETS; i++) {
+        Widget *w = widget_create(bcfg->left[i], bar);
+        if (w) bar->widgets[bar->nwidgets++] = w;
+    }
+    bar->nleft = bar->nwidgets;
+    for (int i = 0; i < bcfg->ncenter && bar->nwidgets < MAX_BAR_WIDGETS; i++) {
+        Widget *w = widget_create(bcfg->center[i], bar);
+        if (w) { w->align_center = true; bar->widgets[bar->nwidgets++] = w; }
+    }
+    for (int i = 0; i < bcfg->nright && bar->nwidgets < MAX_BAR_WIDGETS; i++) {
+        Widget *w = widget_create(bcfg->right[i], bar);
+        if (w) bar->widgets[bar->nwidgets++] = w;
+    }
+
+    int layer = 2;
+    if (strcmp(bcfg->layer, "bottom") == 0) layer = 1;
+    else if (strcmp(bcfg->layer, "overlay") == 0) layer = 3;
+    else if (strcmp(bcfg->layer, "background") == 0) layer = 0;
+
+    WlSurfaceCfg sc = {
+        .ns = "mangowm-panel",
+        .output = output,
+        .layer = layer,
+        .anchor_top = (strcmp(bcfg->position, "bottom") != 0),
+        .full_width = true,
+        .width = 0,
+        .height = bcfg->height,
+        .exclusive = bcfg->exclusive ? bcfg->height : 0,
+        .margin_x = 0,
+        .margin_y = 0,
+        .keyboard = false,
+    };
+    WlCallbacks cb = {
+        .configure = bar_configure,
+        .button = bar_button,
+        .motion = bar_motion,
+        .axis = bar_axis,
+        .enter = bar_enter,
+        .leave = bar_leave,
+        .ud = bar,
+    };
+    bar->surface = wayland_surface_create(wl, &sc, &cb);
+    if (!bar->surface) {
+        fprintf(stderr, "bar: cannot create surface for output %s\n", output);
+        bar_destroy(bar);
+        return NULL;
+    }
+
+    bar->state.monitor_count = 0;
+    bar->state.client_count = 0;
+    return bar;
+}
+
+void bar_destroy(Bar *bar) {
+    if (!bar) return;
+    bar_dropdown_close(bar);
+    for (int i = 0; i < bar->nwidgets; i++) widget_free(bar->widgets[i]);
+    if (bar->dd.cs) cairo_surface_destroy(bar->dd.cs);
+    if (bar->dd.cr) cairo_destroy(bar->dd.cr);
+    if (bar->dd.layout) g_object_unref(bar->dd.layout);
+    if (bar->cs) cairo_surface_destroy(bar->cs);
+    if (bar->cr) cairo_destroy(bar->cr);
+    if (bar->layout) g_object_unref(bar->layout);
+    if (bar->font) pango_font_description_free(bar->font);
+    if (bar->icon_font) pango_font_description_free(bar->icon_font);
+    if (bar->surface) wayland_surface_destroy(bar->surface);
+    free(bar);
+}
+
+/* ------------------------------------------------------------------ */
+/* Refresh / tick                                                      */
+/* ------------------------------------------------------------------ */
+
+void bar_refresh(Bar *bar, long long now_ms) {
+    if (!bar || !bar->ipc) return;
+    bar->state.now_ms = now_ms;
+
+    char *json = NULL;
+    if (ipc_query(bar->ipc, "get all-monitors", &json)) {
+        IpcMonitor tmp[8];
+        int n = 0;
+        if (ipc_parse_monitors(json, tmp, 8, &n)) {
+            memcpy(bar->state.monitors, tmp, sizeof(tmp[0]) * (size_t)n);
+            bar->state.monitor_count = n;
+        }
+        free(json);
+        json = NULL;
+    }
+    if (ipc_query(bar->ipc, "get all-clients", &json)) {
+        IpcClient tmp[64];
+        int n = 0;
+        if (ipc_parse_clients(json, tmp, 64, &n)) {
+            memcpy(bar->state.clients, tmp, sizeof(tmp[0]) * (size_t)n);
+            bar->state.client_count = n;
+        }
+        free(json);
+    }
+    bar->dirty = true;
+    /* keep an open drop-down in sync with the new state */
+    if (bar->dd.open) bar_dd_draw(bar);
+}
+
+void bar_tick(Bar *bar, long long now_ms) {
+    if (!bar) return;
+    for (int i = 0; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (w->next_tick && now_ms >= w->next_tick) {
+            w->next_tick = 0;
+            if (w->ops->tick) w->ops->tick(w, now_ms);
+            bar->dirty = true;
+        }
+    }
+    if (bar->dd.open && bar->dd.close_at && now_ms >= bar->dd.close_at) {
+        bar_dropdown_close(bar);
+    }
+    if (bar->autohide && !bar->hidden && bar->hide_at && now_ms >= bar->hide_at) {
+        if (bar->dd.open) return; /* don't hide under an open drop-down */
+        bar->hidden = true;
+        bar->hide_at = 0;
+        wayland_surface_set_exclusive(bar->surface, 0);
+        wayland_surface_set_margin(bar->surface, 0, -(bar->bcfg.height - 1));
+        bar->dirty = true;
+    }
+}
+
+long long bar_next_deadline(Bar *bar, long long now_ms) {
+    (void)now_ms;
+    long long best = 0;
+    for (int i = 0; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (w->next_tick && (!best || w->next_tick < best)) best = w->next_tick;
+    }
+    if (bar->dd.open && bar->dd.close_at &&
+        (!best || bar->dd.close_at < best)) best = bar->dd.close_at;
+    if (bar->autohide && !bar->hidden && bar->hide_at &&
+        (!best || bar->hide_at < best)) best = bar->hide_at;
+    return best;
+}
+
+
+struct Widget **bar_widgets(Bar *bar, int *count) {
+    if (count) *count = bar->nwidgets;
+    return bar->widgets;
+}

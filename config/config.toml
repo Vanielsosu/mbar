@@ -1,56 +1,119 @@
-# MangoWM Panel configuration
-# Warm dark palette matching the user's MangoWM config.
+# mangowm-panel configuration
 
 [general]
+font = "JetBrainsMono Nerd Font 12"
+font_icon = "Symbols Nerd Font 12"
+refresh_interval_ms = 1000
+autohide = false
+hide_delay_ms = 600
+
+# One [bar-N] section per panel. Widgets are listed per side; the same widget
+# type can appear in several bars and every bar can watch a different monitor.
+# Available widgets: taglist, taskbar, tray, clock, date, weather, sysmon,
+# notifications.
+[bar-1]
+output = ""                 # "" or "all" = every monitor, or a monitor name
 position = "top"
 height = 32
-opacity = 100
-background = "#201b14ff"
-foreground = "#d4d4d4ff"
+layer = "top"
+left = ["taglist"]
+center = ["taskbar"]
+right = ["clock", "date", "sysmon", "tray", "notifications"]
+background = "#201b14e6"
+padding = 8
+spacing = 6
 exclusive = true
-margin_top = 0
-margin_right = 0
-margin_bottom = 0
-margin_left = 0
 autohide = false
-hide_delay_ms = 300
-show_delay_ms = 100
-hidden_by_default = false
 
-[font]
-primary = "JetBrainsMono Nerd Font"
-icon = "JetBrainsMono Nerd Font"
-size = 13
-
-[tags]
-count = 9
-mode = "index"
-active_bg = "#83e0f2ff"
-active_fg = "#201b14ff"
-occupied_bg = "#3a3a3aff"
-occupied_fg = "#d4d4d4ff"
-empty_bg = "#2a2a2aff"
-empty_fg = "#808080ff"
-urgent_bg = "#ad401fff"
-urgent_fg = "#ffffffff"
-show_count = true
-
-[taskbar]
-enabled = true
-active_bg = "#3a3a3aff"
-active_fg = "#ffffffff"
-inactive_bg = "#2a2a2aff"
-inactive_fg = "#b0b0b0ff"
-max_width = 200
-
-[tray]
-enabled = true
-
-# Per-monitor overrides (optional).
-# [monitor."DP-1"]
-# height = 36
-# tag_mode = "dot"
-#
-# [monitor."DP-2"]
+# Example second bar on another monitor:
+# [bar-2]
+# output = "DP-2"
+# position = "top"
 # height = 28
-# taskbar = false
+# left = ["taglist"]
+# right = ["clock"]
+
+[widget.tasklist]
+# unused, kept as a naming example; use [widget.taskbar] and friends
+
+[widget.taglist]
+tag_width = 26
+spacing = 2
+radius = 4
+active_bg = "#83e0f2"
+inactive_bg = "#2a2a2a"
+urgent_bg = "#e06c75"
+active_fg = "#201b14"
+inactive_fg = "#d4d4d4"
+urgent_fg = "#201b14"
+occupied_fg = "#83e0f2"
+
+[widget.taskbar]
+show = "both"               # "both", "icon" or "text"
+max_width = 220
+padding = 6
+spacing = 4
+radius = 4
+icon_size = 16
+bg = "#3a3a3aff"
+active_bg = "#4a4a4aff"
+fg = "#ffffff"
+active_fg = "#ffffff"
+
+[widget.tray]
+padding = 6
+spacing = 8
+icon_size = 16
+
+[widget.clock]
+format = "%H:%M"
+padding = 10
+fg = "#d4d4d4"
+monday_first = false
+
+[widget.date]
+format = "%a %d %b"
+padding = 10
+fg = "#d4d4d4"
+
+[widget.weather]
+url = "https://wttr.in/?format=j1"
+interval = 900
+unit = "C"
+padding = 10
+fg = "#d4d4d4"
+
+[widget.sysmon]
+show = "cpu,ram,gpu,vram,temp"
+padding = 10
+fg = "#d4d4d4"
+label_cpu = "C"
+label_ram = "M"
+label_gpu = "G"
+label_vram = "V"
+label_temp = "T"
+
+[widget.notifications]
+padding = 6
+icon_size = 16
+
+[wallpaper]
+enabled = true
+folder = "~/Pictures/Wallpapers"
+interval_sec = 300
+effect = "fade"             # fade | slide-left | slide-up | wipe | none
+animation_ms = 800
+order = "shuffle"           # shuffle | sequential
+mode = "fill"               # fill | fit | stretch
+
+# Per-monitor wallpaper overrides:
+# [wallpaper.DP-1]
+# folder = "~/Pictures/Wallpapers/wide"
+# effect = "slide-left"
+# interval_sec = 120
+
+[notifications]
+enabled = true
+history = 100
+max_items = 10
+icon = "bell"

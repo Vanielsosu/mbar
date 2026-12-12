@@ -1,12 +1,14 @@
-/* Stub xdg_popup_interface definition for the layer-shell protocol.
- * The wlr-layer-shell protocol references xdg_popup for get_popup(),
- * but we never use popups. This provides the minimal symbol needed
- * to satisfy the linker. */
-#include <wayland-client.h>
+/* xdg-popup-stub.c — the generated layer-shell protocol references
+ * xdg_popup_interface for get_popup, which mangowm-panel never calls. Provide
+ * a dummy definition so the link succeeds without depending on xdg-shell. */
+
+#include <wayland-util.h>
 
 const struct wl_interface xdg_popup_interface = {
-    "xdg_popup",
-    1,  /* version */
-    0, NULL,  /* methods */
-    0, NULL,  /* events */
+    .name = "xdg_popup",
+    .version = 6,
+    .method_count = 0,
+    .methods = NULL,
+    .event_count = 0,
+    .events = NULL,
 };

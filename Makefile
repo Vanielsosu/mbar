@@ -1,26 +1,19 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION ?= 0.1.0
+VERSION := 0.2.0
 
-# Try lua5.3 first, then default lua.
-LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
-LUA_CFLAGS := $(shell pkg-config --cflags $(LUA_PKG))
-LUA_LIBS := $(shell pkg-config --libs $(LUA_PKG)) -lm
+PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client dbus-1
 
-CAIRO_CFLAGS := $(shell pkg-config --cflags cairo)
-CAIRO_LIBS := $(shell pkg-config --libs cairo)
-PANGO_CFLAGS := $(shell pkg-config --cflags pangocairo)
-PANGO_LIBS := $(shell pkg-config --libs pangocairo)
-WAYLAND_CFLAGS := $(shell pkg-config --cflags wayland-client)
-WAYLAND_LIBS := $(shell pkg-config --libs wayland-client)
+CFLAGS := -Wall -Wextra -O2 -g -std=c11 -D_GNU_SOURCE -Isrc \
+          $(shell pkg-config --cflags $(PKGS))
+LIBS := $(shell pkg-config --libs $(PKGS)) -lm
 
-CFLAGS := -Wall -Wextra -O2 -std=c11 -D_GNU_SOURCE \
-          $(LUA_CFLAGS) $(CAIRO_CFLAGS) $(PANGO_CFLAGS) $(WAYLAND_CFLAGS) \
-          -Isrc
-LIBS := $(LUA_LIBS) $(CAIRO_LIBS) $(PANGO_LIBS) $(WAYLAND_LIBS)
-
-SRC := src/main.c src/config.c src/ipc.c src/wayland.c src/render.c src/lua.c \
-       src/xdg-popup-stub.c \
+SRC := src/main.c src/bar.c src/widget.c src/config.c src/ipc.c \
+       src/render.c src/wayland.c src/icon.c src/notify.c src/tray.c \
+       src/wallpaper.c src/widgets/taglist.c src/widgets/taskbar.c \
+       src/widgets/tray.c src/widgets/clock.c src/widgets/date.c \
+       src/widgets/weather.c src/widgets/sysmon.c \
+       src/widgets/notifications.c src/xdg-popup-stub.c \
        src/wlr-layer-shell-unstable-v1-protocol.c
 OBJ := $(SRC:.c=.o)
 BIN := mangowm-panel
@@ -39,29 +32,29 @@ clean:
 install: $(BIN)
 	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
 	install -Dm644 config/config.toml $(DESTDIR)$(PREFIX)/share/mangowm-panel/config.toml
-	install -d $(DESTDIR)$(PREFIX)/share/mangowm-panel/modules
-	install -m644 modules/*.lua $(DESTDIR)$(PREFIX)/share/mangowm-panel/modules/ 2>/dev/null || true
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN)
-	rm -rf $(DESTDIR)$(PREFIX)/share/mangowm-panel
+	rm -f $(DESTDIR)$(PREFIX)/share/mangowm-panel/config.toml
 
-# Release tarball used as the package source (see PKGBUILD).
+DISTNAME := $(BIN)-$(VERSION)
+DISTFILE := $(DISTNAME).tar.gz
+
 dist: clean
-	rm -rf $(BIN)-$(VERSION) $(BIN)-$(VERSION).tar.gz
-	mkdir -p $(BIN)-$(VERSION)
-	cp -a Makefile README.md LICENSE .gitignore config modules protocols src docs \
-		$(BIN)-$(VERSION)/
-	tar -czf $(BIN)-$(VERSION).tar.gz $(BIN)-$(VERSION)
-	rm -rf $(BIN)-$(VERSION)
+	rm -rf $(DISTNAME) $(DISTFILE)
+	mkdir -p $(DISTNAME)
+	cp -a Makefile README.md LICENSE .gitignore PKGBUILD config modules protocols src docs $(DISTNAME)/ 2>/dev/null || true
+	tar -czf $(DISTFILE) $(DISTNAME)
+	rm -rf $(DISTNAME)
 
-# Build the Arch package. makepkg extracts sources into ./src, which would
-# collide with this project's own src/ directory, so package in a subdirectory.
+# makepkg extracts sources into ./src, which would clobber this project's src/;
+# run it from a scratch directory that only holds the tarball and PKGBUILD.
 pkg: dist
 	rm -rf .package
 	mkdir -p .package
-	cp PKGBUILD $(BIN)-$(VERSION).tar.gz .package/
-	cd .package && makepkg -f
+	cp PKGBUILD $(DISTFILE) .package/
+	cd .package && makepkg -f --noconfirm
 	cp .package/*.pkg.tar.zst .
+	rm -rf .package
 
 .PHONY: all clean install uninstall dist pkg

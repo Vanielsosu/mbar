@@ -1,0 +1,187 @@
+/* notifications.c widget — bell counter with a history drop-down. */
+
+#include <linux/input.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "notify.h"
+#include "render.h"
+#include "widget_int.h"
+
+#define DD_W 380
+#define DD_HEADER 42
+#define DD_ITEM_H 58
+#define DD_MAX_ITEMS 8
+
+typedef struct {
+    int padding;
+    int icon_size;
+} NotifWidgetData;
+
+static int nw_measure(Widget *w, int h) {
+    (void)h;
+    NotifWidgetData *d = w->data;
+    int sz = d->icon_size < 16 ? 16 : d->icon_size;
+    return sz + d->padding * 2;
+}
+
+static void nw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
+    NotifWidgetData *d = w->data;
+    (void)d;
+    Notify *n = notify_global();
+    int unread = n ? notify_unread(n) : 0;
+    int sz = d->icon_size < 16 ? 16 : d->icon_size;
+    int cx = x + d->padding;
+    int cy = y + (h - sz) / 2;
+    double r, g, b, a;
+
+    if (unread > 0) {
+        if (parse_color("#e06c75", &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, cx, cy, sz, sz, sz / 2.0);
+            cairo_fill(cr);
+        }
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d", unread > 99 ? 99 : unread);
+        draw_text(cr, bar_layout(w->bar), buf, cx, cy, sz, sz, "#201b14", true);
+    } else {
+        if (parse_color("#3a3a3a", &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, cx, cy, sz, sz, sz / 2.0);
+            cairo_fill(cr);
+        }
+        draw_text(cr, bar_layout(w->bar), "n", cx, cy, sz, sz, "#a0a0a0", true);
+    }
+}
+
+static bool nw_click(Widget *w, uint32_t button, int x, int y) {
+    (void)x; (void)y;
+    if (button != BTN_LEFT) return false;
+    bar_dropdown_toggle(w->bar, w);
+    return true;
+}
+
+static void nw_tick(Widget *w, long long now_ms) {
+    w->next_tick = now_ms + 30000;
+    bar_redraw(w->bar);
+}
+
+static void dd_size(Widget *w, int *width, int *height) {
+    (void)w;
+    Notify *n = notify_global();
+    int count = n ? notify_count(n) : 0;
+    if (count > DD_MAX_ITEMS) count = DD_MAX_ITEMS;
+    *width = DD_W;
+    *height = DD_HEADER + count * DD_ITEM_H + 12;
+    if (*height < 90) *height = 90;
+}
+
+static void fmt_age(long long time_ms, char *buf, size_t len) {
+    long long age = render_now_ms() - time_ms;
+    if (age < 0) age = 0;
+    long long s = age / 1000;
+    if (s < 60) snprintf(buf, len, "now");
+    else if (s < 3600) snprintf(buf, len, "%lldm", s / 60);
+    else if (s < 86400) snprintf(buf, len, "%lldh", s / 3600);
+    else snprintf(buf, len, "%lldd", s / 86400);
+}
+
+static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
+    Notify *n = notify_global();
+    PangoLayout *layout = bar_layout(w->bar);
+    double r, g, b, a;
+    if (parse_color("#201b14f2", &r, &g, &b, &a)) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, 0, 0, width, height, 10);
+        cairo_fill(cr);
+    }
+    draw_text(cr, layout, "Notifications", 12, 6, width - 120, 30,
+              "#d4d4d4", false);
+    draw_text(cr, layout, "Clear all", width - 108, 6, 96, 30, "#83e0f2", false);
+
+    int count = n ? notify_count(n) : 0;
+    if (count == 0) {
+        draw_text(cr, layout, "No notifications", 12, DD_HEADER, width - 24, 30,
+                  "#808080", true);
+        return;
+    }
+    if (count > DD_MAX_ITEMS) count = DD_MAX_ITEMS;
+    int y = DD_HEADER;
+    for (int k = 0; k < count; k++) {
+        const Notification *nt = notify_get(n, count - 1 - k);
+        if (!nt) continue;
+        const char *uc = nt->urgency == 2 ? "#e06c75"
+                       : nt->urgency == 0 ? "#808080" : "#83e0f2";
+        if (parse_color(uc, &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            cairo_rectangle(cr, 6, y + 4, 3, DD_ITEM_H - 10);
+            cairo_fill(cr);
+        }
+        cairo_surface_t *icon = notify_notification_icon(n, nt);
+        if (icon) {
+            cairo_set_source_surface(cr, icon, 16, y + 8);
+            cairo_paint(cr);
+        }
+        char age[16];
+        fmt_age(nt->time_ms, age, sizeof(age));
+        draw_text(cr, layout, age, width - 60, y + 4, 48, 20, "#808080", false);
+        draw_text(cr, layout, nt->summary[0] ? nt->summary : nt->app_name,
+                  46, y + 2, width - 116, 22, "#e0e0e0", false);
+        draw_text(cr, layout, nt->body, 46, y + 24, width - 60, 30, "#9a9a9a",
+                  false);
+        if (k < count - 1) {
+            if (parse_color("#333333ff", &r, &g, &b, &a)) {
+                cairo_set_source_rgba(cr, r, g, b, a);
+                cairo_rectangle(cr, 12, y + DD_ITEM_H - 1, width - 24, 1);
+                cairo_fill(cr);
+            }
+        }
+        y += DD_ITEM_H;
+    }
+}
+
+static bool dd_click(Widget *w, uint32_t button, int x, int y) {
+    (void)button;
+    Notify *n = notify_global();
+    if (!n) return false;
+    if (y < DD_HEADER) {
+        if (x > DD_W - 96) notify_clear(n);
+        bar_redraw(w->bar);
+        return true;
+    }
+    int k = (y - DD_HEADER) / DD_ITEM_H;
+    int count = notify_count(n);
+    if (count > DD_MAX_ITEMS) count = DD_MAX_ITEMS;
+    if (k < 0 || k >= count) return true;
+    const Notification *nt = notify_get(n, count - 1 - k);
+    if (nt) notify_dismiss(n, nt->id);
+    bar_redraw(w->bar);
+    return true;
+}
+
+static void nw_destroy(Widget *w) { free(w->data); }
+
+Widget *notifications_widget_create(Bar *bar, const Config *cfg) {
+    Widget *w = calloc(1, sizeof(*w));
+    NotifWidgetData *d = calloc(1, sizeof(*d));
+    if (!w || !d) { free(w); free(d); return NULL; }
+    snprintf(w->name, sizeof(w->name), "notifications");
+    w->bar = bar;
+    w->data = d;
+    d->padding = widget_opt_int(cfg, "notifications", "padding", 6);
+    d->icon_size = widget_opt_int(cfg, "notifications", "icon_size", 16);
+    w->next_tick = render_now_ms() + 30000;
+    static const struct WidgetOps ops = {
+        .measure = nw_measure,
+        .draw = nw_draw,
+        .click = nw_click,
+        .tick = nw_tick,
+        .dropdown_size = dd_size,
+        .dropdown_draw = dd_draw,
+        .dropdown_click = dd_click,
+        .destroy = nw_destroy,
+    };
+    w->ops = &ops;
+    return w;
+}

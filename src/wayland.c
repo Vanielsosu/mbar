@@ -1,7 +1,9 @@
+/* wayland.c — shared Wayland client layer (one wl_display for all surfaces). */
+
 #include "wayland.h"
-#include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,43 +11,172 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#include <fcntl.h>
 #include <wayland-client.h>
-#include <wayland-cursor.h>
+
+#include "wlr-layer-shell-unstable-v1-client-protocol.h"
+
+#define MAX_OUTPUTS 8
+
+struct WlSurface {
+    Wl *wl;
+    struct wl_surface *surface;
+    struct zwlr_layer_surface_v1 *layer;
+    struct wl_output *output;
+    char output_name[64];
+    WlSurfaceCfg cfg;
+    WlCallbacks cb;
+
+    int32_t width, height;
+    bool configured;
+    int32_t exclusive;
+    int32_t margin_x, margin_y;
+
+    bool inside;
+    bool has_enter;
+    int32_t px, py;
+
+    int shm_fd;
+    size_t buffer_size;
+    void *buffer_data;
+    uint32_t buffer_w, buffer_h;
+    struct wl_buffer *buffers[2];
+    bool busy[2];
+    int next;
+
+    struct wl_callback *frame_cb;
+    struct WlSurface *next_surface;
+};
+
+struct Wl {
+    struct wl_display *display;
+    struct wl_registry *registry;
+    struct wl_compositor *compositor;
+    struct wl_shm *shm;
+    struct wl_seat *seat;
+    struct wl_pointer *pointer;
+    struct wl_keyboard *keyboard;
+    struct zwlr_layer_shell_v1 *layer_shell;
+
+    WlOutputInfo outputs[MAX_OUTPUTS];
+    int noutputs;
+
+    struct WlSurface *surfaces;
+    struct WlSurface *pointer_surface;
+    struct WlSurface *keyboard_surface;
+    bool debug;
+};
 
 /* ------------------------------------------------------------------ */
-/* Globals                                                             */
+/* Output listener                                                     */
 /* ------------------------------------------------------------------ */
 
-static Wayland *g_wl = NULL;
+static void out_geometry(void *data, struct wl_output *o, int32_t x, int32_t y,
+                         int32_t pw, int32_t ph, int32_t subpixel,
+                         const char *make, const char *model, int32_t transform) {
+    (void)o; (void)pw; (void)ph; (void)subpixel; (void)make; (void)model;
+    (void)transform;
+    WlOutputInfo *oi = data;
+    oi->x = x;
+    oi->y = y;
+}
+
+static void out_mode(void *data, struct wl_output *o, uint32_t flags,
+                     int32_t w, int32_t h, int32_t refresh) {
+    (void)o; (void)refresh;
+    WlOutputInfo *oi = data;
+    if (flags & WL_OUTPUT_MODE_CURRENT) {
+        oi->width = w;
+        oi->height = h;
+    }
+}
+
+static void out_done(void *data, struct wl_output *o) {
+    (void)o;
+    WlOutputInfo *oi = data;
+    oi->done = true;
+}
+
+static void out_scale(void *data, struct wl_output *o, int32_t factor) {
+    (void)o;
+    WlOutputInfo *oi = data;
+    oi->scale = factor;
+}
+
+static void out_name(void *data, struct wl_output *o, const char *name) {
+    (void)o;
+    WlOutputInfo *oi = data;
+    snprintf(oi->name, sizeof(oi->name), "%s", name ? name : "");
+}
+
+static void out_description(void *data, struct wl_output *o, const char *d) {
+    (void)data; (void)o; (void)d;
+}
+
+static const struct wl_output_listener output_listener = {
+    .geometry = out_geometry,
+    .mode = out_mode,
+    .done = out_done,
+    .scale = out_scale,
+    .name = out_name,
+    .description = out_description,
+};
 
 /* ------------------------------------------------------------------ */
 /* Registry                                                            */
 /* ------------------------------------------------------------------ */
 
-static void registry_global(void *data, struct wl_registry *registry,
-                            uint32_t name, const char *interface,
-                            uint32_t version) {
-    (void)data;
-    (void)version;
-    Wayland *wl = g_wl;
-    if (strcmp(interface, wl_compositor_interface.name) == 0) {
-        wl->compositor = wl_registry_bind(registry, name,
-                        &wl_compositor_interface, 4);
-    } else if (strcmp(interface, wl_shm_interface.name) == 0) {
-        wl->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
-    } else if (strcmp(interface, wl_seat_interface.name) == 0) {
-        wl->seat = wl_registry_bind(registry, name, &wl_seat_interface, 7);
-        wl->pointer = wl_seat_get_pointer(wl->seat);
-    } else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0) {
-        wl->layer_shell = wl_registry_bind(registry, name,
-                        &zwlr_layer_shell_v1_interface, 4);
+static WlSurface *surface_from_wl_surface(Wl *wl, struct wl_surface *ws) {
+    for (WlSurface *s = wl->surfaces; s; s = s->next_surface)
+        if (s->surface == ws) return s;
+    return NULL;
+}
+
+static void shm_format(void *data, struct wl_shm *shm, uint32_t format) {
+    (void)data; (void)shm; (void)format;
+}
+
+static const struct wl_shm_listener shm_listener = { .format = shm_format };
+
+/* wl_seat.capabilities is a one-shot event sent right after bind. It must be
+ * delivered into a listener that is already installed, otherwise it is
+ * discarded and the panel never obtains a wl_pointer / wl_keyboard. */
+static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps);
+static void seat_name(void *data, struct wl_seat *seat, const char *name);
+static const struct wl_seat_listener seat_listener = {
+    .capabilities = seat_capabilities,
+    .name = seat_name,
+};
+
+static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
+                            const char *iface, uint32_t version) {
+    Wl *wl = data;
+    if (strcmp(iface, wl_compositor_interface.name) == 0) {
+        wl->compositor = wl_registry_bind(reg, name, &wl_compositor_interface,
+                                          version < 4 ? version : 4);
+    } else if (strcmp(iface, wl_shm_interface.name) == 0) {
+        wl->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
+        wl_shm_add_listener(wl->shm, &shm_listener, NULL);
+    } else if (strcmp(iface, wl_seat_interface.name) == 0) {
+        wl->seat = wl_registry_bind(reg, name, &wl_seat_interface,
+                                    version < 7 ? version : 7);
+        wl_seat_add_listener(wl->seat, &seat_listener, wl);
+    } else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+        wl->layer_shell = wl_registry_bind(reg, name,
+                                  &zwlr_layer_shell_v1_interface,
+                                  version < 4 ? version : 4);
+    } else if (strcmp(iface, wl_output_interface.name) == 0 && wl->noutputs < MAX_OUTPUTS) {
+        WlOutputInfo *oi = &wl->outputs[wl->noutputs++];
+        memset(oi, 0, sizeof(*oi));
+        oi->scale = 1;
+        oi->output = wl_registry_bind(reg, name, &wl_output_interface,
+                                      version < 4 ? version : 4);
+        wl_output_add_listener(oi->output, &output_listener, oi);
     }
 }
 
-static void registry_global_remove(void *data, struct wl_registry *registry,
+static void registry_global_remove(void *data, struct wl_registry *reg,
                                    uint32_t name) {
-    (void)data; (void)registry; (void)name;
+    (void)data; (void)reg; (void)name;
 }
 
 static const struct wl_registry_listener registry_listener = {
@@ -54,107 +185,80 @@ static const struct wl_registry_listener registry_listener = {
 };
 
 /* ------------------------------------------------------------------ */
-/* Surface                                                             */
+/* Seat / pointer / keyboard                                           */
 /* ------------------------------------------------------------------ */
 
-static void surface_enter(void *data, struct wl_surface *surface,
-                          struct wl_output *output) {
-    (void)data; (void)surface; (void)output;
+static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *ws, wl_fixed_t sx, wl_fixed_t sy) {
+    (void)p; (void)serial;
+    Wl *wl = data;
+    WlSurface *s = surface_from_wl_surface(wl, ws);
+    wl->pointer_surface = s;
+    if (!s) return;
+    s->inside = true;
+    s->px = wl_fixed_to_int(sx);
+    s->py = wl_fixed_to_int(sy);
+    if (s->cb.enter) s->cb.enter(s, s->cb.ud);
+    if (s->cb.motion) s->cb.motion(s, s->px, s->py, s->cb.ud);
 }
 
-static void surface_leave(void *data, struct wl_surface *surface,
-                          struct wl_output *output) {
-    (void)data; (void)surface; (void)output;
-}
-
-static const struct wl_surface_listener surface_listener = {
-    .enter = surface_enter,
-    .leave = surface_leave,
-};
-
-/* ------------------------------------------------------------------ */
-/* Layer surface                                                       */
-/* ------------------------------------------------------------------ */
-
-static void layer_surface_configure(void *data,
-        struct zwlr_layer_surface_v1 *surface,
-        uint32_t serial, uint32_t width, uint32_t height) {
-    (void)data;
-    Wayland *wl = g_wl;
-    if (wl->debug) {
-        fprintf(stderr, "panel: layer configure %ux%u serial %u\n",
-                width, height, serial);
+static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *ws) {
+    (void)p; (void)serial;
+    Wl *wl = data;
+    WlSurface *s = surface_from_wl_surface(wl, ws);
+    if (s) {
+        s->inside = false;
+        if (s->cb.leave) s->cb.leave(s, s->cb.ud);
     }
-    zwlr_layer_surface_v1_ack_configure(surface, serial);
-    wl->geom.width = (int32_t)width;
-    wl->geom.height = (int32_t)height;
-    wl->configured = true;
-    if (wl->on_configure) wl->on_configure(wl->geom, wl->userdata);
+    if (wl->pointer_surface == s) wl->pointer_surface = NULL;
 }
 
-static void layer_surface_closed(void *data,
-        struct zwlr_layer_surface_v1 *surface) {
-    (void)data; (void)surface;
-    if (g_wl && g_wl->debug) fprintf(stderr, "panel: layer surface closed\n");
-    /* Compositor closed the surface; disconnect. */
-    if (g_wl && g_wl->display) wl_display_disconnect(g_wl->display);
+static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time,
+                           wl_fixed_t sx, wl_fixed_t sy) {
+    (void)p; (void)time;
+    Wl *wl = data;
+    WlSurface *s = wl->pointer_surface;
+    if (!s) return;
+    s->px = wl_fixed_to_int(sx);
+    s->py = wl_fixed_to_int(sy);
+    if (s->cb.motion) s->cb.motion(s, s->px, s->py, s->cb.ud);
 }
 
-static const struct zwlr_layer_surface_v1_listener layer_surface_listener = {
-    .configure = layer_surface_configure,
-    .closed = layer_surface_closed,
-};
-
-/* ------------------------------------------------------------------ */
-/* Pointer                                                             */
-/* ------------------------------------------------------------------ */
-
-static int32_t g_ptr_x = 0, g_ptr_y = 0;
-
-static void pointer_enter(void *data, struct wl_pointer *pointer,
-                          uint32_t serial, struct wl_surface *surface,
-                          wl_fixed_t surface_x, wl_fixed_t surface_y) {
-    (void)data; (void)pointer; (void)serial; (void)surface;
-    Wayland *wl = g_wl;
-    g_ptr_x = wl_fixed_to_int(surface_x);
-    g_ptr_y = wl_fixed_to_int(surface_y);
-    wl->pointer_inside = true;
-    if (wl->on_motion) wl->on_motion(g_ptr_x, g_ptr_y, wl->userdata);
+static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial,
+                           uint32_t time, uint32_t button, uint32_t state) {
+    (void)p; (void)serial; (void)time;
+    Wl *wl = data;
+    WlSurface *s = wl->pointer_surface;
+    if (s && s->cb.button)
+        s->cb.button(s, button, state, s->px, s->py, s->cb.ud);
 }
 
-static void pointer_leave(void *data, struct wl_pointer *pointer,
-                          uint32_t serial, struct wl_surface *surface) {
-    (void)data; (void)pointer; (void)serial; (void)surface;
-    if (g_wl) g_wl->pointer_inside = false;
+static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time,
+                         uint32_t axis, wl_fixed_t value) {
+    (void)p; (void)time;
+    Wl *wl = data;
+    WlSurface *s = wl->pointer_surface;
+    if (s && s->cb.axis)
+        s->cb.axis(s, (int32_t)axis, wl_fixed_to_int(value), s->cb.ud);
 }
 
-static void pointer_motion(void *data, struct wl_pointer *pointer,
-                           uint32_t time, wl_fixed_t surface_x,
-                           wl_fixed_t surface_y) {
-    (void)data; (void)pointer; (void)time;
-    Wayland *wl = g_wl;
-    g_ptr_x = wl_fixed_to_int(surface_x);
-    g_ptr_y = wl_fixed_to_int(surface_y);
-    if (wl->on_motion) wl->on_motion(g_ptr_x, g_ptr_y, wl->userdata);
+static void pointer_frame(void *data, struct wl_pointer *p) {
+    (void)data; (void)p;
 }
 
-static void pointer_button(void *data, struct wl_pointer *pointer,
-                           uint32_t serial, uint32_t time, uint32_t button,
-                           uint32_t state) {
-    (void)data; (void)pointer; (void)serial; (void)time;
-    Wayland *wl = g_wl;
-    if (wl->on_button) wl->on_button(button, state, g_ptr_x, g_ptr_y,
-                                     wl->userdata);
+static void pointer_axis_source(void *data, struct wl_pointer *p, uint32_t src) {
+    (void)data; (void)p; (void)src;
 }
 
-static void pointer_axis(void *data, struct wl_pointer *pointer,
-                         uint32_t time, uint32_t axis, wl_fixed_t value) {
-    (void)data; (void)pointer; (void)time; (void)axis; (void)value;
+static void pointer_axis_stop(void *data, struct wl_pointer *p, uint32_t t,
+                              uint32_t axis) {
+    (void)data; (void)p; (void)t; (void)axis;
 }
 
-static void pointer_frame(void *data, struct wl_pointer *pointer) {
-    (void)data; (void)pointer;
-    /* Frame event: nothing to do, events are already delivered. */
+static void pointer_axis_discrete(void *data, struct wl_pointer *p,
+                                  uint32_t axis, int32_t discrete) {
+    (void)data; (void)p; (void)axis; (void)discrete;
 }
 
 static const struct wl_pointer_listener pointer_listener = {
@@ -164,295 +268,500 @@ static const struct wl_pointer_listener pointer_listener = {
     .button = pointer_button,
     .axis = pointer_axis,
     .frame = pointer_frame,
+    .axis_source = pointer_axis_source,
+    .axis_stop = pointer_axis_stop,
+    .axis_discrete = pointer_axis_discrete,
 };
 
-/* ------------------------------------------------------------------ */
-/* Seat                                                                */
-/* ------------------------------------------------------------------ */
+static void keyboard_keymap(void *data, struct wl_keyboard *k, uint32_t fmt,
+                            int32_t fd, uint32_t size) {
+    (void)data; (void)k; (void)fmt; (void)size;
+    if (fd >= 0) close(fd);
+}
 
-static void seat_capabilities(void *data, struct wl_seat *seat,
-                              uint32_t capabilities) {
-    (void)data; (void)seat; (void)capabilities;
+static void keyboard_enter(void *data, struct wl_keyboard *k, uint32_t serial,
+                           struct wl_surface *ws, struct wl_array *keys) {
+    (void)k; (void)serial; (void)keys;
+    Wl *wl = data;
+    wl->keyboard_surface = surface_from_wl_surface(wl, ws);
+}
+
+static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial,
+                           struct wl_surface *ws) {
+    (void)k; (void)serial;
+    Wl *wl = data;
+    WlSurface *s = surface_from_wl_surface(wl, ws);
+    if (wl->keyboard_surface == s) wl->keyboard_surface = NULL;
+}
+
+static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial,
+                         uint32_t time, uint32_t key, uint32_t state) {
+    (void)k; (void)serial; (void)time;
+    Wl *wl = data;
+    WlSurface *s = wl->keyboard_surface;
+    if (s && s->cb.key) s->cb.key(s, key, state, s->cb.ud);
+}
+
+static void keyboard_modifiers(void *data, struct wl_keyboard *k,
+                               uint32_t serial, uint32_t dep, uint32_t lat,
+                               uint32_t lock, uint32_t group) {
+    (void)data; (void)k; (void)serial; (void)dep; (void)lat; (void)lock;
+    (void)group;
+}
+
+static void keyboard_repeat_info(void *data, struct wl_keyboard *k,
+                                 int32_t rate, int32_t delay) {
+    (void)data; (void)k; (void)rate; (void)delay;
+}
+
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap = keyboard_keymap,
+    .enter = keyboard_enter,
+    .leave = keyboard_leave,
+    .key = keyboard_key,
+    .modifiers = keyboard_modifiers,
+    .repeat_info = keyboard_repeat_info,
+};
+
+static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps) {
+    Wl *wl = data;
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !wl->pointer) {
+        wl->pointer = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(wl->pointer, &pointer_listener, wl);
+    }
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !wl->keyboard) {
+        wl->keyboard = wl_seat_get_keyboard(seat);
+        wl_keyboard_add_listener(wl->keyboard, &keyboard_listener, wl);
+    }
 }
 
 static void seat_name(void *data, struct wl_seat *seat, const char *name) {
     (void)data; (void)seat; (void)name;
 }
 
-static const struct wl_seat_listener seat_listener = {
-    .capabilities = seat_capabilities,
-    .name = seat_name,
-};
-
 /* ------------------------------------------------------------------ */
-/* Shm format                                                          */
+/* Layer surface                                                       */
 /* ------------------------------------------------------------------ */
 
-static void shm_format(void *data, struct wl_shm *shm, uint32_t format) {
-    (void)data; (void)shm; (void)format;
+static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
+                            uint32_t serial, uint32_t width, uint32_t height) {
+    WlSurface *s = data;
+    zwlr_layer_surface_v1_ack_configure(ls, serial);
+    s->width = (int32_t)width;
+    s->height = (int32_t)height;
+    s->configured = true;
+    if (s->wl->debug)
+        fprintf(stderr, "wl: configure %s %dx%d\n", s->cfg.ns, width, height);
+    if (s->cb.configure) s->cb.configure(s, s->width, s->height, s->cb.ud);
 }
 
-static const struct wl_shm_listener shm_listener = {
-    .format = shm_format,
+static void layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
+    (void)ls;
+    WlSurface *s = data;
+    if (s->wl->debug)
+        fprintf(stderr, "wl: layer surface closed: %s\n", s->cfg.ns);
+}
+
+static const struct zwlr_layer_surface_v1_listener layer_listener = {
+    .configure = layer_configure,
+    .closed = layer_closed,
+};
+
+static void surf_enter(void *data, struct wl_surface *surface,
+                       struct wl_output *output) {
+    (void)surface; (void)output;
+    WlSurface *s = data;
+    s->has_enter = true;
+}
+static void surf_leave(void *data, struct wl_surface *surface,
+                       struct wl_output *output) {
+    (void)surface; (void)output;
+    WlSurface *s = data;
+    s->has_enter = false;
+}
+static void surf_pref_scale(void *data, struct wl_surface *surface, int32_t scale) {
+    (void)data; (void)surface; (void)scale;
+}
+static void surf_pref_transform(void *data, struct wl_surface *surface,
+                                uint32_t transform) {
+    (void)data; (void)surface; (void)transform;
+}
+static const struct wl_surface_listener surface_listener = {
+    .enter = surf_enter,
+    .leave = surf_leave,
+    .preferred_buffer_scale = surf_pref_scale,
+    .preferred_buffer_transform = surf_pref_transform,
 };
 
 /* ------------------------------------------------------------------ */
-/* Init                                                                */
+/* Init / destroy                                                      */
 /* ------------------------------------------------------------------ */
 
-Wayland *wayland_init(const char *app_id, bool top, int32_t height,
-                      bool exclusive, int32_t margin_top, int32_t margin_right,
-                      int32_t margin_bottom, int32_t margin_left,
-                      PanelConfigureCb on_configure,
-                      PanelButtonCb on_button,
-                      PanelMotionCb on_motion,
-                      void *userdata) {
-    Wayland *wl = calloc(1, sizeof(Wayland));
-    if (!wl) return NULL;
-    g_wl = wl;
-    wl->on_configure = on_configure;
-    wl->on_button = on_button;
-    wl->on_motion = on_motion;
-    wl->userdata = userdata;
-    wl->anchored_top = top;
-    wl->exclusive_zone = exclusive ? height : 0;
-    wl->shm_fd = -1;
+Wl *wayland_init(char *err, unsigned errlen) {
+    Wl *wl = calloc(1, sizeof(*wl));
+    if (!wl) {
+        snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
     wl->debug = getenv("MANGOWM_PANEL_DEBUG") != NULL;
 
     wl->display = wl_display_connect(NULL);
     if (!wl->display) {
-        fprintf(stderr, "wayland: cannot connect to display\n");
+        snprintf(err, errlen, "cannot connect to Wayland display");
         free(wl);
         return NULL;
     }
-
     wl->registry = wl_display_get_registry(wl->display);
-    wl_registry_add_listener(wl->registry, &registry_listener, NULL);
+    wl_registry_add_listener(wl->registry, &registry_listener, wl);
+
+    /* Two roundtrips: the first binds globals, the second collects
+     * wl_output names/modes. */
+    wl_display_roundtrip(wl->display);
     wl_display_roundtrip(wl->display);
 
     if (!wl->compositor || !wl->shm || !wl->layer_shell) {
-        fprintf(stderr, "wayland: missing required globals "
-                "(compositor=%p shm=%p layer_shell=%p)\n",
-                (void*)wl->compositor, (void*)wl->shm, (void*)wl->layer_shell);
-        wl_display_disconnect(wl->display);
-        free(wl);
+        snprintf(err, errlen, "missing Wayland globals (compositor/shm/layer-shell)");
+        wayland_destroy(wl);
         return NULL;
     }
-
-    wl_shm_add_listener(wl->shm, &shm_listener, NULL);
-    if (wl->seat) wl_seat_add_listener(wl->seat, &seat_listener, NULL);
-    if (wl->pointer) wl_pointer_add_listener(wl->pointer, &pointer_listener, NULL);
-
-    wl->surface = wl_compositor_create_surface(wl->compositor);
-    wl_surface_add_listener(wl->surface, &surface_listener, NULL);
-
-    uint32_t layer = top ? ZWLR_LAYER_SHELL_V1_LAYER_TOP
-                         : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
-    uint32_t anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
-                    | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT
-                    | (top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP
-                           : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
-
-    wl->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-            wl->layer_shell, wl->surface, NULL, layer, app_id);
-    zwlr_layer_surface_v1_add_listener(wl->layer_surface,
-                                       &layer_surface_listener, NULL);
-    zwlr_layer_surface_v1_set_size(wl->layer_surface, 0, height);
-    zwlr_layer_surface_v1_set_anchor(wl->layer_surface, anchor);
-    zwlr_layer_surface_v1_set_exclusive_zone(wl->layer_surface,
-                                             wl->exclusive_zone);
-    zwlr_layer_surface_v1_set_margin(wl->layer_surface, margin_top,
-                                     margin_right, margin_bottom, margin_left);
-    zwlr_layer_surface_v1_set_keyboard_interactivity(
-            wl->layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
-
-    wl_surface_commit(wl->surface);
-    wl_display_roundtrip(wl->display);
-    if (wl->debug) {
-        fprintf(stderr, "panel: layer surface committed, configured=%d "
-                "geom=%dx%d\n", wl->configured, wl->geom.width, wl->geom.height);
-    }
-
     return wl;
 }
 
-static void free_buffers(Wayland *wl);
-
-void wayland_destroy(Wayland *wl) {
+void wayland_destroy(Wl *wl) {
     if (!wl) return;
-    if (wl->layer_surface) zwlr_layer_surface_v1_destroy(wl->layer_surface);
-    if (wl->surface) wl_surface_destroy(wl->surface);
+    while (wl->surfaces) wayland_surface_destroy(wl->surfaces);
+    if (wl->keyboard) wl_keyboard_destroy(wl->keyboard);
     if (wl->pointer) wl_pointer_destroy(wl->pointer);
     if (wl->seat) wl_seat_destroy(wl->seat);
     if (wl->shm) wl_shm_destroy(wl->shm);
     if (wl->compositor) wl_compositor_destroy(wl->compositor);
     if (wl->layer_shell) zwlr_layer_shell_v1_destroy(wl->layer_shell);
     if (wl->registry) wl_registry_destroy(wl->registry);
+    for (int i = 0; i < wl->noutputs; i++)
+        if (wl->outputs[i].output) wl_output_destroy(wl->outputs[i].output);
     if (wl->display) wl_display_disconnect(wl->display);
-    free_buffers(wl);
     free(wl);
 }
 
-int wayland_run(Wayland *wl) {
-    while (wl_display_dispatch(wl->display) != -1) {
-        /* run until disconnect */
+int wayland_fd(Wl *wl) { return wl ? wl_display_get_fd(wl->display) : -1; }
+
+/* Non-blocking event drain for code that is not in the main poll loop
+ * (setup, callbacks). The main loop uses the prepare/read/cancel trio so a
+ * blocking poll() can never race the Wayland reader. */
+bool wayland_dispatch(Wl *wl) {
+    if (!wl) return false;
+    while (wl_display_prepare_read(wl->display) != 0) {
+        if (wl_display_dispatch_pending(wl->display) < 0) return false;
     }
-    return 0;
+    if (wl_display_flush(wl->display) < 0 && errno != EAGAIN) {
+        wl_display_cancel_read(wl->display);
+        return false;
+    }
+    struct pollfd pfd = { .fd = wl_display_get_fd(wl->display), .events = POLLIN };
+    int r = poll(&pfd, 1, 0);
+    if (r > 0 && (pfd.revents & POLLIN)) {
+        if (wl_display_read_events(wl->display) < 0) return false;
+        if (wl_display_dispatch_pending(wl->display) < 0) return false;
+    } else {
+        wl_display_cancel_read(wl->display);
+        if (r < 0 && errno != EINTR) return false;
+    }
+    return true;
 }
 
-void wayland_sync(Wayland *wl) {
-    wl_display_flush(wl->display);
-    while (wl_display_dispatch(wl->display) != -1) {
-        /* drain */
+/* Main-loop helpers: prepare must be called before poll(), read when the
+ * display fd became readable, cancel when poll() timed out. */
+bool wayland_prepare_read(Wl *wl) {
+    if (!wl) return false;
+    while (wl_display_prepare_read(wl->display) != 0) {
+        if (wl_display_dispatch_pending(wl->display) < 0) return false;
     }
+    if (wl_display_flush(wl->display) < 0 && errno != EAGAIN) {
+        wl_display_cancel_read(wl->display);
+        return false;
+    }
+    return true;
+}
+
+bool wayland_read_events(Wl *wl) {
+    if (!wl) return false;
+    if (wl_display_read_events(wl->display) < 0) return false;
+    if (wl_display_dispatch_pending(wl->display) < 0) return false;
+    return true;
+}
+
+void wayland_cancel_read(Wl *wl) {
+    if (wl) wl_display_cancel_read(wl->display);
+}
+
+int wayland_output_count(Wl *wl) { return wl ? wl->noutputs : 0; }
+
+const WlOutputInfo *wayland_output(Wl *wl, int idx) {
+    if (!wl || idx < 0 || idx >= wl->noutputs) return NULL;
+    return &wl->outputs[idx];
 }
 
 /* ------------------------------------------------------------------ */
-/* Shm buffers                                                         */
+/* Buffers                                                             */
 /* ------------------------------------------------------------------ */
 
-static void buffer_release(void *data, struct wl_buffer *buffer) {
-    Wayland *wl = data;
-    for (int i = 0; i < 2; i++) {
-        if (wl->buffers[i] == buffer) wl->buffer_busy[i] = false;
-    }
+static void buffer_release(void *data, struct wl_buffer *buf) {
+    WlSurface *s = data;
+    for (int i = 0; i < 2; i++)
+        if (s->buffers[i] == buf) { s->busy[i] = false; return; }
 }
 
 static const struct wl_buffer_listener buffer_listener = {
     .release = buffer_release,
 };
 
-static void free_buffers(Wayland *wl) {
+static void free_buffers(WlSurface *s) {
     for (int i = 0; i < 2; i++) {
-        if (wl->buffers[i]) {
-            wl_buffer_destroy(wl->buffers[i]);
-            wl->buffers[i] = NULL;
-        }
-        wl->buffer_busy[i] = false;
+        if (s->buffers[i]) { wl_buffer_destroy(s->buffers[i]); s->buffers[i] = NULL; }
     }
-    if (wl->buffer_data) {
-        munmap(wl->buffer_data, wl->buffer_size);
-        wl->buffer_data = NULL;
-    }
-    wl->buffer_size = 0;
-    if (wl->shm_fd >= 0) {
-        close(wl->shm_fd);
-        wl->shm_fd = -1;
-    }
-    wl->buffer_width = wl->buffer_height = 0;
+    if (s->buffer_data) { munmap(s->buffer_data, s->buffer_size); s->buffer_data = NULL; }
+    if (s->shm_fd >= 0) { close(s->shm_fd); s->shm_fd = -1; }
+    s->buffer_size = 0;
+    s->buffer_w = s->buffer_h = 0;
 }
 
-/* Allocate (or reallocate) a double buffer of the given size. */
-static bool alloc_buffers(Wayland *wl, uint32_t width, uint32_t height) {
-    free_buffers(wl);
+static bool alloc_buffers(WlSurface *s, uint32_t width, uint32_t height) {
+    Wl *wl = s->wl;
+    free_buffers(s);
     uint32_t stride = width * 4;
-    uint32_t size = stride * height;
-
-    wl->shm_fd = memfd_create("mangowm-panel", MFD_CLOEXEC);
-    if (wl->shm_fd < 0) {
-        perror("memfd_create");
-        return false;
-    }
-    if (ftruncate(wl->shm_fd, (off_t)(size * 2)) < 0) {
+    size_t size = (size_t)stride * height;
+    s->shm_fd = memfd_create("mangowm-panel", MFD_CLOEXEC);
+    if (s->shm_fd < 0) { perror("memfd_create"); return false; }
+    if (ftruncate(s->shm_fd, (off_t)(size * 2)) < 0) {
         perror("ftruncate");
-        free_buffers(wl);
+        free_buffers(s);
         return false;
     }
-    void *ptr = mmap(NULL, (size_t)size * 2, PROT_READ | PROT_WRITE,
-                     MAP_SHARED, wl->shm_fd, 0);
-    if (ptr == MAP_FAILED) {
-        perror("mmap");
-        free_buffers(wl);
-        return false;
-    }
-    struct wl_shm_pool *pool = wl_shm_create_pool(wl->shm, wl->shm_fd,
+    void *ptr = mmap(NULL, size * 2, PROT_READ | PROT_WRITE, MAP_SHARED,
+                     s->shm_fd, 0);
+    if (ptr == MAP_FAILED) { perror("mmap"); free_buffers(s); return false; }
+    struct wl_shm_pool *pool = wl_shm_create_pool(wl->shm, s->shm_fd,
                                                   (int32_t)(size * 2));
-    if (!pool) {
-        munmap(ptr, (size_t)size * 2);
-        free_buffers(wl);
-        return false;
-    }
+    if (!pool) { munmap(ptr, size * 2); free_buffers(s); return false; }
     for (int i = 0; i < 2; i++) {
-        wl->buffers[i] = wl_shm_pool_create_buffer(pool, (int32_t)(size * i),
-                                                   (int32_t)width,
-                                                   (int32_t)height,
-                                                   (int32_t)stride,
-                                                   WL_SHM_FORMAT_ARGB8888);
-        if (!wl->buffers[i]) {
+        s->buffers[i] = wl_shm_pool_create_buffer(pool, (int32_t)(size * i),
+                        (int32_t)width, (int32_t)height, (int32_t)stride,
+                        WL_SHM_FORMAT_ARGB8888);
+        if (!s->buffers[i]) {
             wl_shm_pool_destroy(pool);
-            munmap(ptr, (size_t)size * 2);
-            free_buffers(wl);
+            munmap(ptr, size * 2);
+            free_buffers(s);
             return false;
         }
-        wl_buffer_add_listener(wl->buffers[i], &buffer_listener, wl);
-        wl->buffer_busy[i] = false;
+        wl_buffer_add_listener(s->buffers[i], &buffer_listener, s);
+        s->busy[i] = false;
     }
     wl_shm_pool_destroy(pool);
-
-    wl->buffer_data = ptr;
-    wl->buffer_size = (size_t)size * 2;
-    wl->buffer_width = width;
-    wl->buffer_height = height;
-    wl->buffer_next = 0;
+    s->buffer_data = ptr;
+    s->buffer_size = size * 2;
+    s->buffer_w = width;
+    s->buffer_h = height;
+    s->next = 0;
     return true;
 }
 
-/* Return a free buffer suitable for drawing (and a pointer to its pixels).
- * Returns NULL when both buffers are still held by the compositor; the
- * caller should retry after the next event round. */
-struct wl_buffer *wayland_acquire_buffer(Wayland *wl, uint32_t width,
-                                         uint32_t height, void **data) {
-    if (!wl || !wl->shm) return NULL;
-    if (wl->buffer_width != width || wl->buffer_height != height ||
-        !wl->buffers[0] || !wl->buffers[1]) {
-        if (!alloc_buffers(wl, width, height)) return NULL;
+struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
+                                          uint32_t height, void **pixels,
+                                          int32_t *stride) {
+    if (!s || !s->wl->shm) return NULL;
+    if (s->buffer_w != width || s->buffer_h != height ||
+        !s->buffers[0] || !s->buffers[1]) {
+        if (!alloc_buffers(s, width, height)) return NULL;
     }
     for (int k = 0; k < 2; k++) {
-        int i = (wl->buffer_next + k) % 2;
-        if (!wl->buffer_busy[i]) {
-            uint32_t stride = width * 4;
-            wl->buffer_next = (i + 1) % 2;
-            if (data)
-                *data = (unsigned char *)wl->buffer_data +
-                        (size_t)stride * height * i;
-            return wl->buffers[i];
+        int i = (s->next + k) % 2;
+        if (!s->busy[i]) {
+            s->next = (i + 1) % 2;
+            if (pixels)
+                *pixels = (unsigned char *)s->buffer_data +
+                          (size_t)width * 4 * height * i;
+            if (stride) *stride = (int32_t)(width * 4);
+            return s->buffers[i];
         }
     }
     return NULL;
 }
 
-void wayland_commit(Wayland *wl, struct wl_buffer *buffer) {
-    if (!buffer || !wl->surface) return;
-    for (int i = 0; i < 2; i++) {
-        if (wl->buffers[i] == buffer) wl->buffer_busy[i] = true;
+void wayland_surface_commit(WlSurface *s, struct wl_buffer *buf) {
+    if (!s || !buf) return;
+    for (int i = 0; i < 2; i++)
+        if (s->buffers[i] == buf) s->busy[i] = true;
+    wl_surface_attach(s->surface, buf, 0, 0);
+    if (s->width > 0 && s->height > 0)
+        wl_surface_damage_buffer(s->surface, 0, 0, s->width, s->height);
+    wl_surface_commit(s->surface);
+}
+
+/* ------------------------------------------------------------------ */
+/* Surface lifecycle                                                   */
+/* ------------------------------------------------------------------ */
+
+static void frame_done(void *data, struct wl_callback *cb, uint32_t time) {
+    (void)time;
+    WlSurface *s = data;
+    wl_callback_destroy(cb);
+    s->frame_cb = NULL;
+    if (s->cb.frame) s->cb.frame(s, s->cb.ud);
+}
+
+static const struct wl_callback_listener frame_listener = {
+    .done = frame_done,
+};
+
+void wayland_surface_request_frame(WlSurface *s) {
+    if (!s || s->frame_cb) return;
+    s->frame_cb = wl_surface_frame(s->surface);
+    wl_callback_add_listener(s->frame_cb, &frame_listener, s);
+}
+
+void wayland_surface_cancel_frame(WlSurface *s) {
+    if (s && s->frame_cb) {
+        wl_callback_destroy(s->frame_cb);
+        s->frame_cb = NULL;
     }
-    wl_surface_attach(wl->surface, buffer, 0, 0);
-    wl_surface_damage_buffer(wl->surface, 0, 0,
-                             (int32_t)wl->buffer_width,
-                             (int32_t)wl->buffer_height);
-    wl_surface_commit(wl->surface);
 }
 
-/* Update the exclusive zone (0 hides the reserved space). */
-void wayland_set_exclusive_zone(Wayland *wl, int32_t zone) {
-    if (!wl || !wl->layer_surface) return;
-    if (wl->exclusive_zone == zone) return;
-    wl->exclusive_zone = zone;
-    zwlr_layer_surface_v1_set_exclusive_zone(wl->layer_surface, zone);
-    wl_surface_commit(wl->surface);
+WlSurface *wayland_surface_create(Wl *wl, const WlSurfaceCfg *cfg,
+                                  const WlCallbacks *cb) {
+    if (!wl || !cfg) return NULL;
+    WlSurface *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    s->wl = wl;
+    s->cfg = *cfg;
+    s->cb = *cb;
+    s->shm_fd = -1;
+    s->exclusive = cfg->exclusive;
+    s->margin_x = cfg->margin_x;
+    s->margin_y = cfg->margin_y;
+
+    s->output = NULL;
+    s->output_name[0] = '\0';
+    if (cfg->output && *cfg->output) {
+        for (int i = 0; i < wl->noutputs; i++) {
+            if (strcmp(wl->outputs[i].name, cfg->output) == 0) {
+                s->output = wl->outputs[i].output;
+                snprintf(s->output_name, sizeof(s->output_name), "%s",
+                         wl->outputs[i].name);
+                break;
+            }
+        }
+        if (!s->output)
+            fprintf(stderr, "wl: output '%s' not found, using default\n",
+                    cfg->output);
+    }
+
+    s->surface = wl_compositor_create_surface(wl->compositor);
+    if (!s->surface) { free(s); return NULL; }
+    wl_surface_add_listener(s->surface, &surface_listener, s);
+
+    s->layer = zwlr_layer_shell_v1_get_layer_surface(wl->layer_shell,
+            s->surface, s->output, (uint32_t)cfg->layer,
+            cfg->ns ? cfg->ns : "panel");
+    if (!s->layer) { wl_surface_destroy(s->surface); free(s); return NULL; }
+    zwlr_layer_surface_v1_add_listener(s->layer, &layer_listener, s);
+
+    uint32_t anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                      ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+    if (cfg->height == 0) {
+        anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+                  ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
+    } else if (cfg->anchor_top) {
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
+        if (cfg->full_width)
+            anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                      ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+    } else {
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
+        if (cfg->full_width)
+            anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                      ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+    }
+
+    if (!cfg->full_width && cfg->height != 0)
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                 (cfg->anchor_top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP
+                                  : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+
+    zwlr_layer_surface_v1_set_size(s->layer,
+            cfg->full_width ? 0 : (uint32_t)cfg->width,
+            (uint32_t)cfg->height);
+    zwlr_layer_surface_v1_set_anchor(s->layer, anchor);
+    zwlr_layer_surface_v1_set_exclusive_zone(s->layer, cfg->exclusive);
+    int32_t mt = cfg->anchor_top ? cfg->margin_y : 0;
+    int32_t mb = cfg->anchor_top ? 0 : cfg->margin_y;
+    zwlr_layer_surface_v1_set_margin(s->layer, mt, cfg->margin_x, mb, cfg->margin_x);
+    if (cfg->keyboard)
+        zwlr_layer_surface_v1_set_keyboard_interactivity(s->layer,
+            ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
+    else
+        zwlr_layer_surface_v1_set_keyboard_interactivity(s->layer,
+            ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+
+    wl_surface_commit(s->surface);
+    wl_display_flush(wl->display);
+
+    s->next_surface = wl->surfaces;
+    wl->surfaces = s;
+    return s;
 }
 
-int32_t wayland_exclusive_zone(Wayland *wl) {
-    return wl ? wl->exclusive_zone : 0;
+void wayland_surface_destroy(WlSurface *s) {
+    if (!s) return;
+    Wl *wl = s->wl;
+    if (wl->surfaces == s) {
+        wl->surfaces = s->next_surface;
+    } else {
+        for (WlSurface *p = wl->surfaces; p; p = p->next_surface)
+            if (p->next_surface == s) { p->next_surface = s->next_surface; break; }
+    }
+    if (wl->pointer_surface == s) wl->pointer_surface = NULL;
+    if (wl->keyboard_surface == s) wl->keyboard_surface = NULL;
+    if (s->frame_cb) { wl_callback_destroy(s->frame_cb); s->frame_cb = NULL; }
+    free_buffers(s);
+    if (s->layer) zwlr_layer_surface_v1_destroy(s->layer);
+    if (s->surface) wl_surface_destroy(s->surface);
+    free(s);
 }
 
-bool wayland_pointer_inside(Wayland *wl) {
-    return wl && wl->pointer_inside;
+void wayland_surface_set_exclusive(WlSurface *s, int32_t zone) {
+    if (!s || s->exclusive == zone) return;
+    s->exclusive = zone;
+    zwlr_layer_surface_v1_set_exclusive_zone(s->layer, zone);
+    wl_surface_commit(s->surface);
 }
 
-void wayland_pointer_pos(Wayland *wl, int32_t *x, int32_t *y) {
-    (void)wl;
-    if (x) *x = g_ptr_x;
-    if (y) *y = g_ptr_y;
+void wayland_surface_set_margin(WlSurface *s, int32_t margin_x, int32_t margin_y) {
+    if (!s || (s->margin_x == margin_x && s->margin_y == margin_y)) return;
+    s->margin_x = margin_x;
+    s->margin_y = margin_y;
+    int32_t mt = s->cfg.anchor_top ? margin_y : 0;
+    int32_t mb = s->cfg.anchor_top ? 0 : margin_y;
+    zwlr_layer_surface_v1_set_margin(s->layer, mt, margin_x, mb, margin_x);
+    wl_surface_commit(s->surface);
 }
 
+void wayland_surface_set_size(WlSurface *s, int32_t width, int32_t height) {
+    if (!s) return;
+    s->cfg.full_width = false;
+    s->cfg.width = width;
+    s->cfg.height = height;
+    zwlr_layer_surface_v1_set_size(s->layer, (uint32_t)width, (uint32_t)height);
+    wl_surface_commit(s->surface);
+}
+
+bool wayland_surface_configured(WlSurface *s) { return s && s->configured; }
+int32_t wayland_surface_width(WlSurface *s) { return s ? s->width : 0; }
+int32_t wayland_surface_height(WlSurface *s) { return s ? s->height : 0; }
+bool wayland_surface_pointer_inside(WlSurface *s) { return s && s->inside; }
+void wayland_surface_pointer_pos(WlSurface *s, int32_t *x, int32_t *y) {
+    if (x) *x = s ? s->px : 0;
+    if (y) *y = s ? s->py : 0;
+}
+const char *wayland_surface_output_name(WlSurface *s) {
+    return s ? s->output_name : "";
+}

@@ -3,23 +3,46 @@
 ![screenshot](docs/screenshot.png)
 
 A lightweight Wayland status bar for [MangoWM](https://github.com/mangowm/mango),
-written in C with Lua scripting support. It talks to MangoWM over its IPC socket
-and renders a layer-shell surface, so it does not need any toolkit or runtime
-beyond cairo/pango.
+written in C. It talks to MangoWM over its IPC socket and renders layer-shell
+surfaces, so it needs no toolkit or runtime beyond cairo/pango/gdk-pixbuf/dbus.
 
 ## Features
 
-- **Tag bar** with `index` (numbers) and `dot` (font icons) modes, per-tag
-  client-count badges, and occupied/active/urgent styling
-- **Left click** a tag to switch to it, **right click** to toggle its visibility
-- **Taskbar** listing windows of the active monitor, focused/urgent highlighted,
-  click a window to focus it
-- **Per-monitor configuration** via TOML sections
-- **Timer-based auto-hide**: after `hide_delay_ms` of no pointer activity the
-  bar stops reserving screen space and turns transparent; moving the pointer
-  into the top edge reveals it again
-- **Lua modules** for extensibility
-- **Tray** area (placeholder for now)
+- **Widget-based layout** — every bar is a list of widgets in three sections:
+  `left`, `center`, `right`
+- **Multiple bars** — any number of `[bar-N]` sections, each with its own output,
+  position, height, layer, colours and widget set (`output = ""` / `"all"` means
+  every monitor)
+- **Tag list** — reads tag count, active/urgent state and client counts from the
+  compositor (`get tags <monitor>`, `get all-monitors`), so no `count` setting is
+  needed. Left click switches a tag (`view,<mask>`), right click toggles its
+  visibility (`toggleview,<mask>`), mouse wheel cycles to the previous/next tag.
+  `index` and `dot` display modes, optional client-count badges.
+- **Taskbar** — windows of the current monitor's active tags; icon + text, icons
+  only or text only; click a button to focus the window (focuses the monitor and
+  switches tag first when needed); focused/urgent highlighting; automatic
+  `application-x-executable` fallback icon.
+- **Clock** — configurable `strftime` format; click opens a month calendar
+  drop-down.
+- **Date** — `strftime` format.
+- **Weather** — temperature + conditions from `wttr.in` (or any compatible JSON
+  endpoint) fetched in the background, refreshed at an interval.
+- **SYSmon** — CPU load, RAM usage, GPU load, VRAM usage and temperature
+  (hwmon/amdgpu/k10temp). Click opens a drop-down with per-core CPU load.
+- **System tray** — StatusNotifierItem host (implements
+  `org.kde.StatusNotifierWatcher`, or observes an existing watcher); left click
+  activates the item, right click opens its menu.
+- **Notifications** — implements `org.freedesktop.Notifications` itself
+  (optional — disable it if you use dunst/mako/swaync) and shows a bell with the
+  unread count; the drop-down lists the history, click an entry to dismiss it,
+  "Clear all" empties it.
+- **Wallpaper engine** — cycles a folder of images on full-screen background
+  layer surfaces, animated (fade/slide/wipe) in sync with the compositor's frame
+  callbacks, per-monitor configuration. A folder with a single image is shown
+  statically with no animation.
+- **Auto-hide** — per bar; hides after `hide_delay_ms` without pointer activity,
+  releases its exclusive zone and reveals again when the pointer reaches the
+  bar edge.
 
 ## Building
 
@@ -28,17 +51,32 @@ make
 sudo make install
 ```
 
-`PREFIX` defaults to `/usr/local`. Dependencies:
+`PREFIX` defaults to `/usr/local`. Dependencies (Arch package names in brackets):
 
-- `wayland-client` (and its headers)
-- `cairo`
-- `pango` + `pangocairo`
-- `lua` 5.3 (`lua5.3` pkg-config is preferred, plain `lua` is used as fallback)
-- `wayland-scanner` — only needed to regenerate the layer-shell protocol
-  sources, which are vendored under `src/`
+- `wayland-client` (wayland)
+- `cairo` (cairo)
+- `pango` + `pangocairo` (pango)
+- `gdk-pixbuf-2.0` (gdk-pixbuf2) — wallpaper and icon decoding
+- `dbus-1` (dbus) — system tray and notifications
+- `wayland-scanner` — only needed to regenerate the layer-shell protocol sources,
+  which are vendored under `src/`
 
-`make install` puts the binary in `$(PREFIX)/bin/mangowm-panel` and the default
-config/modules in `$(PREFIX)/share/mangowm-panel/`.
+Optional runtime dependencies: `curl` (weather widget), `librsvg` (SVG icons and
+wallpapers through gdk-pixbuf).
+
+`make install` puts the binary in `$(PREFIX)/bin/mangowm-panel` and the example
+config in `$(PREFIX)/share/mangowm-panel/config.toml`.
+
+## Running
+
+```sh
+mangowm-panel -c ~/.config/mangowm-panel/config.toml
+```
+
+Options: `-c/--config FILE` (default `$XDG_CONFIG_HOME/mangowm-panel/config.toml`),
+`-p/--print-config` (validate the config and exit), `-v/--version`, `-h/--help`.
+The panel finds the compositor socket through `MANGO_INSTANCE_SIGNATURE` (set by
+MangoWM) and falls back to the socket in `$XDG_RUNTIME_DIR`.
 
 ## Configuration
 
@@ -46,96 +84,143 @@ Copy `config/config.toml` to `~/.config/mangowm-panel/config.toml` and edit it.
 
 ```toml
 [general]
-position = "top"          # top or bottom
+font = "JetBrainsMono Nerd Font 12"
+font_icon = "Symbols Nerd Font 12"
+refresh_interval_ms = 1000
+autohide = false            # default for bars without their own setting
+hide_delay_ms = 600
+
+[bar-1]
+output = ""                 # "" or "all" = every monitor, or e.g. "DP-1"
+position = "top"            # top | bottom
 height = 32
-background = "#201b14ff"  # #RGB, #RGBA, #RRGGBB or #RRGGBBAA
-foreground = "#d4d4d4ff"
-exclusive = true          # reserve screen space for the bar
-margin_top = 0
-margin_right = 0
-margin_bottom = 0
-margin_left = 0
-autohide = false
-hide_delay_ms = 300
+layer = "top"               # background | bottom | top | overlay
+left = ["taglist"]
+center = ["taskbar"]
+right = ["clock", "date", "sysmon", "tray", "notifications"]
+background = "#201b14e6"    # #RGB, #RGBA, #RRGGBB or #RRGGBBAA
+padding = 8
+spacing = 6
+exclusive = true
 
-[font]
-primary = "JetBrainsMono Nerd Font"
-icon = "JetBrainsMono Nerd Font"
-size = 13
-
-[tags]
-count = 9
-mode = "index"            # index or dot
-active_bg = "#83e0f2ff"
-# occupied_bg, empty_bg, urgent_bg, active_fg, occupied_fg, empty_fg,
-# urgent_fg and show_count are also available
-
-[taskbar]
-enabled = true
-active_bg = "#3a3a3aff"
-inactive_bg = "#2a2a2aff"
-max_width = 200
-
-[tray]
-enabled = true
+[bar-2]                     # second bar, its own widgets/monitor
+output = "DP-2"
+position = "bottom"
+height = 24
+left = ["taglist"]
+right = ["date"]
 ```
 
-Per-monitor overrides are supported and inherit the global values:
+Widget options live in `[widget.<name>]` sections; each bar's widget instances
+share them:
 
 ```toml
-[monitor."DP-1"]
-height = 36
-tag_mode = "dot"
+[widget.taglist]
+mode = "index"              # index | dot
+show_count = true
+tag_width = 26
+spacing = 2
+radius = 4
+active_bg = "#83e0f2ff"
+active_fg = "#201b14ff"
+occupied_bg = "#3a3a3aff"
+empty_bg = "#2a2a2aff"
+urgent_bg = "#ad401fff"
 
-[monitor."DP-2"]
-height = 28
-taskbar = false
+[widget.taskbar]
+show = "both"               # both | icon | text
+icon_size = 16
+max_width = 220
+padding = 6
+spacing = 4
+radius = 4
+bg = "#3a3a3aff"
+active_bg = "#4a4a4aff"
+
+[widget.clock]
+format = "%H:%M"
+padding = 10
+
+[widget.date]
+format = "%a %d %b"
+padding = 10
+
+[widget.weather]
+url = "https://wttr.in/?format=j1"
+interval_sec = 900
+padding = 10
+
+[widget.sysmon]
+show = "cpu,ram,gpu,vram,temp"
+padding = 10
+label_cpu = "C"
+label_ram = "M"
+label_gpu = "G"
+label_vram = "V"
+label_temp = "T"
+
+[widget.notifications]
+max_items = 10
+icon = "bell"
+padding = 6
+
+[widget.tray]
+icon_size = 16
+spacing = 4
 ```
+
+### Wallpaper
+
+```toml
+[wallpaper]
+enabled = true
+folder = "~/Pictures/Wallpapers"
+interval_sec = 300          # 0 = never cycle
+effect = "fade"             # fade | slide-left | slide-up | wipe | none
+animation_ms = 800
+order = "shuffle"           # shuffle | sequential
+mode = "fill"               # fill | fit | stretch
+
+[wallpaper.DP-2]            # per-monitor override
+enabled = false
+```
+
+Background surfaces are placed on the `background` layer below all windows. A
+folder with a single image is displayed statically (no timer, no animation).
+Animations are advanced by compositor frame callbacks, so they run at the
+display's refresh rate.
+
+### Notifications and tray
+
+`[notifications] enabled = false` disables the built-in notification server and
+shows a crossed bell in the widget — use this when another daemon
+(dunst, mako, swaync, ...) owns `org.freedesktop.Notifications`. The system tray
+needs a session bus; when another StatusNotifierWatcher is already running the
+panel switches to observer mode and still lists the items.
 
 ### Auto-hide
 
-When `autohide` is enabled, the bar hides itself after `hide_delay_ms` without
-pointer activity. While hidden it reserves no screen space and draws a fully
-transparent surface; the layer surface keeps its input region, so moving the
-pointer to the top edge of the screen reveals the bar again.
-
-## Lua modules
-
-Place `.lua` files in `~/.local/share/mangowm-panel/modules/`. They are loaded
-in alphabetical order at startup and may use:
-
-- `panel.dispatch(func, ...)` — call a MangoWM dispatch function
-- `panel.query(cmd)` — run a one-shot IPC query and get the reply
-- `panel.log(msg)` — print to stderr
-
-See `modules/example.lua` for a starting point.
-
-## Usage
-
-```sh
-mangowm-panel -c ~/.config/mangowm-panel/config.toml \
-              -m ~/.local/share/mangowm-panel/modules
-```
-
-Options: `-c/--config FILE`, `-m/--modules DIR`, `-h/--help`. The panel finds
-the compositor socket through `MANGO_INSTANCE_SIGNATURE` (set by MangoWM) and
-falls back to the socket in `$XDG_RUNTIME_DIR`.
+When `autohide` is enabled (globally or per bar), the bar hides after
+`hide_delay_ms` without pointer activity. While hidden it reserves no screen
+space and draws a fully transparent surface; moving the pointer to the bar's
+screen edge reveals it again.
 
 ## Packaging
 
-A `PKGBUILD` is included. Build the package with:
+A `PKGBUILD` is included. Build the Arch package with:
 
 ```sh
 make pkg
 ```
 
-This creates the release tarball, packages it in `.package/` (a separate
-directory, because `makepkg` extracts sources into `./src` and that would
-collide with this project's `src/` directory) and copies the resulting
-`mangowm-panel-<version>-<rel>-<arch>.pkg.tar.zst` next to the Makefile.
+This creates the release tarball (`make dist`), copies the tarball and PKGBUILD
+into `.package/` (a separate directory, because `makepkg` extracts sources into
+`./src` and that would collide with this project's `src/` directory), runs
+`makepkg -f` there and copies the resulting
+`mangowm-panel-<version>-<rel>-<arch>.pkg.tar.zst` back next to the Makefile.
 
-The package installs `/usr/bin/mangowm-panel` plus the default config and Lua
-modules under `/usr/share/mangowm-panel/`.
+The package installs `/usr/bin/mangowm-panel` and the example config under
+`/usr/share/mangowm-panel/`.
 
 ## License
 

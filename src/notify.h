@@ -1,0 +1,55 @@
+/* notify.h — freedesktop notification server (libdbus). */
+#ifndef MP_NOTIFY_H
+#define MP_NOTIFY_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include <cairo/cairo.h>
+
+#include "config.h"
+
+typedef struct {
+    int id;
+    char app_name[64];
+    char summary[256];
+    char body[1024];
+    char icon[256];
+    int urgency; /* 0 low, 1 normal, 2 critical */
+    long long time_ms;
+    long long expire_at; /* 0 = never */
+    int icon_w, icon_h;
+    unsigned char *icon_data; /* cairo ARGB32, owned */
+} Notification;
+
+typedef struct Notify Notify;
+
+/* Returns NULL when notifications are disabled in the config or when another
+ * notification daemon already owns the bus name. err is filled in that case. */
+Notify *notify_init(const NotificationCfg *cfg, char *err, size_t errlen);
+void notify_destroy(Notify *n);
+
+int notify_fd(Notify *n);
+void notify_dispatch(Notify *n);
+long long notify_next_deadline(Notify *n);
+void notify_tick(Notify *n, long long now_ms);
+
+/* Callback invoked whenever notifications change (new, expired, dismissed). */
+void notify_set_callback(Notify *n, void (*cb)(void *ud), void *ud);
+
+int notify_count(Notify *n);
+const Notification *notify_get(Notify *n, int idx);
+void notify_dismiss(Notify *n, int id);
+void notify_clear(Notify *n);
+int notify_unread(Notify *n);
+int notify_popup_count(Notify *n);
+
+/* Icon for a notification (cached surface) or NULL. */
+cairo_surface_t *notify_notification_icon(Notify *n, const Notification *nt);
+
+/* Process-wide instance used by the notification-center widget. */
+void notify_set_global(Notify *n);
+Notify *notify_global(void);
+
+#endif

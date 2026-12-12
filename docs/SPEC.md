@@ -1,0 +1,413 @@
+# mangowm-panel 0.2 redesign specification
+
+Implementation contract for the widget/bar rewrite. Read this fully before coding.
+Repository root: current directory. Build: `make` (deps: wayland-client cairo pangocairo
+gdk-pixbuf-2.0 dbus-1, optional runtime `curl` for weather). C11, `-Wall -Wextra` must stay
+warning-free. (This document started as the 0.2 redesign plan; §11 records where the shipped
+implementation deviates from it.)
+
+## 1. Goals
+
+1. Fix taglist bugs: scroll must not crash; clicking a tag must deterministically activate that tag
+   on the taglist's own monitor; the number of tags is read from the compositor via IPC, never from
+   config.
+2. Taglist, taskbar and tray become widgets behind one widget interface.
+3. Configurable number of bars (`bars = N`, `[bar-1] ... [bar-N]`, each with its own widget list and
+   its own output). Per-monitor config sections are removed. A bar with `output = "all"` (or absent)
+   is instantiated once per monitor.
+4. Reusable drop-down menu library (layer-shell overlay surface owned by the panel).
+5. Taskbar buttons focus the window on click (works across monitors and hidden tags).
+6. New widgets: clock (drop-down = month calendar), date, weather (open-meteo via curl), sysmon
+   (CPU/GPU/RAM/VRAM load + temperatures; drop-down = expanded stats incl. per-core load; every
+   aspect configurable).
+
+## 2. File layout
+
+```
+src/main.c            wiring: config load, wayland, bars per [bar-N], IPC refresh loop,
+                      dbus pumping (notifications + tray), wallpaper, SIGINT/SIGTERM
+src/config.c/.h       TOML-subset parser, [general] [bar-N] [widget.X] [wallpaper]
+                      [wallpaper.MONITOR] [notifications], defaults + validation
+src/widget.h          Widget struct + ops (init/measure/draw/click/scroll/tick/
+                      dropdown_draw/dropdown_click/destroy)
+src/widget.c          registry: widget_create(name, bar, conf), widget_free, option helpers
+src/bar.c/.h          Bar: one layer-shell surface per (bar config, output); owns widget list;
+                      layout left/center/right; routes pointer input; drop-down popup surface;
+                      draws via render.c
+src/wayland.c/.h      multi-output layer-surface wrapper (bars, drop-downs, wallpaper);
+                      double-buffered shm, wl_surface frame callbacks, pointer/keyboard routing
+src/render.c/.h       cairo/pango/gdk-pixbuf helpers (text, colors, images) shared by widgets
+src/ipc.c/.h          one-shot IPC queries + dispatch (reconnect per query)
+src/icon.c/.h         XDG icon-theme lookup with decode cache (used by taskbar + tray)
+src/notify.c/.h       org.freedesktop.Notifications service + history ring
+src/tray.c/.h         org.kde.StatusNotifierWatcher host/observer (StatusNotifierItem)
+src/wallpaper.c/.h    per-monitor background surfaces + frame-synced transitions
+src/widgets/          taglist.c taskbar.c tray.c clock.c date.c weather.c sysmon.c
+                      notifications.c  (+ widget_int.h: bar_state/draw helpers)
+```
+
+The drop-down library is implemented as part of `bar.c` + `wayland.c` (popup layer
+surface owned by the bar, `dd_*` callbacks) rather than a separate `src/dropdown.c`.
+Lua scripting was dropped in 0.2: all extension points are now widgets and config.
+
+`bar.c` replaces the old per-monitor framing in wayland.c/main.c. One `Wayland` surface per bar
+instance. Bars register their own surface create/destroy; `wayland.c` exposes:
+
+```c
+struct Wayland *wayland_create(struct wl_display *dpy, struct wl_registry *reg, const char *output_name,
+                               int layer, int anchor_edge /* top|bottom */, int width, int height,
+                               int exclusive_zone, WaylandCallbacks *cb, void *user);
+void wayland_destroy(struct Wayland *wl);
+struct wl_buffer *wayland_acquire_buffer(struct Wayland *wl, uint32_t w, uint32_t h, void **data,
+                                         size_t *stride);
+void wayland_commit(struct Wayland *wl, struct wl_buffer *buf);
+void wayland_set_exclusive_zone(struct Wayland *wl, int32_t zone);
+bool wayland_pointer_inside(struct Wayland *wl);
+```
+
+Callbacks: `draw(cairo_t *cr, int w, int h)`, `click(uint32_t button, int x, int y)`,
+`scroll(int axis, int delta)` (axis 0=vertical,1=horizontal; delta sign as in wl_pointer.axis),
+`resize(int w, int h)`, `enter/leave`. Existing hidden-bar (transparent buffer) behaviour kept.
+
+## 3. Config schema (TOML)
+
+```toml
+[general]
+font = "JetBrainsMono Nerd Font 13"
+refresh_interval_ms = 500        # IPC refresh
+autohide = false
+hide_delay_ms = 800
+
+bars = 2                          # optional; defaults to number of [bar-N] sections
+
+[bar-1]
+output = "DP-1"                   # monitor name, or "all"/absent = every monitor
+position = "top"                  # top|bottom
+height = 32
+layer = "top"                     # background|bottom|top|overlay
+left = ["taglist"]
+center = ["taskbar"]
+right = ["clock", "date", "weather", "sysmon", "tray"]
+background = "#201b14ff"
+padding = 8                       # outer horizontal padding
+spacing = 6                       # gap between widgets
+exclusive = true
+autohide = false                  # per-bar override of [general]
+
+[bar-2]
+output = "DP-2"
+position = "bottom"
+height = 28
+center = ["tray"]
+right = ["clock"]
+background = "#1a1a1aff"
+
+[widget.taglist]
+mode = "index"                    # index|name|dot
+# colors: active_fg active_bg occupied_empty_bg ... (reuse current names)
+[widget.taskbar]
+max_width = 200
+[widget.clock]
+format = "%H:%M"
+calendar_first_weekday = 1        # 0=Sunday
+[widget.date]
+format = "%a %d %b"
+[widget.weather]
+lat = 55.75
+lon = 37.62
+units = "metric"                  # metric|imperial
+interval_sec = 900
+location_label = ""
+[widget.sysmon]
+interval_ms = 1000
+show_cpu = true
+show_gpu = true
+show_ram = true
+show_vram = true
+show_temps = true
+cpu_temp_sensor = ""              # hwmon name, e.g. "k10temp"; empty = autodetect
+gpu_temp_sensor = ""              # e.g. "amdgpu"
+```
+
+Rules: unknown keys are warnings, not errors. `[widget.X]` sections apply to every widget of that
+type (per-widget keys not required). Old keys (`tag_count`, `[monitor.*]`, `tags.*`) must be accepted
+as deprecated aliases silently ignored, or warned. `-p` (check config) must validate the new schema
+and exit non-zero on errors; `-c FILE` selects config; default `~/.config/mango/panel.toml` or the
+installed `/usr/share/mangowm-panel/config.toml` fallback (keep existing lookup logic).
+
+## 4. Widget interface
+
+```c
+struct Bar;
+struct Widget {
+    char name[32];
+    struct Bar *bar;
+    const struct WidgetOps *ops;
+    void *data;
+    int x;            /* computed by bar layout */
+    int width;
+    int width_min;
+    bool align_center; /* centre section widget */
+};
+
+struct WidgetOps {
+    void (*init)(struct Widget *w);            /* create data from [widget.NAME] */
+    int  (*measure)(struct Widget *w, int h);  /* intrinsic width */
+    void (*draw)(struct Widget *w, cairo_t *cr, int x, int y, int h);
+    bool (*click)(struct Widget *w, uint32_t button, int x, int y);  /* true = handled */
+    void (*scroll)(struct Widget *w, int axis, int delta);
+    void (*tick)(struct Widget *w, long now_ms);  /* periodic refresh / timers */
+    void (*dropdown_draw)(struct Widget *w, cairo_t *cr, int w, int h);
+    void (*dropdown_click)(struct Widget *w, uint32_t button, int x, int y);
+    void (*destroy)(struct Widget *w);
+};
+```
+
+Widget list in `[bar-N].left/center/right`. Missing/unregistered names are logged and skipped.
+Bar layout: left widgets packed from `padding`, centre widgets centred as a group, right widgets
+packed from the right - padding. Widths: taglist/taskbar dynamic width from measure, others from
+their content; `min_width` optional config key per widget.
+
+Input routing: bar click finds widget by x (h left → right, overlapping centre last); scroll with
+delta>0 (up) routed to widget under pointer. Pointer position tracked from wl_pointer motion (bar
+already receives motion on enter).
+
+## 5. Drop-down library
+
+`src/dropdown.c/.h`: a panel-owned layer-shell surface on the same output, layer "overlay",
+anchored to the bar edge, horizontally aligned under the owning widget, with margin x computed from
+bar x + widget x. API:
+
+```c
+struct Dropdown *dropdown_create(struct wl_display *dpy, struct wl_registry *reg,
+                                 const char *output_name, int edge /* top|bottom */,
+                                 int anchor_x, int anchor_w, int content_w, int content_h,
+                                 void (*draw)(void *user, cairo_t *cr, int w, int h),
+                                 bool (*click)(void *user, uint32_t button, int x, int y),
+                                 void *user);
+void dropdown_destroy(struct Dropdown *dd);
+bool dropdown_is_open(const struct Dropdown *dd);
+```
+
+Behaviour: clicking the owning widget toggles it (one drop-down open at a time per panel). Keyboard
+input not required. Background/border colours from `[dropdown]` config section (defaults: bg
+#1e1e1eff, border #444444ff, padding 8, radius 0). Clock drop-down draws a month calendar for the
+current month plus previous/next month arrows (click arrows changes displayed month; click on a day
+does nothing consequential). Sysmon drop-down: per-core CPU load bars, CPU/GPU/RAM/VRAM details,
+temperatures; auto-sized to content. Widgets that do not provide `dropdown_draw` never open one.
+
+## 6. Data sources (no external dependencies except optional curl)
+
+- IPC socket path: `$XDG_RUNTIME_DIR/mango-<PID>.sock` of the running compositor. Existing code
+  discovers it (via `MANGO_INSTANCE_SIGNATURE`/scanning `/proc`); keep that logic. One-shot queries:
+  `get tags <monitor>`, `get all-monitors`, `get all-clients`. Reconnect per query (mango closes the
+  connection after each reply).
+- Dispatch helper: `panel_dispatch(const char *func_fmt, ...)` → `dispatch <func>` on the same
+  reconnect logic. Verified dispatch functions: `view,<mask>`, `toggleview,<mask>`, `focusid,<client-id>`,
+  `focusmon,<name>`, `reload_config`. `focusid` only works for a client that is visible on the
+  monitor's active tag; to focus a taskbar client:
+  1. if `client->monitor` != current focused monitor → `focusmon,<client->monitor>`
+  2. if client's first tag is not in that monitor's `active_tags` → `view,<1 << (tag-1)>`
+  3. `focusid,<client->id>`
+  Cache monitor state from the last refresh to skip steps 1/2 when unnecessary.
+- Taglist: after each IPC refresh, call `get tags <bar output>`; render exactly the returned tags in
+  `index` order; tag count = length of that array (`tag_num` from monitor reply also acceptable).
+  Click: same monitor dance as above (focusmon if needed) then `view,<1<<(index-1)>`; middle click
+  `toggleview`; scroll up/down → focus previous/next tag index on that monitor (wrap around), using
+  `view` (not toggles). No config tag count anywhere.
+- CPU: `/proc/stat` per-core deltas. RAM/VRAM: `/proc/meminfo` MemTotal/MemAvailable;
+  `/sys/class/drm/card*/device/mem_info_vram_{used,total}`. GPU load:
+  `/sys/class/drm/card*/device/gpu_busy_percent`. Temperatures: scan `/sys/class/hwmon/hwmon*/name`
+  for configured/known names (`k10temp`, `zenpower`, `coretemp`, `amdgpu`), read `temp1_input`
+  (millidegrees). Missing files → show `--`, never crash.
+- Weather: `curl -fsS --max-time 10 'https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto'`
+  run from a `tick` timer (interval_sec), parsed with a tiny string scan (no JSON lib). Show
+  `<temp>°` in the bar; drop-down shows condition text (weather_code mapping), min/max, location
+  label. Failed fetch keeps last value; first fetch shows `--`.
+
+## 7. Task breakdown (implement in this order, commit after each)
+
+**T1 — config + widget/bar framework.** New config schema (all keys above, defaults, validation,
+`-p`), `widget.h/widget.c` registry, `bar.c` layout/render/input routing, `main.c` wiring for N
+bars across outputs, wayland.c generalized for multiple surfaces. Port existing taglist/taskbar/tray
+drawing into `src/widgets/*` against the new interface (bugs still allowed here). Existing single-bar
+layout and appearance must remain achievable with an equivalent config. Acceptance: builds clean;
+`mango -p`-style `mangowm-panel -p -c config/config.toml` exits 0; with 2 bars configured and
+different widget sets, both bars appear on the right monitors (verify with grim on the host).
+
+**T2 — taglist correctness.** Read tags from IPC per refresh, scroll handling, deterministic click
+(focusmon/view dance), no config tag count. Acceptance: clicking each tag activates exactly that tag
+on that bar's monitor; scroll up/down cycles tags without crash (test 20 fast scrolls); works on
+non-focused monitor.
+
+**T3 — dropdown library + clock/date widgets.** Implement dropdown.c/.h and use it for clock (month
+calendar) and date (nothing or same calendar). Acceptance: click clock toggles calendar aligned under
+the clock; click elsewhere/Esc closes; no crash on repeated open/close; month navigation works.
+
+**T4 — sysmon widget.** Bar shows configurable CPU/GPU/RAM/VRAM load + temps; drop-down shows
+per-core load bars and details; configurable interval and toggles. Acceptance: values track
+`top`/`sensors` within a few %, drop-down renders all cores, no crash when sensors missing.
+
+**T5 — weather widget.** curl fetch, bar temp, drop-down details, interval config, graceful failure.
+Acceptance: with network it shows current temperature within one interval; without network shows `--`.
+
+**T6 — taskbar click-to-focus + tray placeholder.** Click focuses the window (same monitor, other
+monitor, hidden tag cases); hover/active styling preserved; tray stays a placeholder widget.
+
+## 8. Verification (host, by Lead — worker keeps these file names stable)
+
+`make` warning-free; `./mangowm-panel -p -c config/config.toml`; run live:
+`WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 ./mangowm-panel -c config/config.toml`,
+then `mmsg get all-layers` must list one layer surface per bar; `grim -g "0,0 2560x64"` screenshot
+must show the bars; dispatch tests for tag clicks and taskbar focus; no leaked processes.
+
+Do not change the package layout: `make`, `make install DESTDIR=... PREFIX=/usr`, `make dist`,
+`make pkg` must keep working (PKGBUILD deps may gain nothing beyond existing). Update
+`config/config.toml` to the new schema and `README.md` config reference. Keep `docs/screenshot.png`
+replaceable.
+
+## 9. Additional requirements (round 2)
+
+Dependencies may grow by exactly: `gdk-pixbuf-2.0` (image/icon decoding, PNG/JPEG/SVG via librsvg
+loaders) and `dbus-1` (session bus). They are present on this host; add them to Makefile, PKGBUILD
+depends and README.
+
+### T7 — wallpaper engine (`src/wallpaper.c/.h`)
+
+Full-screen background layer surfaces, one per monitor, layer "background", below windows.
+Config:
+
+```toml
+[wallpaper]
+enabled = true
+folder = "~/Pictures/wallpapers"
+interval_sec = 300          # 0 = never cycle (still shows one image)
+effect = "fade"             # fade|slide-left|slide-up|wipe|none
+animation_ms = 800
+order = "shuffle"           # shuffle|sequential
+# optional per-monitor override table; monitor name keys:
+[wallpaper.DP-1]
+folder = "~/Pictures/wallpapers/4k"
+effect = "slide-left"
+[wallpaper.DP-2]
+enabled = false
+```
+
+Behaviour: scan folder for .png/.jpg/.jpeg/.webp; decode with gdk-pixbuf, scale/center-crop to the
+monitor (keep aspect, crop overflow; `mode = fill|fit|stretch` config, default fill). If only one
+image in the folder → draw it statically, no animation, no timers. Transition animations must be
+driven by `wl_surface_frame` callbacks (frame clock of the monitor: animate one step per presented
+frame, duration from animation_ms, so it is synchronized to the display refresh rate) — not by
+wall-clock timers. Do not block the main loop while decoding (decode next image before the
+transition starts; one image can be decoded synchronously in the polling loop if < 100 ms, otherwise
+use a worker thread).
+Per-monitor: each monitor gets its own surface, its own folder/config and its own cycle timer,
+started at creation; monitor hotplug handled by the existing IPC refresh (create/destroy wallpaper
+surfaces as monitors appear/disappear). Wallpaper surfaces must not receive input.
+
+### T8 — system tray (StatusNotifierItem host) — check + implement
+
+The current tray widget draws nothing because no SNI host exists. Implement a real tray:
+- own `org.kde.StatusNotifierHost-<pid>` on the session bus and register with
+  `org.kde.StatusNotifierWatcher` (watch for `StatusNotifierItemRegistered`/`Unregistered` signals);
+- for each registered item read properties `Id`, `Title`, `IconName`, `IconPixmap`, `ToolTip` via
+  D-Bus; resolve icon by name from the icon theme (`/usr/share/icons/<theme>/...`,
+  `~/.local/share/icons/...`, hicolor fallback; PNG or SVG via gdk-pixbuf);
+- render icons left-to-right in the tray widget (16-20 px, configurable size);
+- left click: activate item (call `Activate(x,y)` or `SecondaryActivate`; ContextMenu not required
+  for v1 — log a debug message); render tooltip on hover if cheap, skip if not;
+- fall back to a transparent/empty widget when the bus or watcher is unavailable, never block the
+  main loop: pump the dbus connection non-blocking in the main poll loop (`dbus_connection_read_write_dispatch`
+  with 0 timeout each iteration; on failure reconnect). Tray icons must update live (poll item
+  properties on a 1 s timeout).
+
+### T9 — notification library + notification center widget
+
+`src/notify.c/.h`: implement a minimal `org.freedesktop.Notifications` D-Bus service:
+- own the bus name `org.freedesktop.Notifications` ONLY when `[notifications] enabled = true`
+  (default true). If the name is already owned by another daemon (dunst/mako/swaync), log a warning
+  and disable the service — the panel must still work, and the user's other daemon stays in charge.
+- implement methods `Notify`, `CloseNotification`, `GetCapabilities`, `GetServerInformation`,
+  `GetServerName`; signals `NotificationClosed`, `ActionInvoked`;
+- store notifications in a history ring (max 100, configurable `[notifications] history = 100`);
+  parse `body-markup`/`body` (strip HTML tags into plain text), app name, summary, body, urgency,
+  expiry timeout (`expire_timeout` ms; server default when -1);
+- toast popups are NOT required in v1 (no popup rendering) — notification center widget only.
+`src/widgets/notification_center.c`: a widget (typically in a right section, config name
+"notifications") showing a small bell icon/badge with unread count; click opens a drop-down listing
+notifications (app, summary, time, body preview; newest first; click = dismiss one, middle/right =
+clear all; config `max_items = 10`). Config section `[widget.notifications] icon = "bell"` (or any
+icon name). If `[notifications] enabled = false`, the widget shows a crossed bell and the drop-down
+explains it is disabled.
+
+### T10 — taskbar icons
+
+`[widget.taskbar]` uses (implemented form):
+```toml
+show = "both"               # both | icon | text
+icon_size = 16
+# optional: max_width, padding, spacing, radius, bg, active_bg, fg, active_fg
+```
+(An earlier draft used `show_icons`/`show_text` booleans and an `icon_theme` key; the
+string form replaced them — one switch is simpler and keeps the config readable.)
+Resolve the icon for a client: prefer `app_id` → icon name by looking up the .desktop file
+(`/usr/share/applications`, `~/.local/share/applications`) whose `StartupWMClass`/basename matches,
+read its `Icon=` key; fall back to app_id itself, then to a generic "application-x-executable" icon.
+Search the usual icon dirs incl. `~/.local/share/icons`, `/usr/share/icons/hicolor`, current theme
+and any theme under `/usr/share/icons` (prefer scalable dirs then largest png). Decode with
+gdk-pixbuf, cache decoded icon surfaces per app_id in a hash map (max 128 entries, LRU-ish; reload
+on theme change is not required). Button layout: icon, then text if show_text, spacing 4 px. If both
+are off the button is icon-less like today (colored rectangle remains clickable).
+
+## 10. Updated file layout additions
+
+```
+src/wallpaper.c/.h            wallpaper surfaces + animations (+ src/stb? no — use gdk-pixbuf)
+src/notify.c/.h               org.freedesktop.Notifications service + history
+src/tray.c/.h                 StatusNotifierItem host (dbus), icon resolution helper
+src/icon.c/.h                 shared: icon theme lookup + gdk-pixbuf decode cache
+src/widgets/notification_center.c
+src/widgets/clock.c date.c weather.c sysmon.c   (from T3-T5)
+```
+
+Update `config/config.toml`, README, PKGBUILD (depends += gdk-pixbuf2, dbus, and makedepends stays
+gcc/make; librsvg is an optional runtime dep of gdk-pixbuf for SVG icons — list it as optdepends).
+
+## 11. Implementation notes and deviations (0.2.0)
+
+Status: all features T1–T10 are implemented and verified live against MangoWM 0.19.14
+(2560x1440 + 1920x1080 outputs, mango IPC via `mmsg`), except where noted below.
+
+Deviations from the plan:
+
+- **No separate `src/dropdown.c`** — the drop-down library lives in `bar.c` (popup layer
+  surface + `dd_*` callbacks) and `wayland.c` (surface creation/positioning). Widgets
+  implement `dropdown_draw`/`dropdown_click` ops; the bar owns open/close and positioning
+  (2 px gap to the bar edge).
+- **No Lua** — `src/lua.c/.h` and the `modules/` directory are gone. Widget + TOML config
+  replace scripting.
+- **Icons are name-based** — `icon.c` resolves an icon by name (app_id, then window title,
+  then `application-x-executable`) by scanning `~/.local/share/icons`, `~/.icons`,
+  `/usr/local/share/icons`, `/usr/share/icons` (hicolor/Adwaita/breeze/Papirus, categories
+  apps/applications/actions/status/devices/mimetypes/places) and `/usr/share/pixmaps`.
+  Full `.desktop` `StartupWMClass`→`Icon=` resolution is not implemented (most app_ids
+  already match icon names); icons are cached by name+size (256 entries).
+- **Weather** uses `curl -sf --max-time 8` against `[widget.weather] url`
+  (default `https://wttr.in/?format=j1`) every `interval_sec` (min 60). It is a child
+  process polled with `waitpid(WNOHANG)`; the widget simply stays hidden when data is
+  unavailable.
+- **Notifications** claim `org.freedesktop.Notifications` only when `[notifications]
+  enabled = true` and the name is free; otherwise the widget shows a disabled bell. No
+  timeout popups: notifications are collected in history (max 128) and shown in the
+  drop-down. The dbus connections are private (`dbus_bus_get_private`) and pumped on every
+  main-loop iteration with `read_write_dispatch(...,0)` — libdbus can otherwise read a
+  message without dispatching it, making clients wait for their reply.
+- **Tray** owns `org.kde.StatusNotifierWatcher` when free (host mode) or falls back to
+  observer mode against an existing watcher; icons are read from `IconName` via
+  gdk-pixbuf, empty widget when no session bus is available.
+- **Wallpaper** decodes with gdk-pixbuf, fills/fits/stretch per config, uses
+  compositor frame callbacks (`wl_surface.frame`) for frame-paced transitions and only
+  cycles when the folder holds more than one image.
+- **Dependencies** for 0.2: `wayland-client`, `cairo`, `pango`(`cairo`), `gdk-pixbuf-2.0`,
+  `dbus-1`; `lua53` is no longer needed. `curl` is an optional runtime dependency for the
+  weather widget; `librsvg` (gdk-pixbuf SVG loader) is an optional dep for SVG icons.

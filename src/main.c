@@ -1,326 +1,264 @@
+/* main.c — mangowm-panel: bars, wallpaper, tray and notifications. */
+
 #include <errno.h>
-#include <linux/input.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
-#include <cairo/cairo.h>
-#include <pango/pangocairo.h>
-#include <wayland-client.h>
-#include <lua.h>
-#include <lualib.h>
-#include <lauxlib.h>
-
+#include "bar.h"
 #include "config.h"
 #include "ipc.h"
-#include "lua.h"
+#include "notify.h"
 #include "render.h"
+#include "tray.h"
+#include "wallpaper.h"
 #include "wayland.h"
-#include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
-/* ------------------------------------------------------------------ */
-/* Globals                                                             */
-/* ------------------------------------------------------------------ */
+#define VERSION "0.2.0"
+#define MAX_PANEL_BARS 64
 
-static Config g_cfg;
-static Ipc *g_ipc = NULL;
-static Wayland *g_wl = NULL;
-static Render g_render;
-static LuaModule g_lua;
-static lua_State *g_L = NULL;
+static volatile sig_atomic_t running = 1;
 
-static bool g_running = true;
-static bool g_dirty = true;
-static int g_active_monitor = 0;
+struct Ctx {
+    Bar *bars[MAX_PANEL_BARS];
+    int nbars;
+};
 
-/* Cached state. */
-static IpcMonitor g_monitors[8];
-static int g_monitor_count = 0;
-static IpcClient g_clients[64];
-static int g_client_count = 0;
-
-/* Auto-hide state. */
-static bool g_hidden = false;
-static struct timespec g_last_activity;
-
-/* ------------------------------------------------------------------ */
-/* Helpers                                                             */
-/* ------------------------------------------------------------------ */
-
-static void mark_activity(void) {
-    clock_gettime(CLOCK_MONOTONIC, &g_last_activity);
+static void on_signal(int sig) {
+    (void)sig;
+    running = 0;
 }
 
-static long now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+static void redraw_all(void *ud) {
+    struct Ctx *ctx = ud;
+    for (int i = 0; i < ctx->nbars; i++) bar_request_redraw(ctx->bars[i]);
 }
 
-static long ms_since(struct timespec *ts) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (long)(now.tv_sec - ts->tv_sec) * 1000
-         + (now.tv_nsec - ts->tv_nsec) / 1000000;
+static void usage(const char *argv0) {
+    printf("usage: %s [-c config.toml] [-p]\n", argv0);
+    printf("  -c FILE   path to configuration (default: $XDG_CONFIG_HOME/mangowm-panel/config.toml)\n");
+    printf("  -p        validate configuration and exit\n");
+    printf("  -v        print version\n");
 }
 
-static void refresh_state(void) {
-    char *json = NULL;
-    if (ipc_query(g_ipc, "get all-monitors", &json)) {
-        ipc_parse_monitors(json, g_monitors, 8, &g_monitor_count);
-        free(json);
-    }
-    json = NULL;
-    if (ipc_query(g_ipc, "get all-clients", &json)) {
-        ipc_parse_clients(json, g_clients, 64, &g_client_count);
-        free(json);
-    }
-    /* Find active monitor. */
-    g_active_monitor = 0;
-    for (int i = 0; i < g_monitor_count; i++) {
-        if (g_monitors[i].active) { g_active_monitor = i; break; }
-    }
-    g_dirty = true;
+static const char *default_config(void) {
+    static char path[512];
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && xdg[0])
+        snprintf(path, sizeof(path), "%s/mangowm-panel/config.toml", xdg);
+    else
+        snprintf(path, sizeof(path), "%s/.config/mangowm-panel/config.toml",
+                 getenv("HOME") ? getenv("HOME") : ".");
+    return path;
 }
 
-/* Render the bar into a free shm buffer and attach it. Returns false when no
- * buffer is available yet (compositor still holds both), so the caller can
- * retry on the next round. */
-static bool render_and_commit(void) {
-    if (!g_wl || !g_wl->configured) return true;
-    void *data = render_frame(&g_render, &g_cfg, g_monitors, g_monitor_count,
-                              g_clients, g_client_count, g_active_monitor,
-                              !g_hidden);
-    if (!data) return true;
-
-    int width = render_width(&g_render);
-    int height = render_height(&g_render);
-    if (width <= 0 || height <= 0) return true;
-
-    void *dst = NULL;
-    struct wl_buffer *buf = wayland_acquire_buffer(g_wl,
-        (uint32_t)width, (uint32_t)height, &dst);
-    if (!buf || !dst) return false;
-
-    /* Copy the Cairo ARGB32 pixels into the shm buffer, respecting both
-     * strides (Cairo pads rows; the shm buffer uses width*4). */
-    int src_stride = render_stride(&g_render);
-    int dst_stride = width * 4;
-    if (src_stride == dst_stride) {
-        memcpy(dst, data, (size_t)dst_stride * (size_t)height);
-    } else {
-        const unsigned char *src = (const unsigned char *)data;
-        unsigned char *d = (unsigned char *)dst;
-        for (int y = 0; y < height; y++) {
-            memcpy(d, src, (size_t)dst_stride);
-            src += src_stride;
-            d += dst_stride;
-        }
-    }
-
-    wayland_commit(g_wl, buf);
-    return true;
-}
-
-/* ------------------------------------------------------------------ */
-/* Event callbacks                                                     */
-/* ------------------------------------------------------------------ */
-
-static void on_configure(PanelGeometry geom, void *userdata) {
-    (void)userdata;
-    g_render.width = geom.width;
-    g_render.height = geom.height;
-    render_resize(&g_render, geom.width, geom.height);
-    g_dirty = true;
-}
-
-static void on_button(uint32_t button, uint32_t state,
-                      int32_t x, int32_t y, void *userdata) {
-    (void)userdata;
-    if (state != 1 /* WL_BUTTON_PRESS */) return;
-    mark_activity();
-
-    /* Left click on tag: switch to that tag. */
-    int tag = render_hit_tag(&g_render, x, y);
-    if (tag > 0) {
-        if (button == BTN_LEFT) {
-            char cmd[64];
-            snprintf(cmd, sizeof(cmd), "view,%d", 1 << (tag - 1));
-            ipc_dispatch(g_ipc, cmd);
-            refresh_state();
-        }
-        /* Right click on tag: toggle tag visibility. */
-        if (button == BTN_RIGHT) {
-            char cmd[64];
-            snprintf(cmd, sizeof(cmd), "toggleview,%d", 1 << (tag - 1));
-            ipc_dispatch(g_ipc, cmd);
-            refresh_state();
-        }
-        return;
-    }
-
-    /* Left click on taskbar: focus that client. */
-    int cid = render_hit_taskbar(&g_render, x, y);
-    if (cid > 0 && button == BTN_LEFT) {
-        char cmd[64];
-        snprintf(cmd, sizeof(cmd), "client,%d", cid);
-        /* Use focus dispatch. */
-        snprintf(cmd, sizeof(cmd), "focus,%d", cid);
-        ipc_dispatch(g_ipc, cmd);
-        refresh_state();
-    }
-}
-
-static void on_motion(int32_t x, int32_t y, void *userdata) {
-    (void)x; (void)y; (void)userdata;
-    mark_activity();
-    /* Entering the hidden bar reveals it (handled by the main loop). */
-    if (g_hidden) {
-        g_hidden = false;
-        g_dirty = true;
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* Main                                                                */
-/* ------------------------------------------------------------------ */
-
-static void usage(const char *prog) {
-    fprintf(stderr, "Usage: %s [options]\n"
-            "  -c, --config FILE   TOML config file\n"
-            "  -m, --modules DIR   Lua modules directory\n"
-            "  -h, --help          Show this help\n", prog);
-}
-
-int main(int argc, char *argv[]) {
+int main(int argc, char **argv) {
     const char *config_path = NULL;
-    const char *modules_dir = "modules";
+    bool check_only = false;
 
     for (int i = 1; i < argc; i++) {
-        if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0)
-            && i + 1 < argc) {
-            config_path = argv[++i];
-        } else if ((strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--modules") == 0)
-                   && i + 1 < argc) {
-            modules_dir = argv[++i];
-        } else {
+        if (!strcmp(argv[i], "-c") && i + 1 < argc) config_path = argv[++i];
+        else if (!strcmp(argv[i], "-p")) check_only = true;
+        else if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--version")) {
+            printf("mangowm-panel %s\n", VERSION);
+            return 0;
+        } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage(argv[0]);
-            return 1;
-        }
-    }
-
-    /* Load config. */
-    char err[256];
-    ConfigStore store;
-    if (config_path) {
-        if (!config_load(&store, config_path, err, sizeof(err))) {
-            fprintf(stderr, "config error: %s\n", err);
-            return 1;
-        }
-    } else {
-        /* Use defaults. */
-        memset(&store, 0, sizeof(store));
-        config_load(&store, "/dev/null", err, sizeof(err));
-    }
-    g_cfg = store.cfg;
-
-    /* Initialize IPC. */
-    g_ipc = ipc_new();
-    if (!g_ipc) {
-        fprintf(stderr, "cannot connect to MangoWM IPC\n");
-        return 1;
-    }
-
-    /* Initialize Lua. */
-    g_L = lua_init(&g_lua, config_path, modules_dir, &store);
-    if (!g_L) {
-        fprintf(stderr, "warning: Lua init failed, continuing without modules\n");
-    } else {
-        /* Expose IPC to Lua via light userdata. */
-        lua_pushlightuserdata(g_L, (void *)g_ipc);
-        lua_setglobal(g_L, "panel_ipc");
-    }
-
-    /* Initialize Wayland. */
-    g_wl = wayland_init("mangowm-panel", strcmp(g_cfg.bar_position, "top") == 0,
-                        g_cfg.bar_height, g_cfg.exclusive,
-                        g_cfg.margin_top, g_cfg.margin_right,
-                        g_cfg.margin_bottom, g_cfg.margin_left,
-                        on_configure, on_button, on_motion, NULL);
-    if (!g_wl) {
-        fprintf(stderr, "cannot create Wayland panel surface\n");
-        ipc_free(g_ipc);
-        return 1;
-    }
-
-    /* Initial render (retry later if no shm buffer was free yet). */
-    render_init(&g_render, g_wl->geom.width, g_wl->geom.height, &g_cfg);
-    refresh_state();
-    if (!render_and_commit()) g_dirty = true;
-
-    mark_activity();
-    long last_refresh = now_ms();
-    while (g_running) {
-        /* Wait up to 50 ms for Wayland events so timers keep running even
-         * when the compositor sends nothing. */
-        while (wl_display_prepare_read(g_wl->display) != 0) {
-            wl_display_dispatch_pending(g_wl->display);
-        }
-        wl_display_flush(g_wl->display);
-
-        struct pollfd pfd = {
-            .fd = wl_display_get_fd(g_wl->display),
-            .events = POLLIN,
-        };
-        int pr = poll(&pfd, 1, 50);
-        if (pr > 0) {
-            if (wl_display_read_events(g_wl->display) < 0) break;
-            wl_display_dispatch_pending(g_wl->display);
+            return 0;
         } else {
-            wl_display_cancel_read(g_wl->display);
-            if (pr < 0 && errno != EINTR) break;
-        }
-
-        long now = now_ms();
-
-        /* Auto-hide: when the pointer left the bar long enough ago, reserve
-         * no screen space and draw it transparent. The layer surface keeps
-         * its input region, so moving the pointer into the top edge reveals
-         * the bar again. */
-        if (g_cfg.autohide && !wayland_pointer_inside(g_wl) && !g_hidden &&
-            ms_since(&g_last_activity) > g_cfg.hide_delay_ms) {
-            g_hidden = true;
-            g_dirty = true;
-        }
-        if (g_hidden && wayland_pointer_inside(g_wl)) {
-            g_hidden = false;
-            g_dirty = true;
-        }
-        int32_t want_zone = g_hidden ? 0 : (g_cfg.exclusive ? g_cfg.bar_height : 0);
-        if (wayland_exclusive_zone(g_wl) != want_zone) {
-            wayland_set_exclusive_zone(g_wl, want_zone);
-            g_dirty = true;
-        }
-
-        /* Refresh the compositor state periodically. */
-        if (now - last_refresh >= 500) {
-            last_refresh = now;
-            refresh_state();
-        }
-
-        if (g_dirty) {
-            /* Keep the flag when both buffers are still in flight. */
-            g_dirty = !render_and_commit();
+            fprintf(stderr, "mangowm-panel: unknown argument '%s'\n", argv[i]);
+            usage(argv[0]);
+            return 2;
         }
     }
-    render_destroy(&g_render);
-    wayland_destroy(g_wl);
-    ipc_free(g_ipc);
-    if (g_L) lua_close(g_L);
+    if (!config_path) config_path = default_config();
 
+    ConfigStore store;
+    Config cfg;
+    char err[512];
+    if (!config_load(&store, config_path, err, sizeof(err))) {
+        fprintf(stderr, "mangowm-panel: %s\n", err);
+        return 1;
+    }
+    cfg = store.cfg;
+    if (check_only) {
+        if (!config_validate(&cfg, err, sizeof(err))) {
+            fprintf(stderr, "mangowm-panel: %s\n", err);
+            return 1;
+        }
+        printf("config ok: %s\n", config_path);
+        return 0;
+    }
+
+    struct sigaction sa = {0};
+    sa.sa_handler = on_signal;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    signal(SIGCHLD, SIG_IGN);
+
+    Wl *wl = wayland_init(err, sizeof(err));
+    if (!wl) {
+        fprintf(stderr, "mangowm-panel: %s\n", err);
+        return 1;
+    }
+    Ipc *ipc = ipc_new();
+    if (!ipc)
+        fprintf(stderr, "mangowm-panel: warning: mango IPC unavailable, "
+                        "widgets will show no window state\n");
+
+    struct Ctx ctx = {0};
+    int nout = wayland_output_count(wl);
+    for (int b = 0; b < cfg.nbar; b++) {
+        const BarCfg *bc = &cfg.bars[b];
+        if (!bc->output[0] || !strcmp(bc->output, "all")) {
+            for (int o = 0; o < nout && ctx.nbars < MAX_PANEL_BARS; o++) {
+                const WlOutputInfo *oi = wayland_output(wl, o);
+                Bar *bar = bar_create(&cfg, bc, oi->name, ipc, wl);
+                if (bar) ctx.bars[ctx.nbars++] = bar;
+            }
+            if (nout == 0) {
+                Bar *bar = bar_create(&cfg, bc, "", ipc, wl);
+                if (bar) ctx.bars[ctx.nbars++] = bar;
+            }
+        } else {
+            bool found = false;
+            for (int o = 0; o < nout; o++)
+                if (!strcmp(wayland_output(wl, o)->name, bc->output)) found = true;
+            if (!found)
+                fprintf(stderr, "mangowm-panel: bar-%d: monitor '%s' not found, "
+                                "using compositor default output\n", b + 1, bc->output);
+            if (ctx.nbars < MAX_PANEL_BARS) {
+                Bar *bar = bar_create(&cfg, bc, bc->output[0] ? bc->output : "", ipc, wl);
+                if (bar) ctx.bars[ctx.nbars++] = bar;
+            }
+        }
+    }
+    if (ctx.nbars == 0)
+        fprintf(stderr, "mangowm-panel: warning: no bars created\n");
+
+    Notify *notify = notify_init(&cfg.notifications, err, sizeof(err));
+    if (notify) {
+        notify_set_global(notify);
+        notify_set_callback(notify, redraw_all, &ctx);
+    } else if (cfg.notifications.enabled) {
+        fprintf(stderr, "mangowm-panel: notifications: %s\n", err);
+    }
+
+    int tray = tray_init(err, sizeof(err));
+    if (tray >= 0)
+        tray_set_callback(redraw_all, &ctx);
+    else
+        fprintf(stderr, "mangowm-panel: tray: %s\n", err);
+
+    Wallpaper *wp = wallpaper_init(&cfg, wl, err, sizeof(err));
+    if (!wp && cfg.wallpaper.enabled)
+        fprintf(stderr, "mangowm-panel: wallpaper: %s\n", err);
+
+    long long now = render_now_ms();
+    for (int i = 0; i < ctx.nbars; i++) bar_refresh(ctx.bars[i], now);
+    long long next_refresh = now + cfg.refresh_interval_ms;
+
+    int wl_fd = wayland_fd(wl);
+    int ndbus_fd = notify ? notify_fd(notify) : -1;
+    int tdbus_fd = tray >= 0 ? tray_fd() : -1;
+
+    while (running) {
+        /* Register as the Wayland reader before poll(); a blocking poll() must
+         * never sit between prepare_read and read_events or the compositor
+         * connection stalls. */
+        if (!wayland_prepare_read(wl)) {
+            fprintf(stderr, "mangowm-panel: compositor connection lost\n");
+            break;
+        }
+        now = render_now_ms();
+        long long deadline = next_refresh;
+        for (int i = 0; i < ctx.nbars; i++) {
+            long long d = bar_next_deadline(ctx.bars[i], now);
+            if (d && (!deadline || d < deadline)) deadline = d;
+        }
+        long long wd = wallpaper_next_deadline(wp, now);
+        if (wd && (!deadline || wd < deadline)) deadline = wd;
+        long long nd = notify ? notify_next_deadline(notify) : 0;
+        if (nd && (!deadline || nd < deadline)) deadline = nd;
+
+        int timeout = 250;
+        if (deadline) {
+            long long ms = deadline - now;
+            if (ms < 0) ms = 0;
+            if (ms < timeout) timeout = (int)ms;
+        }
+
+        struct pollfd fds[3];
+        int nfds = 0;
+        int i_wl = nfds;
+        fds[nfds].fd = wl_fd;
+        fds[nfds].events = POLLIN;
+        fds[nfds].revents = 0;
+        nfds++;
+        if (ndbus_fd >= 0) {
+            fds[nfds].fd = ndbus_fd;
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
+        }
+        if (tdbus_fd >= 0) {
+            fds[nfds].fd = tdbus_fd;
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
+        }
+
+        int rc = poll(fds, (nfds_t)nfds, timeout);
+        if (rc < 0) {
+            wayland_cancel_read(wl);
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (fds[i_wl].revents & POLLIN) {
+            if (!wayland_read_events(wl)) {
+                fprintf(stderr, "mangowm-panel: compositor connection lost\n");
+                break;
+            }
+        } else {
+            wayland_cancel_read(wl);
+        }
+        if (fds[i_wl].revents & POLLHUP) {
+            if (!(fds[i_wl].revents & POLLIN)) {
+                fprintf(stderr, "mangowm-panel: compositor connection lost\n");
+                break;
+            }
+        }
+        /* Pump the D-Bus connections on every iteration, not only when
+         * poll() reported POLLIN: a message can be read from the socket
+         * without being dispatched (leaving it stranded until the next
+         * unrelated event), which makes callers like notification daemons
+         * wait for their reply. read_write_dispatch(...,0) is non-blocking. */
+        if (notify)
+            notify_dispatch(notify);
+        if (tray >= 0)
+            tray_dispatch();
+
+        now = render_now_ms();
+        if (now >= next_refresh) {
+            for (int i = 0; i < ctx.nbars; i++) bar_refresh(ctx.bars[i], now);
+            next_refresh = now + cfg.refresh_interval_ms;
+        }
+        for (int i = 0; i < ctx.nbars; i++) {
+            bar_tick(ctx.bars[i], now);
+            bar_render_if_dirty(ctx.bars[i]);
+        }
+        wallpaper_tick(wp, now);
+        if (notify) notify_tick(notify, now);
+    }
+
+    for (int i = 0; i < ctx.nbars; i++) bar_destroy(ctx.bars[i]);
+    wallpaper_destroy(wp);
+    if (notify) notify_destroy(notify);
+    tray_shutdown();
+    ipc_free(ipc);
+    wayland_destroy(wl);
     return 0;
 }

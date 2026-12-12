@@ -1,0 +1,166 @@
+/* taglist.c — tag indicators with occupancy badges. */
+
+#include <linux/input.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "render.h"
+#include "widget_int.h"
+
+typedef struct {
+    int tag_width;
+    int padding;
+    int radius;
+    char active_bg[32], inactive_bg[32], urgent_bg[32];
+    char active_fg[32], inactive_fg[32], urgent_fg[32], occupied_fg[32];
+} TaglistData;
+
+static const IpcMonitor *bar_monitor(Bar *bar) {
+    const BarState *st = bar_state(bar);
+    const char *name = st->monitor_name;
+    for (int i = 0; i < st->monitor_count; i++)
+        if (strcmp(st->monitors[i].name, name) == 0) return &st->monitors[i];
+    return st->monitor_count ? &st->monitors[0] : NULL;
+}
+
+static int tag_count(Bar *bar) {
+    const IpcMonitor *m = bar_monitor(bar);
+    if (m && m->tag_num > 0) return m->tag_num;
+    return widget_opt_int(bar_config(bar), "taglist", "tags", 9);
+}
+
+static bool tag_active(const IpcMonitor *m, int tag) {
+    if (!m) return false;
+    for (int i = 0; i < m->active_tag_count; i++)
+        if (m->active_tags[i] == tag) return true;
+    return false;
+}
+
+static bool tag_occupied(Bar *bar, int tag) {
+    const BarState *st = bar_state(bar);
+    for (int i = 0; i < st->client_count; i++) {
+        const IpcClient *c = &st->clients[i];
+        for (int t = 0; t < c->tag_count; t++)
+            if (c->tags[t] == tag) return true;
+    }
+    return false;
+}
+
+static int tl_measure(Widget *w, int h) {
+    (void)h;
+    TaglistData *d = w->data;
+    return tag_count(w->bar) * (d->tag_width + d->padding);
+}
+
+static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
+    (void)y;
+    TaglistData *d = w->data;
+    Bar *bar = w->bar;
+    const IpcMonitor *m = bar_monitor(bar);
+    PangoLayout *layout = bar_layout(bar);
+    int n = tag_count(bar);
+    int rect_h = h - 8;
+    if (rect_h < 8) rect_h = 8;
+
+    for (int i = 1; i <= n; i++) {
+        bool active = tag_active(m, i);
+        bool urgent = m && i < 32 ? m->tags[i].is_urgent : false;
+        bool occupied = tag_occupied(bar, i);
+        int bx = x + (i - 1) * (d->tag_width + d->padding);
+        int by = y + (h - rect_h) / 2;
+
+        const char *bg = active ? d->active_bg
+                        : urgent ? d->urgent_bg : d->inactive_bg;
+        const char *fg = active ? d->active_fg
+                        : urgent ? d->urgent_fg : d->inactive_fg;
+        double r, g, b, a;
+        if (parse_color(bg, &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, bx, by, d->tag_width, rect_h, d->radius);
+            cairo_fill(cr);
+        }
+        if (occupied) {
+            if (parse_color(d->occupied_fg, &r, &g, &b, &a)) {
+                cairo_set_source_rgba(cr, r, g, b, a);
+                cairo_arc(cr, bx + d->tag_width / 2.0, by + rect_h - 4, 2.0,
+                          0, 2 * 3.14159265358979);
+                cairo_fill(cr);
+            }
+        }
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d", i);
+        draw_text(cr, layout, buf, bx, by, d->tag_width, rect_h, fg, true);
+    }
+}
+
+static bool tl_click(Widget *w, uint32_t button, int x, int y) {
+    (void)y;
+    if (button != BTN_LEFT && button != BTN_RIGHT) return false;
+    TaglistData *d = w->data;
+    int idx = x / (d->tag_width + d->padding);
+    int n = tag_count(w->bar);
+    if (idx < 0 || idx >= n) return false;
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "view,%d", idx + 1);
+    ipc_dispatch(bar_ipc(w->bar), cmd);
+    bar_redraw(w->bar);
+    return true;
+}
+
+static void tl_scroll(Widget *w, int axis, int delta) {
+    if (axis) return;
+    TaglistData *d = w->data;
+    (void)d;
+    Bar *bar = w->bar;
+    const IpcMonitor *m = bar_monitor(bar);
+    int n = tag_count(bar);
+    int cur = (m && m->active_tag_count) ? m->active_tags[0] : 1;
+    int next = cur + (delta > 0 ? 1 : -1);
+    if (next < 1) next = n;
+    if (next > n) next = 1;
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "view,%d", next);
+    ipc_dispatch(bar_ipc(bar), cmd);
+    bar_redraw(bar);
+}
+
+static void tl_destroy(Widget *w) { free(w->data); }
+
+Widget *taglist_widget_create(Bar *bar, const Config *cfg) {
+    Widget *w = calloc(1, sizeof(*w));
+    TaglistData *d = calloc(1, sizeof(*d));
+    if (!w || !d) { free(w); free(d); return NULL; }
+    snprintf(w->name, sizeof(w->name), "taglist");
+    w->bar = bar;
+    w->data = d;
+    w->width_min = 40;
+
+    d->tag_width = widget_opt_int(cfg, "taglist", "tag_width", 26);
+    d->padding = widget_opt_int(cfg, "taglist", "spacing", 2);
+    d->radius = widget_opt_int(cfg, "taglist", "radius", 4);
+    snprintf(d->active_bg, sizeof(d->active_bg), "%s",
+             widget_opt_str(cfg, "taglist", "active_bg", "#83e0f2"));
+    snprintf(d->inactive_bg, sizeof(d->inactive_bg), "%s",
+             widget_opt_str(cfg, "taglist", "inactive_bg", "#2a2a2a"));
+    snprintf(d->urgent_bg, sizeof(d->urgent_bg), "%s",
+             widget_opt_str(cfg, "taglist", "urgent_bg", "#e06c75"));
+    snprintf(d->active_fg, sizeof(d->active_fg), "%s",
+             widget_opt_str(cfg, "taglist", "active_fg", "#201b14"));
+    snprintf(d->inactive_fg, sizeof(d->inactive_fg), "%s",
+             widget_opt_str(cfg, "taglist", "inactive_fg", "#d4d4d4"));
+    snprintf(d->urgent_fg, sizeof(d->urgent_fg), "%s",
+             widget_opt_str(cfg, "taglist", "urgent_fg", "#201b14"));
+    snprintf(d->occupied_fg, sizeof(d->occupied_fg), "%s",
+             widget_opt_str(cfg, "taglist", "occupied_fg", "#83e0f2"));
+
+    static const struct WidgetOps ops = {
+        .measure = tl_measure,
+        .draw = tl_draw,
+        .click = tl_click,
+        .scroll = tl_scroll,
+        .destroy = tl_destroy,
+    };
+    w->ops = &ops;
+    return w;
+}

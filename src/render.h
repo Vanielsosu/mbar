@@ -1,92 +1,32 @@
+/* render.h — shared drawing helpers for the panel. */
 #ifndef MP_RENDER_H
 #define MP_RENDER_H
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "config.h"
-#include "ipc.h"
+#include <cairo/cairo.h>
+#include <pango/pangocairo.h>
 
-/* Forward declarations for Cairo/Pango. */
-typedef struct _cairo cairo_t;
-typedef struct _PangoLayout PangoLayout;
-typedef struct _PangoFontDescription PangoFontDescription;
-typedef struct _PangoContext PangoContext;
+#define RENDER_MODE_FILL    0
+#define RENDER_MODE_FIT     1
+#define RENDER_MODE_STRETCH 2
 
-/* A rendered tag button region. */
-typedef struct {
-    int index;        /* 1-based tag index */
-    int x, y, w, h;   /* bounding box in panel coords */
-    bool active;
-    bool urgent;
-    int client_count;
-} TagRegion;
+void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h,
+                       double radius);
+void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
+               int y, int max_w, int line_h, const char *color, bool center);
+bool parse_color(const char *str, double *r, double *g, double *b, double *a);
 
-/* A rendered taskbar button region. */
-typedef struct {
-    int client_id;
-    int x, y, w, h;
-    bool focused;
-    bool urgent;
-} TaskbarRegion;
+/* Load an image file (PNG/JPEG/SVG via gdk-pixbuf) into a cairo ARGB32
+ * surface of exactly target_w x target_h. Returns NULL on failure. */
+cairo_surface_t *render_image_load(const char *path, int target_w, int target_h,
+                                   int mode);
 
-/* Render state: holds the surface, layout, and hit-test regions. */
-typedef struct Render {
-    cairo_t *cr;
-    PangoLayout *layout;
-    PangoFontDescription *font_desc;
-    PangoFontDescription *icon_font_desc;
-    int width, height;
-    int stride;   /* cairo image surface stride in bytes */
+/* Convert a GdkPixbuf into a cairo surface (scaled to w x h when > 0). */
+cairo_surface_t *render_pixbuf_surface(void *pixbuf, int w, int h);
 
-    TagRegion tag_regions[32];
-    int tag_count;
-    TaskbarRegion taskbar_regions[64];
-    int taskbar_count;
+long long render_now_ms(void);
+void render_sleep_ms(long long ms);
 
-    /* current state snapshot */
-    IpcMonitor monitors[8];
-    int monitor_count;
-    IpcClient clients[64];
-    int client_count;
-    int active_monitor_idx;
-    bool visible;
-} Render;
-
-/* Initialize the render context. Creates a Cairo image surface of the given
- * size and a Pango layout. */
-bool render_init(Render *r, int width, int height, const Config *cfg);
-
-/* Destroy the render context. */
-void render_destroy(Render *r);
-
-/* Resize the render surface. */
-bool render_resize(Render *r, int width, int height);
-
-/* Render the full panel. Returns the Cairo surface data pointer (ARGB32). */
-void *render_frame_data(Render *r);
-
-/* Cairo stride of the backing image surface, in bytes. */
-int render_stride(const Render *r);
-
-/* Current backing surface dimensions. */
-int render_width(const Render *r);
-int render_height(const Render *r);
-
-void *render_frame(Render *r, const Config *cfg,
-                   const IpcMonitor *monitors, int monitor_count,
-                   const IpcClient *clients, int client_count,
-                   int active_monitor_idx, bool visible);
-
-/* Hit-test: return tag index at (x,y), or 0 if none. */
-int render_hit_tag(const Render *r, int x, int y);
-
-/* Hit-test: return client id at (x,y), or 0 if none. */
-int render_hit_taskbar(const Render *r, int x, int y);
-
-/* Parse a color string "#RRGGBBAA" or "0xRRGGBBAA" into Cairo components.
- * Returns true on success. */
-bool render_parse_color(const char *str, double *r, double *g, double *b,
-                        double *a);
-
-#endif /* MP_RENDER_H */
+#endif

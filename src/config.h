@@ -1,84 +1,119 @@
+/* config.h — mangowm-panel 0.2 configuration (TOML subset).
+ *
+ * [general]              font, font_icon, refresh_interval_ms, autohide, hide_delay_ms
+ * [bar-1] ... [bar-8]    output, position, height, layer, left/center/right,
+ *                        background, padding, spacing, exclusive, autohide
+ * [widget.NAME]          free-form per-widget options
+ * [wallpaper]            enabled, folder, interval_sec, effect, animation_ms,
+ *                        order, mode
+ * [wallpaper.MONITOR]    per-monitor overrides (same keys as [wallpaper])
+ * [notifications]        enabled, history, max_items, icon
+ *
+ * Deprecated 0.1 keys ([monitor.*], [tags], [taskbar], [tray], ...) are
+ * accepted but ignored, with a warning printed once.
+ */
 #ifndef MP_CONFIG_H
 #define MP_CONFIG_H
 
 #include <stdbool.h>
 #include <stddef.h>
 
-/* Panel-wide configuration loaded from a TOML file. */
+#define MAX_BARS 8
+#define MAX_WIDGETS_PER_SIDE 16
+#define MAX_WIDGET_TYPES 24
+#define MAX_WIDGET_OPTS 16
+#define MAX_WALLPAPER_MONITORS 8
+#define MAX_STRING 256
+#define MAX_ERROR 512
 
 typedef struct {
-    /* --- general --- */
-    char bar_position[16];        /* "top" | "bottom" */
-    int  bar_height;              /* px */
-    int  bar_opacity;             /* 0..100 */
-    char bar_background[32];      /* "#RRGGBBAA" or "0xRRGGBBAA" */
-    char bar_foreground[32];
-    bool exclusive;               /* reserve space (exclusive zone) */
-    int  margin_top, margin_right, margin_bottom, margin_left;
-    bool autohide;                /* timer-based auto hide */
-    int  hide_delay_ms;           /* delay before hiding when inactive */
-    int  show_delay_ms;           /* delay before showing on hover/edge */
-    bool hidden_by_default;
+    char output[64];                /* monitor name, or "all"/"" = all */
+    char position[16];              /* top | bottom */
+    int  height;
+    char layer[16];                 /* top | bottom | overlay */
+    char left[MAX_WIDGETS_PER_SIDE][32];
+    char center[MAX_WIDGETS_PER_SIDE][32];
+    char right[MAX_WIDGETS_PER_SIDE][32];
+    int  nleft, ncenter, nright;
+    char background[32];
+    int  padding;
+    int  spacing;
+    bool exclusive;
+    bool autohide;
+    bool autohide_set;
+} BarCfg;
 
-    /* --- fonts --- */
-    char font_primary[64];        /* main UI font */
-    char font_icon[64];           /* icon / glyph font */
-    int  font_size;               /* base size in px */
+typedef struct {
+    char name[32];
+    char keys[MAX_WIDGET_OPTS][32];
+    char vals[MAX_WIDGET_OPTS][64];
+    int  nkeys;
+} WidgetTypeCfg;
 
-    /* --- tags --- */
-    int  tag_count;               /* number of tags to display */
-    char tag_mode[16];            /* "index" | "dot" | "both" */
-    char tag_active_bg[32];
-    char tag_active_fg[32];
-    char tag_occupied_bg[32];
-    char tag_occupied_fg[32];
-    char tag_empty_bg[32];
-    char tag_empty_fg[32];
-    char tag_urgent_bg[32];
-    char tag_urgent_fg[32];
-    bool tag_show_count;          /* show client count badge */
+typedef struct {
+    bool enabled;
+    char folder[MAX_STRING];
+    int  interval_sec;              /* 0 = never cycle */
+    char effect[32];                /* fade | slide-left | slide-up | wipe | none */
+    int  animation_ms;
+    char order[16];                 /* shuffle | sequential */
+    char mode[16];                  /* fill | fit | stretch */
+} WallpaperCfg;
 
-    /* --- taskbar --- */
-    bool taskbar_enabled;
-    char taskbar_active_bg[32];
-    char taskbar_active_fg[32];
-    char taskbar_inactive_bg[32];
-    char taskbar_inactive_fg[32];
-    int  taskbar_max_width;       /* max px per window button, 0 = unlimited */
+typedef struct {
+    char name[64];
+    bool enabled, enabled_set;
+    char folder[MAX_STRING];
+    bool folder_set;
+    char effect[32];
+    bool effect_set;
+    int  animation_ms;
+    bool animation_ms_set;
+    char order[16];
+    bool order_set;
+    char mode[16];
+    bool mode_set;
+    int  interval_sec;
+    bool interval_sec_set;
+} WallpaperMonitorCfg;
 
-    /* --- tray --- */
-    bool tray_enabled;
+typedef struct {
+    bool enabled;
+    int  history;                   /* max stored notifications */
+    int  max_items;                 /* dropdown rows */
+    char icon[32];
+} NotificationCfg;
 
-    /* --- per-monitor overrides --- */
-    /* handled as a list of monitor sections */
+typedef struct {
+    char font[96];                  /* e.g. "JetBrainsMono Nerd Font 12" */
+    char font_icon[96];
+    int  refresh_interval_ms;
+    bool autohide;
+    int  hide_delay_ms;
+
+    int  nbar;
+    BarCfg bars[MAX_BARS];
+
+    WidgetTypeCfg widgets[MAX_WIDGET_TYPES];
+    int nwidget_types;
+
+    WallpaperCfg wallpaper;
+    WallpaperMonitorCfg wallpaper_monitors[MAX_WALLPAPER_MONITORS];
+    int nwallpaper_monitors;
+
+    NotificationCfg notifications;
 } Config;
 
 typedef struct {
-    char monitor_name[64];        /* regex or exact name, e.g. "^DP-1$" */
-    bool has_overrides;
-    /* optional per-monitor overrides (empty string = inherit) */
-    char bar_height[16];
-    char bar_position[16];
-    char font_primary[64];
-    int  font_size;
-    char tag_mode[16];
-    bool taskbar_enabled;
-    bool autohide;
-} MonitorOverride;
-
-#define MAX_MONITOR_OVERRIDES 8
-
-typedef struct {
     Config cfg;
-    MonitorOverride monitors[MAX_MONITOR_OVERRIDES];
-    int monitor_count;
 } ConfigStore;
 
-/* Load config from path. Returns true on success. On parse error, fills err. */
 bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen);
+bool config_validate(const Config *cfg, char *err, size_t errlen);
 
-/* Get override for a monitor name (exact or regex-ish match on name). */
-const MonitorOverride *config_monitor_override(const ConfigStore *store,
-                                               const char *monitor_name);
+const char *config_widget_opt(const Config *cfg, const char *type, const char *key);
+int  config_widget_int(const Config *cfg, const char *type, const char *key, int dflt);
+bool config_widget_bool(const Config *cfg, const char *type, const char *key, bool dflt);
+const char *config_widget_str(const Config *cfg, const char *type, const char *key, const char *dflt);
 
-#endif /* MP_CONFIG_H */
+#endif

@@ -1,0 +1,40 @@
+/* widget_int.h — internal API shared by the built-in widgets. */
+#ifndef MP_WIDGET_INT_H
+#define MP_WIDGET_INT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <cairo/cairo.h>
+#include <pango/pangocairo.h>
+
+#include "bar.h"
+#include "widget.h"
+#include "ipc.h"
+#include "render.h"
+
+const Config *bar_config(Bar *bar);
+Ipc *bar_ipc(Bar *bar);
+cairo_t *bar_cairo(Bar *bar);
+PangoLayout *bar_layout(Bar *bar);
+PangoFontDescription *bar_font(Bar *bar);
+PangoFontDescription *bar_icon_font(Bar *bar);
+int bar_width(Bar *bar);
+int bar_height(Bar *bar);
+void bar_redraw(Bar *bar);
+const BarState *bar_state(Bar *bar);
+void bar_dropdown_toggle(Bar *bar, struct Widget *owner);
+void bar_dropdown_close(Bar *bar);
+bool bar_dropdown_is_open(Bar *bar);
+
+/* Widget constructors. */
+struct Widget *taglist_widget_create(struct Bar *bar, const Config *cfg);
+struct Widget *taskbar_widget_create(struct Bar *bar, const Config *cfg);
+struct Widget *tray_widget_create(struct Bar *bar, const Config *cfg);
+struct Widget *clock_widget_create(struct Bar *bar, const Config *cfg);
+struct Widget *date_widget_create(struct Bar *bar, const Config *cfg);
+struct Widget *weather_widget_create(struct Bar *bar, const Config *cfg);
+struct Widget *sysmon_widget_create(struct Bar *bar, const Config *cfg);
+struct Widget *notifications_widget_create(struct Bar *bar, const Config *cfg);
+
+#endif

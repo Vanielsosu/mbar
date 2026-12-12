@@ -1,0 +1,49 @@
+/* widget.c — widget registry and config option helpers. */
+
+#include "widget.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bar.h"
+#include "widgets/widget_int.h"
+
+struct Widget *widget_create(const char *name, struct Bar *bar) {
+    const Config *cfg = bar_config(bar);
+    struct Widget *w = NULL;
+
+    if (strcmp(name, "taglist") == 0)       w = taglist_widget_create(bar, cfg);
+    else if (strcmp(name, "taskbar") == 0)  w = taskbar_widget_create(bar, cfg);
+    else if (strcmp(name, "tray") == 0)     w = tray_widget_create(bar, cfg);
+    else if (strcmp(name, "clock") == 0)    w = clock_widget_create(bar, cfg);
+    else if (strcmp(name, "date") == 0)     w = date_widget_create(bar, cfg);
+    else if (strcmp(name, "weather") == 0)  w = weather_widget_create(bar, cfg);
+    else if (strcmp(name, "sysmon") == 0)   w = sysmon_widget_create(bar, cfg);
+    else if (strcmp(name, "notifications") == 0)
+        w = notifications_widget_create(bar, cfg);
+    else
+        fprintf(stderr, "widget: unknown widget '%s' ignored\n", name);
+
+    if (w && w->ops && w->ops->init) w->ops->init(w);
+    return w;
+}
+
+void widget_free(struct Widget *w) {
+    if (!w) return;
+    if (w->ops && w->ops->destroy) w->ops->destroy(w);
+    free(w);
+}
+
+const char *widget_opt_str(const Config *cfg, const char *type, const char *key,
+                           const char *dflt) {
+    return config_widget_str(cfg, type, key, dflt);
+}
+
+int widget_opt_int(const Config *cfg, const char *type, const char *key, int dflt) {
+    return config_widget_int(cfg, type, key, dflt);
+}
+
+bool widget_opt_bool(const Config *cfg, const char *type, const char *key, bool dflt) {
+    return config_widget_bool(cfg, type, key, dflt);
+}

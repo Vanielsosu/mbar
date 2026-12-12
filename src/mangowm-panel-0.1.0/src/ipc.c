@@ -1,0 +1,457 @@
+#include "ipc.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+struct Ipc {
+    int fd;
+    char path[108];
+};
+
+/* ------------------------------------------------------------------ */
+/* Connection                                                          */
+/* ------------------------------------------------------------------ */
+
+/* Open a fresh connection to the compositor socket. MangoWM closes the
+ * connection after every one-shot reply, so each query (re)connects. */
+static bool ipc_connect(Ipc *ipc) {
+    if (!ipc) return false;
+    if (ipc->fd >= 0) {
+        close(ipc->fd);
+        ipc->fd = -1;
+    }
+    ipc->fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (ipc->fd < 0) return false;
+    struct sockaddr_un addr = {0};
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", ipc->path);
+    if (connect(ipc->fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(ipc->fd);
+        ipc->fd = -1;
+        return false;
+    }
+    return true;
+}
+
+Ipc *ipc_new(void) {
+    const char *sig = getenv("MANGO_INSTANCE_SIGNATURE");
+    if (!sig || !*sig) {
+        sig = "/run/user/1000/mango-983.sock";
+    }
+    Ipc *ipc = calloc(1, sizeof(Ipc));
+    if (!ipc) return NULL;
+    ipc->fd = -1;
+    snprintf(ipc->path, sizeof(ipc->path), "%s", sig);
+    if (!ipc_connect(ipc)) {
+        free(ipc);
+        return NULL;
+    }
+    return ipc;
+}
+
+void ipc_free(Ipc *ipc) {
+    if (!ipc) return;
+    if (ipc->fd >= 0) close(ipc->fd);
+    free(ipc);
+}
+
+/* ------------------------------------------------------------------ */
+/* One-shot query                                                      */
+/* ------------------------------------------------------------------ */
+
+bool ipc_query(Ipc *ipc, const char *cmd, char **out) {
+    if (!ipc || !out) return false;
+    *out = NULL;
+    /* One connection per query: the compositor closes its side after each
+     * reply, so reuse would fail with EPIPE. */
+    if (!ipc_connect(ipc)) return false;
+    char buf[2048];
+    snprintf(buf, sizeof(buf), "%s\n", cmd);
+    if (send(ipc->fd, buf, strlen(buf), MSG_NOSIGNAL) < 0) {
+        close(ipc->fd);
+        ipc->fd = -1;
+        return false;
+    }
+
+    /* read until EOF */
+    size_t cap = 4096, len = 0;
+    char *resp = malloc(cap);
+    if (!resp) return false;
+    char tmp[4096];
+    while (1) {
+        ssize_t n = recv(ipc->fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) break;
+        if (len + (size_t)n + 1 > cap) {
+            cap *= 2;
+            char *nr = realloc(resp, cap);
+            if (!nr) { free(resp); return false; }
+            resp = nr;
+        }
+        memcpy(resp + len, tmp, (size_t)n);
+        len += (size_t)n;
+    }
+    resp[len] = '\0';
+    close(ipc->fd);
+    ipc->fd = -1;
+    *out = resp;
+    return true;
+}
+
+bool ipc_dispatch(Ipc *ipc, const char *func_and_args) {
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "dispatch %s", func_and_args);
+    char *resp = NULL;
+    if (!ipc_query(ipc, cmd, &resp)) return false;
+    bool ok = (strstr(resp, "\"success\":true") != NULL);
+    free(resp);
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
+/* Watch stream                                                        */
+/* ------------------------------------------------------------------ */
+
+bool ipc_watch(Ipc *ipc, const char *stream,
+               void (*cb)(const char *json, void *userdata), void *userdata) {
+    if (!ipc) return false;
+    if (ipc->fd < 0 && !ipc_connect(ipc)) return false;
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s\n", stream);
+    if (send(ipc->fd, buf, strlen(buf), MSG_NOSIGNAL) < 0) return false;
+
+    /* read lines until EOF or error */
+    size_t cap = 8192, len = 0;
+    char *acc = malloc(cap);
+    if (!acc) return false;
+    char tmp[4096];
+    while (1) {
+        ssize_t n = recv(ipc->fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) break;
+        if (len + (size_t)n + 1 > cap) {
+            cap *= 2;
+            char *na = realloc(acc, cap);
+            if (!na) { free(acc); return false; }
+            acc = na;
+        }
+        memcpy(acc + len, tmp, (size_t)n);
+        len += (size_t)n;
+        acc[len] = '\0';
+        /* process complete lines */
+        char *start = acc;
+        char *nl;
+        while ((nl = strchr(start, '\n')) != NULL) {
+            *nl = '\0';
+            if (strlen(start) > 0) cb(start, userdata);
+            start = nl + 1;
+        }
+        /* move remainder to front */
+        size_t rem = len - (size_t)(start - acc);
+        memmove(acc, start, rem);
+        len = rem;
+        acc[len] = '\0';
+    }
+    free(acc);
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Minimal JSON walker                                                 */
+/* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* Minimal JSON walker                                                 */
+/* ------------------------------------------------------------------ */
+
+/* Skip whitespace. */
+static const char *js_ws(const char *p) {
+    while (*p && isspace((unsigned char)*p)) p++;
+    return p;
+}
+
+/* Advance past one JSON value (string, number, object or array). Always
+ * returns a pointer >= p, and strictly greater than p whenever *p is not
+ * NUL -- this is what keeps the callers below from spinning forever. */
+static const char *js_skip(const char *p) {
+    const char *start = p = js_ws(p);
+    if (*p == '{' || *p == '[') {
+        char open = *p;
+        char close = (open == '{') ? '}' : ']';
+        int depth = 0;
+        while (*p) {
+            if (*p == '"') {
+                p++;
+                while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; p++; }
+                if (*p) p++;
+                continue;
+            }
+            if (*p == open) depth++;
+            else if (*p == close) { depth--; p++; if (depth == 0) return p; continue; }
+            p++;
+        }
+        return p;
+    }
+    if (*p == '"') {
+        p++;
+        while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; p++; }
+        if (*p) p++;
+        return p;
+    }
+    while (*p && *p != ',' && *p != '}' && *p != ']' && !isspace((unsigned char)*p)) p++;
+    if (p == start && *p) p++;
+    return p;
+}
+
+/* Parse a JSON string at *pp (must point at '"'). Returns malloc'd string and
+ * advances *pp past the closing quote; NULL on failure (leaving *pp alone). */
+static char *js_string(const char **pp) {
+    const char *s = js_ws(*pp);
+    if (*s != '"') return NULL;
+    s++;
+    size_t cap = 32, len = 0;
+    char *out = malloc(cap);
+    if (!out) return NULL;
+    while (*s && *s != '"') {
+        char c = *s;
+        if (c == '\\') {
+            s++;
+            if (!*s) break;
+            switch (*s) {
+            case 'n': c = '\n'; break;
+            case 't': c = '\t'; break;
+            case 'r': c = '\r'; break;
+            case 'b': c = '\b'; break;
+            case 'f': c = '\f'; break;
+            default:  c = *s;  break;
+            }
+        }
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char *n = realloc(out, cap);
+            if (!n) { free(out); return NULL; }
+            out = n;
+        }
+        out[len++] = c;
+        s++;
+    }
+    out[len] = '\0';
+    if (*s == '"') s++;
+    *pp = s;
+    return out;
+}
+
+/* Find the top-level member "key" in the object at obj ('{').
+ * Returns a pointer to its value (leading whitespace skipped), or NULL. */
+static const char *js_get(const char *obj, const char *key) {
+    if (!obj) return NULL;
+    const char *p = js_ws(obj);
+    if (*p != '{') return NULL;
+    p++;
+    for (;;) {
+        p = js_ws(p);
+        if (!*p || *p == '}') return NULL;
+        if (*p == ',') { p++; continue; }
+        if (*p != '"') { p = js_skip(p); continue; }
+        char *k = js_string(&p);
+        if (!k) return NULL;
+        bool match = (strcmp(k, key) == 0);
+        free(k);
+        p = js_ws(p);
+        if (*p != ':') { p = js_skip(p); continue; }
+        p = js_ws(p + 1);
+        if (match) return p;
+        p = js_skip(p);
+    }
+}
+
+/* Iterate the elements of an array. *cursor must point just after '['.
+ * Returns the next element start, or NULL once the array is exhausted. */
+static const char *js_next_elem(const char **cursor) {
+    const char *p = js_ws(*cursor);
+    if (*p == ',') p = js_ws(p + 1);
+    if (!*p || *p == ']') { *cursor = p; return NULL; }
+    *cursor = p;
+    return p;
+}
+
+/* Typed member getters, all operating on an object pointer. */
+static bool js_bool(const char *obj, const char *key) {
+    const char *v = js_get(obj, key);
+    return v && strncmp(v, "true", 4) == 0;
+}
+
+static int js_int(const char *obj, const char *key) {
+    const char *v = js_get(obj, key);
+    return v ? (int)strtol(v, NULL, 10) : 0;
+}
+
+static int js_int_round(const char *obj, const char *key) {
+    const char *v = js_get(obj, key);
+    return v ? (int)(strtod(v, NULL) + 0.5) : 0;
+}
+
+static void js_str(const char *obj, const char *key, char *dst, size_t n) {
+    if (!dst || n == 0) return;
+    dst[0] = '\0';
+    const char *p = js_get(obj, key);
+    if (!p) return;
+    char *s = js_string(&p);
+    if (!s) return;
+    snprintf(dst, n, "%s", s);
+    free(s);
+}
+
+/* Parse a "tags":[{...}] array into IpcTag slots. */
+static void js_tags(const char *obj, IpcTag *out, int *count) {
+    *count = 0;
+    const char *tags = js_get(obj, "tags");
+    if (!tags) return;
+    tags = js_ws(tags);
+    if (*tags != '[') return;
+    const char *cur = tags + 1, *el;
+    while ((el = js_next_elem(&cur))) {
+        if (*el != '{') { cur = js_skip(el); continue; }
+        if (*count < 32) {
+            IpcTag *t = &out[(*count)++];
+            memset(t, 0, sizeof(*t));
+            t->index = js_int(el, "index");
+            t->is_active = js_bool(el, "is_active");
+            t->is_urgent = js_bool(el, "is_urgent");
+            js_str(el, "layout", t->layout, sizeof(t->layout));
+            t->client_count = js_int(el, "client_count");
+        }
+        cur = js_skip(el);
+    }
+}
+
+/* Parse an "active_tags":[1,2] array of numbers. */
+static void js_active_tags(const char *obj, int *out, int *count) {
+    *count = 0;
+    const char *at = js_get(obj, "active_tags");
+    if (!at) return;
+    at = js_ws(at);
+    if (*at != '[') return;
+    const char *cur = at + 1, *el;
+    while ((el = js_next_elem(&cur))) {
+        if (*el == '{') { cur = js_skip(el); continue; }
+        if (*count < 32) out[(*count)++] = (int)strtol(el, NULL, 10);
+        cur = js_skip(el);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Parse monitors                                                      */
+/* ------------------------------------------------------------------ */
+
+bool ipc_parse_monitors(const char *json, IpcMonitor *out, int max, int *count) {
+    *count = 0;
+    if (!json || max <= 0) return false;
+    const char *arr = js_get(json, "monitors");
+    if (!arr) return false;
+    arr = js_ws(arr);
+    if (*arr != '[') return false;
+    const char *cur = arr + 1, *el;
+    while ((el = js_next_elem(&cur))) {
+        if (*el != '{') { cur = js_skip(el); continue; }
+        if (*count < max) {
+            IpcMonitor *m = &out[*count];
+            memset(m, 0, sizeof(*m));
+            js_str(el, "name", m->name, sizeof(m->name));
+            m->active = js_bool(el, "active");
+            m->x = js_int(el, "x");
+            m->y = js_int(el, "y");
+            m->width = js_int(el, "width");
+            m->height = js_int(el, "height");
+            m->scale = js_int_round(el, "scale");
+            m->tag_num = js_int(el, "tag_num");
+            m->hide_clients = js_int(el, "hide_clients");
+            js_str(el, "layout_symbol", m->layout_symbol, sizeof(m->layout_symbol));
+            js_tags(el, m->tags, &m->tag_count);
+            js_active_tags(el, m->active_tags, &m->active_tag_count);
+            (*count)++;
+        }
+        cur = js_skip(el);
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Parse clients                                                       */
+/* ------------------------------------------------------------------ */
+
+bool ipc_parse_clients(const char *json, IpcClient *out, int max, int *count) {
+    *count = 0;
+    if (!json || max <= 0) return false;
+    const char *arr = js_get(json, "clients");
+    if (!arr) return false;
+    arr = js_ws(arr);
+    if (*arr != '[') return false;
+    const char *cur = arr + 1, *el;
+    while ((el = js_next_elem(&cur))) {
+        if (*el != '{') { cur = js_skip(el); continue; }
+        if (*count < max) {
+            IpcClient *c = &out[*count];
+            memset(c, 0, sizeof(*c));
+            c->id = js_int(el, "id");
+            c->pid = js_int(el, "pid");
+            js_str(el, "title", c->title, sizeof(c->title));
+            js_str(el, "appid", c->appid, sizeof(c->appid));
+            js_str(el, "monitor", c->monitor, sizeof(c->monitor));
+            c->is_focused = js_bool(el, "is_focused");
+            c->is_visible = js_bool(el, "is_visible");
+            c->is_urgent = js_bool(el, "is_urgent");
+            c->is_floating = js_bool(el, "is_floating");
+            c->is_fullscreen = js_bool(el, "is_fullscreen");
+            c->is_minimized = js_bool(el, "is_minimized");
+            /* client tags are a plain array of tag ids */
+            const char *tags = js_get(el, "tags");
+            if (tags) {
+                tags = js_ws(tags);
+                if (*tags == '[') {
+                    const char *tc = tags + 1, *tel;
+                    while ((tel = js_next_elem(&tc))) {
+                        if (*tel == '{') { tc = js_skip(tel); continue; }
+                        if (c->tag_count < 32)
+                            c->tags[c->tag_count++] = (int)strtol(tel, NULL, 10);
+                        tc = js_skip(tel);
+                    }
+                }
+            }
+            (*count)++;
+        }
+        cur = js_skip(el);
+    }
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Parse tags (all-tags response)                                      */
+/* ------------------------------------------------------------------ */
+
+bool ipc_parse_tags(const char *json, IpcMonitor *out, int max, int *count) {
+    *count = 0;
+    if (!json || max <= 0) return false;
+    const char *arr = js_get(json, "all_tags");
+    if (!arr) return false;
+    arr = js_ws(arr);
+    if (*arr != '[') return false;
+    const char *cur = arr + 1, *el;
+    while ((el = js_next_elem(&cur))) {
+        if (*el != '{') { cur = js_skip(el); continue; }
+        if (*count < max) {
+            IpcMonitor *m = &out[*count];
+            memset(m, 0, sizeof(*m));
+            js_str(el, "monitor", m->name, sizeof(m->name));
+            js_tags(el, m->tags, &m->tag_count);
+            (*count)++;
+        }
+        cur = js_skip(el);
+    }
+    return true;
+}

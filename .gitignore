@@ -1,6 +1,8 @@
 *.o
 /mangowm-panel
 *.tar.gz
+*.pkg.tar.zst
+.pkgroot/
 .pkg/
 pkg/
 src/pkg/

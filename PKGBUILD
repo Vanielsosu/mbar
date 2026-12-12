@@ -7,6 +7,7 @@ arch=('x86_64' 'aarch64')
 license=('MIT')
 depends=('wayland' 'cairo' 'pango' 'lua53')
 makedepends=('make' 'gcc')
+options=(!debug)
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 

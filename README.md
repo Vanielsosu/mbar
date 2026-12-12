@@ -193,7 +193,7 @@ display's refresh rate.
 ### Notifications and tray
 
 `[notifications] enabled = false` disables the built-in notification server and
-shows a crossed bell in the widget — use this when another daemon
+shows a muted bell and no unread count — use this when another daemon
 (dunst, mako, swaync, ...) owns `org.freedesktop.Notifications`. The system tray
 needs a session bus; when another StatusNotifierWatcher is already running the
 panel switches to observer mode and still lists the items.

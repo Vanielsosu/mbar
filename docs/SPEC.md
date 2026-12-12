@@ -337,7 +337,7 @@ The current tray widget draws nothing because no SNI host exists. Implement a re
 "notifications") showing a small bell icon/badge with unread count; click opens a drop-down listing
 notifications (app, summary, time, body preview; newest first; click = dismiss one, middle/right =
 clear all; config `max_items = 10`). Config section `[widget.notifications] icon = "bell"` (or any
-icon name). If `[notifications] enabled = false`, the widget shows a crossed bell and the drop-down
+icon name). If `[notifications] enabled = false`, the widget shows a muted bell (no unread count) and the drop-down
 explains it is disabled.
 
 ### T10 — taskbar icons

@@ -487,3 +487,26 @@ calendar drop-down, toast popup appear/expire, tray firefox icon, wallpaper
 cycling with `~` expansion, per-bar autohide. Idle CPU: ~3.5% of one core
 with the default config (2 bars + 2 wallpapers), ~0.2% with the single sysmon
 bar, 2-4 ms SIGTERM shutdown.
+
+## 13. Configurable toast popups (0.3)
+
+New `[toast]` config section controls the transient notification popups
+rendered by `src/toast.c`:
+
+- `enabled` (bool, default `true`) — show popups at all. Notifications are
+  still delivered and kept in the bell drop-down history when disabled.
+- `position` (string, default `"top-right"`) — one of `top-left`,
+  `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right`.
+- `monitor` (string, default `""`) — pin popups to one monitor, e.g. `"DP-1"`.
+  Empty = follow the focused window's monitor (fallback: first monitor, then
+  the compositor default output). An explicit name wins over focus tracking.
+- `margin` (int, 0..128, default `8`) — distance from the anchored screen
+  edge, in px.
+- `width` (int, 160..800, default `360`) — popup surface width, in px.
+- `max_visible` (int, 1..8, default `4`) — maximum popups shown at once.
+
+Placement semantics: popups stack newest-first away from the anchored edge
+(the newest sits closest to it), each `margin + n * (height + gap)` px from
+the edge; `*-center` positions center the popup horizontally (no horizontal
+margin), `*-left`/`*-right` apply the margin on that side. `width` applies to
+the popup surface itself; the text layout adapts to it.

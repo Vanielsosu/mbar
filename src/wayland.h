@@ -37,6 +37,9 @@ typedef struct {
     const char *output;    /* monitor name, NULL = compositor default */
     int layer;             /* 0=background 1=bottom 2=top 3=overlay */
     bool anchor_top;       /* anchor top (else bottom) */
+    /* Horizontal anchor for fixed-size surfaces: 0=left, 1=right, 2=center.
+     * Ignored when full_width or height==0. */
+    int anchor_x;
     bool full_width;       /* anchor left+right, width = output width */
     int32_t width;         /* used when !full_width, 0 = ask compositor */
     int32_t height;        /* 0 = fullscreen (with full_width+anchor both) */

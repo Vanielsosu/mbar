@@ -11,7 +11,7 @@
 #include "render.h"
 #include "toast.h"
 
-#define MAX_TOASTS 4
+#define MAX_TOASTS 8
 #define TOAST_W 360
 #define TOAST_H 88
 #define TOAST_GAP 8
@@ -187,18 +187,27 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
     snprintf(slot->body, sizeof(slot->body), "%s", nt->body);
     slot->urgency = nt->urgency;
 
+    int width = t->cfg->toast.width > 0 ? t->cfg->toast.width : TOAST_W;
+    bool bottom = strncmp(t->cfg->toast.position, "bottom", 6) == 0;
+    int anchor_x = 0;
+    const char *pos = t->cfg->toast.position;
+    size_t plen = strlen(pos);
+    if (plen >= 6 && !strcmp(pos + plen - 6, "-right")) anchor_x = 1;
+    else if (plen >= 7 && !strcmp(pos + plen - 7, "-center")) anchor_x = 2;
+
     WlSurfaceCfg sc;
     memset(&sc, 0, sizeof(sc));
     sc.ns = "mangowm-panel-toast";
     sc.output = t->output[0] ? t->output : NULL;
     sc.layer = 3; /* overlay: above windows and panels */
-    sc.anchor_top = true;
+    sc.anchor_top = !bottom;
+    sc.anchor_x = anchor_x;
     sc.full_width = false;
-    sc.width = TOAST_W;
+    sc.width = width;
     sc.height = TOAST_H;
     sc.exclusive = 0;
-    sc.margin_x = TOAST_MARGIN;
-    sc.margin_y = TOAST_MARGIN + order * (TOAST_H + TOAST_GAP);
+    sc.margin_x = anchor_x == 2 ? 0 : t->cfg->toast.margin;
+    sc.margin_y = t->cfg->toast.margin + order * (TOAST_H + TOAST_GAP);
     sc.keyboard = false;
     WlCallbacks cb = toast_callbacks;
     cb.ud = slot;
@@ -220,14 +229,23 @@ void toast_set_output(Toast *t, const char *output) {
 void toast_sync(Toast *t, long long now_ms) {
     (void)now_ms;
     if (!t) return;
+    if (!t->cfg->toast.enabled) {
+        for (int i = 0; i < MAX_TOASTS; i++)
+            if (t->slots[i].surface) slot_destroy(t, &t->slots[i]);
+        return;
+    }
     Notify *n = notify_global();
     if (!n) {
         for (int i = 0; i < MAX_TOASTS; i++)
             if (t->slots[i].surface) slot_destroy(t, &t->slots[i]);
         return;
     }
+    int maxv = t->cfg->toast.max_visible;
+    if (maxv < 1) maxv = 1;
+    if (maxv > MAX_TOASTS) maxv = MAX_TOASTS;
     const Notification *pop[MAX_TOASTS];
-    int np = notify_popup_list(n, pop, MAX_TOASTS);
+    int np = notify_popup_list(n, pop, maxv);
+    if (np > maxv) np = maxv;
 
     /* Drop toasts whose notifications are gone or no longer popped. */
     for (int i = 0; i < MAX_TOASTS; i++) {
@@ -248,8 +266,17 @@ void toast_sync(Toast *t, long long now_ms) {
             if (!slot->surface) continue;
         }
         slot->order = k;
-        wayland_surface_set_margin(slot->surface, TOAST_MARGIN,
-                                   TOAST_MARGIN + k * (TOAST_H + TOAST_GAP));
+        size_t plen = strlen(t->cfg->toast.position);
+        int anchor_x = 0;
+        if (plen >= 6 && !strcmp(t->cfg->toast.position + plen - 6, "-right"))
+            anchor_x = 1;
+        else if (plen >= 7 &&
+                 !strcmp(t->cfg->toast.position + plen - 7, "-center"))
+            anchor_x = 2;
+        int margin_x = anchor_x == 2 ? 0 : t->cfg->toast.margin;
+        /* margin_y is applied on the anchored vertical edge (top or bottom) */
+        int margin_y = t->cfg->toast.margin + k * (TOAST_H + TOAST_GAP);
+        wayland_surface_set_margin(slot->surface, margin_x, margin_y);
     }
     for (int i = 0; i < MAX_TOASTS; i++) {
         TSlot *slot = &t->slots[i];

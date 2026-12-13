@@ -134,6 +134,13 @@ static void config_defaults(Config *cfg) {
     cfg->notifications.history = 100;
     cfg->notifications.max_items = 10;
     set_str(cfg->notifications.icon, sizeof(cfg->notifications.icon), "bell");
+
+    cfg->toast.enabled = true;
+    set_str(cfg->toast.position, sizeof(cfg->toast.position), "top-right");
+    cfg->toast.monitor[0] = '\0';
+    cfg->toast.margin = 8;
+    cfg->toast.width = 360;
+    cfg->toast.max_visible = 4;
 }
 
 /* ------------------------------------------------------------------ */
@@ -246,6 +253,16 @@ static void notifications_set(Config *cfg, const char *key, const char *val) {
     else warn_ignored("notifications", key);
 }
 
+static void toast_set(Config *cfg, const char *key, const char *val) {
+    if (strcmp(key, "enabled") == 0) cfg->toast.enabled = parse_bool(val);
+    else if (strcmp(key, "position") == 0) set_str(cfg->toast.position, sizeof(cfg->toast.position), val);
+    else if (strcmp(key, "monitor") == 0) set_str(cfg->toast.monitor, sizeof(cfg->toast.monitor), val);
+    else if (strcmp(key, "margin") == 0) cfg->toast.margin = parse_int(val);
+    else if (strcmp(key, "width") == 0) cfg->toast.width = parse_int(val);
+    else if (strcmp(key, "max_visible") == 0) cfg->toast.max_visible = parse_int(val);
+    else warn_ignored("toast", key);
+}
+
 /* ------------------------------------------------------------------ */
 /* Load                                                                */
 /* ------------------------------------------------------------------ */
@@ -347,6 +364,8 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
             }
         } else if (strcmp(sec, "notifications") == 0) {
             notifications_set(cfg, key, val);
+        } else if (strcmp(sec, "toast") == 0) {
+            toast_set(cfg, key, val);
         } else {
             /* accept and ignore old 0.1 sections */
             warn_ignored(sec, key);
@@ -439,6 +458,29 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
     }
     if (cfg->wallpaper.animation_ms < 0 || cfg->wallpaper.animation_ms > 10000) {
         snprintf(err, errlen, "[wallpaper] animation_ms must be 0..10000");
+        return false;
+    }
+    if (strcmp(cfg->toast.position, "top-left") &&
+        strcmp(cfg->toast.position, "top-center") &&
+        strcmp(cfg->toast.position, "top-right") &&
+        strcmp(cfg->toast.position, "bottom-left") &&
+        strcmp(cfg->toast.position, "bottom-center") &&
+        strcmp(cfg->toast.position, "bottom-right")) {
+        snprintf(err, errlen,
+                 "[toast] position must be top-left|top-center|top-right|"
+                 "bottom-left|bottom-center|bottom-right");
+        return false;
+    }
+    if (cfg->toast.margin < 0 || cfg->toast.margin > 128) {
+        snprintf(err, errlen, "[toast] margin must be 0..128");
+        return false;
+    }
+    if (cfg->toast.width < 160 || cfg->toast.width > 800) {
+        snprintf(err, errlen, "[toast] width must be 160..800");
+        return false;
+    }
+    if (cfg->toast.max_visible < 1 || cfg->toast.max_visible > 8) {
+        snprintf(err, errlen, "[toast] max_visible must be 1..8");
         return false;
     }
     return true;

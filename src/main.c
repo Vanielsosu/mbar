@@ -69,9 +69,11 @@ static void apply_state(struct Ctx *ctx, long long now) {
                         g_client_count, now);
 }
 
-/* Toasts follow the focused window's monitor; fall back to the first
- * monitor, then to the compositor default output. */
-static const char *toast_output_name(void) {
+/* Toasts follow the configured [toast] monitor when set; otherwise they
+ * follow the focused window's monitor, then the first monitor, then the
+ * compositor default output. */
+static const char *toast_output_name(const Config *cfg) {
+    if (cfg && cfg->toast.monitor[0]) return cfg->toast.monitor;
     for (int i = 0; i < g_client_count; i++)
         if (g_clients[i].is_focused && g_clients[i].monitor[0])
             return g_clients[i].monitor;
@@ -203,7 +205,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "mangowm-panel: notifications: %s\n", err);
     }
 
-    Toast *toast = notify ? toast_init(&cfg, wl) : NULL;
+    Toast *toast = (notify && cfg.toast.enabled) ? toast_init(&cfg, wl) : NULL;
 
     int tray = tray_init(err, sizeof(err));
     if (tray >= 0)
@@ -362,7 +364,7 @@ int main(int argc, char **argv) {
         wallpaper_tick(wp, now);
         if (notify) notify_tick(notify, now);
         if (toast) {
-            toast_set_output(toast, toast_output_name());
+            toast_set_output(toast, toast_output_name(&cfg));
             toast_sync(toast, now);
         }
     }

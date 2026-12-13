@@ -679,22 +679,21 @@ WlSurface *wayland_surface_create(Wl *wl, const WlSurfaceCfg *cfg,
     if (cfg->height == 0) {
         anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
                   ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
-    } else if (cfg->anchor_top) {
-        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
-        if (cfg->full_width)
-            anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
-                      ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+    } else if (cfg->full_width) {
+        anchor = (cfg->anchor_top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP
+                                  : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM) |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
     } else {
-        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
-        if (cfg->full_width)
-            anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
-                      ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+        anchor = cfg->anchor_top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP
+                                 : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
+        if (cfg->anchor_x == 1)
+            anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+        else if (cfg->anchor_x == 2)
+            ; /* centered: no horizontal anchor */
+        else
+            anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
     }
-
-    if (!cfg->full_width && cfg->height != 0)
-        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
-                 (cfg->anchor_top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP
-                                  : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
 
     zwlr_layer_surface_v1_set_size(s->layer,
             cfg->full_width ? 0 : (uint32_t)cfg->width,
@@ -703,7 +702,14 @@ WlSurface *wayland_surface_create(Wl *wl, const WlSurfaceCfg *cfg,
     zwlr_layer_surface_v1_set_exclusive_zone(s->layer, cfg->exclusive);
     int32_t mt = cfg->anchor_top ? cfg->margin_y : 0;
     int32_t mb = cfg->anchor_top ? 0 : cfg->margin_y;
-    zwlr_layer_surface_v1_set_margin(s->layer, mt, cfg->margin_x, mb, cfg->margin_x);
+    int32_t ml = 0, mr = 0;
+    if (cfg->height != 0 && !cfg->full_width) {
+        if (cfg->anchor_x == 1) mr = cfg->margin_x;
+        else if (cfg->anchor_x != 2) ml = cfg->margin_x;
+    } else {
+        ml = mr = cfg->margin_x;
+    }
+    zwlr_layer_surface_v1_set_margin(s->layer, mt, mr, mb, ml);
     if (cfg->keyboard)
         zwlr_layer_surface_v1_set_keyboard_interactivity(s->layer,
             ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
@@ -750,7 +756,14 @@ void wayland_surface_set_margin(WlSurface *s, int32_t margin_x, int32_t margin_y
     s->margin_y = margin_y;
     int32_t mt = s->cfg.anchor_top ? margin_y : 0;
     int32_t mb = s->cfg.anchor_top ? 0 : margin_y;
-    zwlr_layer_surface_v1_set_margin(s->layer, mt, margin_x, mb, margin_x);
+    int32_t ml = 0, mr = 0;
+    if (s->cfg.height != 0 && !s->cfg.full_width) {
+        if (s->cfg.anchor_x == 1) mr = margin_x;
+        else if (s->cfg.anchor_x != 2) ml = margin_x;
+    } else {
+        ml = mr = margin_x;
+    }
+    zwlr_layer_surface_v1_set_margin(s->layer, mt, mr, mb, ml);
     wl_surface_commit(s->surface);
 }
 

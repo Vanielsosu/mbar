@@ -122,3 +122,16 @@ enabled = true
 history = 100
 max_items = 10
 icon = "bell"
+
+[toast]
+# Transient popup shown when a notification arrives (the notification is
+# kept in the bell drop-down history either way).
+enabled = true
+# top-left | top-center | top-right | bottom-left | bottom-center | bottom-right
+position = "top-right"
+# Pin popups to one monitor, e.g. "DP-1". Empty = follow the focused window.
+monitor = ""
+margin = 8
+width = 360
+# Maximum number of popups shown at once (1-8).
+max_visible = 4

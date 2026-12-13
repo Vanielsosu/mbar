@@ -8,6 +8,7 @@
  *                        order, mode
  * [wallpaper.MONITOR]    per-monitor overrides (same keys as [wallpaper])
  * [notifications]        enabled, history, max_items, icon
+ * [toast]                enabled, position, monitor, margin, width, max_visible
  *
  * Deprecated 0.1 keys ([monitor.*], [tags], [taskbar], [tray], ...) are
  * accepted but ignored, with a warning printed once.
@@ -85,6 +86,15 @@ typedef struct {
 } NotificationCfg;
 
 typedef struct {
+    bool enabled;
+    char position[24];
+    char monitor[64];
+    int margin;
+    int width;
+    int max_visible;
+} ToastCfg;
+
+typedef struct {
     char font[96];                  /* e.g. "JetBrainsMono Nerd Font 12" */
     char font_icon[96];
     int  refresh_interval_ms;
@@ -102,6 +112,8 @@ typedef struct {
     int nwallpaper_monitors;
 
     NotificationCfg notifications;
+
+    ToastCfg toast;
 } Config;
 
 typedef struct {

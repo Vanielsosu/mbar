@@ -52,8 +52,8 @@ config is installed at `/usr/share/mbar/config.toml`.
 
 ## Documentation
 
-Full documentation lives in **[docs/guide](docs/guide/README.md)**
-(also published as the project wiki once GitHub enables it):
+Full documentation lives in the **[wiki](https://github.com/Vanielsosu/mbar/wiki)**
+(also as markdown in [docs/guide](docs/guide/README.md)):
 Installation, Configuration, Widgets, Lua widgets, Toasts, Notifications,
 Tray, Wallpaper, Troubleshooting, Development.
 

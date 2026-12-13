@@ -66,14 +66,16 @@ sudo make install
 - `pango` + `pangocairo` (pango)
 - `gdk-pixbuf-2.0` (gdk-pixbuf2) — wallpaper and icon decoding
 - `dbus-1` (dbus) — system tray and notifications
+- `lua5.3` (lua) — custom Lua widgets (`lua:<name>` bar entries)
 - `wayland-scanner` — only needed to regenerate the layer-shell protocol sources,
   which are vendored under `src/`
 
 Optional runtime dependencies: `curl` (weather widget), `librsvg` (SVG icons and
 wallpapers through gdk-pixbuf).
 
-`make install` puts the binary in `$(PREFIX)/bin/mangowm-panel` and the example
-config in `$(PREFIX)/share/mangowm-panel/config.toml`.
+`make install` puts the binary in `$(PREFIX)/bin/mangowm-panel`, the example
+config in `$(PREFIX)/share/mangowm-panel/config.toml` and the bundled widget
+modules in `$(PREFIX)/share/mangowm-panel/modules/`.
 
 ## Running
 
@@ -218,6 +220,29 @@ When `autohide` is enabled (globally or per bar), the bar hides after
 `hide_delay_ms` without pointer activity. While hidden it reserves no screen
 space and draws a fully transparent surface; moving the pointer to the bar's
 screen edge reveals it again.
+
+### Custom widgets (Lua)
+
+Add `lua:<name>` to a bar section and write `~/.config/mbar/widgets/<name>.lua`
+(no recompilation). The module returns a table; `text(opts)` is required,
+everything else is optional:
+
+```lua
+local M = {}
+function M.text(opts) return "hello" end
+function M.tick_ms() return 1000 end        -- refresh interval, 100..60000
+function M.click(button, x, y, opts) end    -- return true when changed
+function M.scroll(delta, opts) end
+function M.dropdown(opts)                   -- nil or {width, height, lines={...}}
+end
+return M
+```
+
+`[widget.lua.<name>]` keys reach the module as `opts.<key>`; `panel.dispatch`,
+`panel.query`, `panel.log` and `panel.now` give IPC access and logging.
+Bundled examples in `modules/`: `hello.lua` (minimal), `cpu_temp.lua`
+(hwmon temperature), `clock_extra.lua` (date/time), `pomodoro.lua` (25/5
+timer). See `docs/SPEC.md` §14 for the full contract.
 
 ## Packaging
 

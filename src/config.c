@@ -141,6 +141,10 @@ static void config_defaults(Config *cfg) {
     cfg->toast.margin = 8;
     cfg->toast.width = 360;
     cfg->toast.max_visible = 4;
+
+    /* [lua]: empty = default ($XDG_CONFIG_HOME or $HOME + mbar/widgets),
+     * resolved at load time in config_load(). */
+    cfg->lua_dir[0] = '\0';
 }
 
 /* ------------------------------------------------------------------ */
@@ -263,6 +267,11 @@ static void toast_set(Config *cfg, const char *key, const char *val) {
     else warn_ignored("toast", key);
 }
 
+static void lua_set(Config *cfg, const char *section, const char *key, const char *val) {
+    if (strcmp(key, "dir") == 0) set_str(cfg->lua_dir, sizeof(cfg->lua_dir), val);
+    else warn_ignored(section, key);
+}
+
 /* ------------------------------------------------------------------ */
 /* Load                                                                */
 /* ------------------------------------------------------------------ */
@@ -366,6 +375,8 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
             notifications_set(cfg, key, val);
         } else if (strcmp(sec, "toast") == 0) {
             toast_set(cfg, key, val);
+        } else if (strcmp(sec, "lua") == 0) {
+            lua_set(cfg, sec, key, val);
         } else {
             /* accept and ignore old 0.1 sections */
             warn_ignored(sec, key);
@@ -375,6 +386,19 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
     free(section);
     fclose(f);
     if (!ok) return false;
+
+    /* Resolve the default Lua module directory when [lua] dir is unset:
+     * $XDG_CONFIG_HOME/mbar/widgets, else $HOME/.config/mbar/widgets. */
+    if (cfg->lua_dir[0] == '\0') {
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        const char *home = getenv("HOME");
+        if (xdg && xdg[0])
+            snprintf(cfg->lua_dir, sizeof(cfg->lua_dir), "%s/mbar/widgets", xdg);
+        else if (home && home[0])
+            snprintf(cfg->lua_dir, sizeof(cfg->lua_dir), "%s/.config/mbar/widgets", home);
+        else
+            cfg->lua_dir[0] = '\0';
+    }
 
     /* Materialise bar defaults for bars that were never [bar-N] configured,
      * and build the default layout when no bar sections exist at all. */
@@ -491,6 +515,7 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
 /* ------------------------------------------------------------------ */
 
 const char *config_widget_opt(const Config *cfg, const char *type, const char *key) {
+    if (!cfg || !type || !key) return NULL;
     for (int i = 0; i < cfg->nwidget_types; i++) {
         if (strcmp(cfg->widgets[i].name, type) != 0) continue;
         for (int j = 0; j < cfg->widgets[i].nkeys; j++)
@@ -516,4 +541,20 @@ const char *config_widget_str(const Config *cfg, const char *type,
                               const char *key, const char *dflt) {
     const char *v = config_widget_opt(cfg, type, key);
     return v ? v : dflt;
+}
+
+int config_widget_keys(const Config *cfg, const char *type,
+                       const char **keys, const char **vals, int max) {
+    if (!cfg || !type || !keys || !vals || max <= 0) return -1;
+    for (int i = 0; i < cfg->nwidget_types; i++) {
+        if (strcmp(cfg->widgets[i].name, type) != 0) continue;
+        int n = cfg->widgets[i].nkeys;
+        if (n > max) n = max;
+        for (int j = 0; j < n; j++) {
+            keys[j] = cfg->widgets[i].keys[j];
+            vals[j] = cfg->widgets[i].vals[j];
+        }
+        return n;
+    }
+    return -1;
 }

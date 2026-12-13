@@ -11,6 +11,7 @@
 #include "bar.h"
 #include "config.h"
 #include "ipc.h"
+#include "lua_widget.h"
 #include "notify.h"
 #include "toast.h"
 #include "render.h"
@@ -166,6 +167,11 @@ int main(int argc, char **argv) {
     if (!ipc)
         fprintf(stderr, "mangowm-panel: warning: mango IPC unavailable, "
                         "widgets will show no window state\n");
+
+    lua_widget_set_ipc(ipc);
+    char lerr[512];
+    if (!lua_widget_init(&cfg, lerr, sizeof lerr))
+        fprintf(stderr, "mangowm-panel: lua widgets: %s\n", lerr);
 
     struct Ctx ctx = {0};
     int nout = wayland_output_count(wl);
@@ -376,6 +382,7 @@ int main(int argc, char **argv) {
     toast_destroy(toast);
     if (notify) notify_destroy(notify);
     tray_shutdown();
+    lua_widget_shutdown();
     ipc_free(ipc);
     wayland_destroy(wl);
     return 0;

@@ -510,3 +510,64 @@ Placement semantics: popups stack newest-first away from the anchored edge
 the edge; `*-center` positions center the popup horizontally (no horizontal
 margin), `*-left`/`*-right` apply the margin on that side. `width` applies to
 the popup surface itself; the text layout adapts to it.
+
+## 14. Custom Lua widgets (0.4)
+
+`src/lua_widget.c/.h` add user-defined widgets written in Lua. A bar section
+may contain `lua:<name>` entries; the panel loads the module file from the
+[lua] dir through `require()` (so modules can require each other) and renders
+the string returned by `M.text(opts)`. No recompilation is needed to add or
+edit a widget.
+
+### Config
+
+```toml
+[lua]
+dir = "~/.config/mbar/widgets"   # default: XDG config home + mbar/widgets
+                                 # (or HOME/.config/mbar/widgets)
+
+[widget.lua.cpu_temp]            # options for the "lua:cpu_temp" widget
+padding = 10                     # any key reaches the module as opts.<key>
+fg = "#d4d4d4"
+```
+
+Note: TOML section names cannot contain a colon, so the bar name
+`lua:cpu_temp` maps to the options type `lua.cpu_temp`.
+
+### Module contract
+
+```lua
+local M = {}
+function M.init(opts) end                -- optional; once per widget
+function M.text(opts) return "..." end   -- REQUIRED; bar text
+function M.tick_ms() return 1000 end     -- optional; default 1000, clamped 100..60000
+function M.click(button, x, y, opts) end -- optional; return true when changed
+function M.scroll(delta, opts) end       -- optional; delta only (axis ignored)
+function M.dropdown(opts) end            -- optional; nil or
+                                         -- {width, height, lines = {...}}
+return M
+```
+
+The `panel` table is available to every module:
+
+| function | result |
+| --- | --- |
+| `panel.dispatch(cmd)` | bool — dispatch a mango IPC command (`"view,2"`) |
+| `panel.query(cmd)` | string or nil — one-shot IPC query, raw JSON reply |
+| `panel.log(msg)` | log to stderr (`lua: <msg>`) |
+| `panel.now()` | integer milliseconds since boot |
+
+### Error handling
+
+A module that fails to load, or whose `text()` errors or returns a non-string,
+is logged to stderr (`[lua] widget '<name>': ...`); the widget then shows
+empty text and stops calling into the broken module instead of crashing the
+panel. `init`/`click`/`scroll` errors are logged the same way. `tick_ms` is
+evaluated once at widget creation and clamped to 100..60000 ms.
+
+### Example modules
+
+`modules/hello.lua` (minimal text + click), `modules/cpu_temp.lua` (hwmon
+temperature with dropdown), `modules/clock_extra.lua` (date/time, 12/24h
+toggle), `modules/pomodoro.lua` (25/5 timer). They are installed to
+`$(PREFIX)/share/mangowm-panel/modules/` by `make install`.

@@ -7,11 +7,15 @@
 #include <string.h>
 
 #include "bar.h"
+#include "lua_widget.h"
 #include "widgets/widget_int.h"
 
 struct Widget *widget_create(const char *name, struct Bar *bar) {
     const Config *cfg = bar_config(bar);
     struct Widget *w = NULL;
+
+    if (strncmp(name, "lua:", 4) == 0)
+        return lua_widget_create(bar, cfg, name + 4);
 
     if (strcmp(name, "taglist") == 0)       w = taglist_widget_create(bar, cfg);
     else if (strcmp(name, "taskbar") == 0)  w = taskbar_widget_create(bar, cfg);

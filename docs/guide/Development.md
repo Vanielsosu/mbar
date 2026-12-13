@@ -1,0 +1,57 @@
+# Development
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `src/main.c` | CLI, init/shutdown, event loop |
+| `src/wayland.c/.h` | one wl_display, outputs, layer-shell surfaces, popups, shm buffers, pointer/keyboard input |
+| `src/bar.c/.h` | a bar: widget layout, cairo surface, drop-down management, autohide |
+| `src/widget.c/.h` + `src/widgets/` | widget framework and built-in widgets |
+| `src/config.c/.h` | TOML-subset parser and validation |
+| `src/ipc.c/.h` | MangoWM IPC: queries, dispatch, live watch streams |
+| `src/render.c/.h` | cairo/pango helpers, colour parsing, image loading |
+| `src/icon.c/.h` | icon-theme lookup with cache |
+| `src/tray.c/.h` | StatusNotifierWatcher host / observer |
+| `src/notify.c/.h` + `src/toast.c/.h` | notification server, history, popup toasts |
+| `src/wallpaper.c/.h` | wallpaper engine |
+| `src/lua_widget.c/.h` | custom Lua widgets |
+| `docs/SPEC.md` | implementation specification (contracts, requirements) |
+
+## Build and test
+
+```sh
+make                    # build ./mbar
+make clean && make      # warning-free rebuild
+./mbar -v
+./mbar -p -c config/config.toml
+```
+
+Live smoke test inside a MangoWM session:
+
+```sh
+./mbar -c config/config.toml &
+mmsg get all-layers                      # should list "mbar" layers
+grim -g "0,0 2560x40" bar.png            # screenshot the bar
+```
+
+Input can be tested without touching a mouse by injecting pointer events with a
+small `wlr_virtual_pointer` client (absolute motion + button), then verify with
+`mmsg get focusing-client`, `mmsg get all-monitors` or screenshots.
+
+## Packaging
+
+```sh
+make dist      # source tarball: mbar-<version>.tar.gz
+make pkg       # makepkg build in .package/, package in repo root
+```
+
+`make pkg` isolates makepkg from the project `src/` directory (makepkg uses
+`./src` as its source dir). Version lives in `Makefile` (`VERSION`), `PKGBUILD`
+(`pkgver`) and `src/main.c` (`VERSION`).
+
+## Code style
+
+C11, `-Wall -Wextra` clean, no external GUI toolkit. Wayland objects are
+destroyed explicitly; shm buffers are double-buffered per surface. Widgets get
+`ops` vtable, options via `[widget.<type>]`, colours via `#RRGGBBAA`.

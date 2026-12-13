@@ -1,3 +1,15 @@
+mbar (0.5.1-1) unstable; urgency=medium
+
+  * New keyboard layout indicator widget (compositor IPC `get keyboardlayout`).
+  * New network.lua Lua widget: NetworkManager status via nmcli with a
+    drop-down for disconnecting/connecting profiles, nearby wifi networks
+    and the wifi radio.
+  * Test suite: `make test` runs C unit tests (config, IPC parsing, colours,
+    clocks) and offline tests for every bundled Lua module.
+  * Documentation and wiki updated.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Sun, 13 Dec 2026
+
 mbar (0.5.0-1) unstable; urgency=medium
 
   * Taskbar hover previews (`preview = "hover"`), compact menu when no live

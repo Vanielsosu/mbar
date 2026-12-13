@@ -84,6 +84,7 @@ Newer examples (use them as a starting point for your own audio controls):
 | `audio.lua` | output volume / mute; drop-down with Volume ±5%, Mute/Unmute and one row per `pactl list short sinks` (default sink marked `*`; clicking a row switches the default sink) |
 | `audio_mic.lua` | the same for the default source (`pactl list short sources`, `.monitor` sources skipped) |
 | `quickmenu.lua` | interactive drop-down with keybinding cheatsheet |
+| `network.lua` | NetworkManager status via `nmcli`: wired/wifi/offline text with signal %, drop-down with Disconnect/Connect rows for active and saved profiles, nearby wifi networks (in-use marked `*`), a Wi-Fi radio toggle and “Open network settings” |
 
 Interactive drop-down example (from `audio.lua`):
 
@@ -109,7 +110,10 @@ end
 ```
 
 Note: `pactl` (PulseAudio/PipeWire) must be installed for `audio*` modules; they
-hide their text while no server is reachable.
+hide their text while no server is reachable. `network.lua` needs `nmcli`
+(NetworkManager) and shows `no nmcli` otherwise. Icons are Nerd Font glyphs
+drawn with the bar's `[general] font`, so use a patched font (or set
+`show_icon = false`, or override `icon_wifi` / `icon_ethernet` / `icon_offline`).
 
 Minimal example:
 

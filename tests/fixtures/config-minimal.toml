@@ -1,0 +1,28 @@
+# Minimal valid mbar config for tests/test_unit (config_load + config_validate).
+# One bar, a few widgets incl. the keyboard layout indicator and the
+# NetworkManager Lua module.
+
+[general]
+font = "sans 10"
+font_icon = "sans 10"
+theme = "none"
+refresh_interval_ms = 1000
+
+[bar-1]
+output = ""
+position = "top"
+height = 32
+layer = "top"
+left = ["taglist"]
+center = ["taskbar"]
+right = ["clock", "keyboard", "lua:network"]
+background = "#201b14e6"
+padding = 8
+spacing = 6
+exclusive = true
+
+[widget.keyboard]
+# keyboard layout indicator: default options
+
+[widget.lua.network]
+# NetworkManager module: default options

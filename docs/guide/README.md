@@ -10,7 +10,8 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
 ## Features
 
 - **Widget-based bars**: `taglist`, `taskbar`, `clock`, `date`, `weather`,
-  `sysmon`, `caffeine`, `tray`, `notifications`, and custom `lua:<name>` widgets.
+  `sysmon`, `caffeine`, `keyboard`, `tray`, `notifications`, and custom
+  `lua:<name>` widgets.
 - **Multiple bars** (`[bar-N]`), each with its own monitor, position, height,
   layer, colours and widget set. Run a bar on every output or one per monitor.
 - **Tag list** reads tag count/state from the compositor (no `count` option),
@@ -26,7 +27,8 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
 - **Wallpaper engine** with per-monitor folders and frame-synced transitions.
 - **Autohide** per bar.
 - **Lua widgets** for anything else — text, `panel.exec` shell calls and
-  interactive drop-down menus with per-item callbacks.
+  interactive drop-down menus with per-item callbacks (bundled examples cover
+  audio and NetworkManager control).
 
 ## Documentation pages
 

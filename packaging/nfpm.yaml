@@ -4,7 +4,7 @@
 name: mbar
 arch: amd64
 platform: linux
-version: 0.5.0
+version: 0.5.1
 section: utils
 priority: optional
 maintainer: mbar contributors <vanielsosu@users.noreply.github.com>
@@ -27,6 +27,7 @@ overrides:
     suggests:
       - grim
       - pulseaudio-utils | pipewire-pulse
+      - network-manager
     depends:
       - libwayland-client0
       - libcairo2
@@ -51,6 +52,7 @@ overrides:
   rpm:
     recommends:
       - grim
+      - NetworkManager
     depends:
       - wayland
       - cairo

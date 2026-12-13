@@ -94,6 +94,27 @@ In the drop-down `<` / `>` switch months.
 
 **Actions:** click opens the same month calendar drop-down as the clock.
 
+## keyboard
+
+Current keyboard layout, read from the compositor (`get keyboardlayout` IPC
+command) and polled in the background.
+
+| Key | Default | Description |
+|---|---|---|
+| `format` | `short` | `short` compacts `"English (US)"` to `US` (unknown layouts to their first two letters); `full` shows the layout string unchanged |
+| `padding` | `6` | horizontal padding |
+| `spacing` | `4` | gap between the icon and the text |
+| `radius` | `4` | rounded corner radius |
+| `show_icon` | `false` | draw the keyboard glyph |
+| `show_text` | `true` | draw the layout label |
+| `icon` | `` `` (keyboard glyph `U+F11C`) | glyph used when `show_icon = true` |
+| `icon_size` | `16` | glyph size in pixels |
+| `fg` | `#ffffff` | text colour |
+| `bg` | `""` (transparent) | background |
+| `interval_ms` | `500` | poll interval in ms (clamped to >= 100) |
+
+The widget only starts polling once a bar actually uses it.
+
 ## caffeine
 
 Idle-inhibitor toggle — keeps the screen from blanking while a video plays,

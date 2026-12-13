@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.5.0
+Version:        0.5.1
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -21,6 +21,7 @@ Requires:       gdk-pixbuf2
 Requires:       dbus-libs
 Requires:       lua
 Recommends:     grim
+Recommends:     NetworkManager
 
 %description
 mbar is a status bar for the MangoWM Wayland compositor, written in C.
@@ -45,6 +46,12 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Sun Dec 13 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.5.1-1
+- Keyboard layout indicator widget.
+- NetworkManager Lua module (network.lua) with connection drop-down.
+- Test suite: C unit tests and offline Lua module tests (make test).
+- Docs and wiki updated for 0.5.1.
+
 * Sun Dec 13 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.5.0-1
 - Taskbar hover previews and compact menu when no preview is available
 - Application icons via .desktop entries and Steam library artwork

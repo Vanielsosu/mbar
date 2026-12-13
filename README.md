@@ -19,7 +19,7 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   or `preview = "hover"` to open it without clicking),
   clock with calendar drop-down, date, weather,
   system monitor (CPU, RAM, GPU, VRAM, temperatures; per-core drop-down with
-  optional columns), system tray with app menus
+  optional columns), keyboard layout indicator, system tray with app menus
   (`com.canonical.dbusmenu` — Steam, EasyEffects, Discord, ...), notification
   centre, and custom **Lua widgets** (`lua:<name>`).
 - **Autohide** per bar — when hidden the bar is fully transparent; touch the
@@ -33,8 +33,9 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   drop-down. Disable it if you run dunst/mako/swaync.
 - **Lua scripting** — `lua:<name>` widgets can call shell commands
   (`panel.exec`), dispatch compositor commands and build interactive drop-down
-  menus with per-item callbacks. Bundled examples include a PulseAudio/PipeWire
-  volume widget and a microphone widget.
+  menus with per-item callbacks. Bundled examples include PulseAudio/PipeWire
+  volume and microphone widgets, plus a NetworkManager status/connection
+  picker built on `nmcli`.
 - **Proper app icons** — taskbar/notification icons resolve through icon
   themes, `.desktop` entries and Steam library artwork (Steam games, Thunar,
   osu! and friends).
@@ -50,19 +51,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.5.0-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.5.1-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.5.0_amd64.deb
+sudo apt install ./mbar_0.5.1_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.5.0-1.x86_64.rpm
+sudo dnf install ./mbar-0.5.1-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 
@@ -76,6 +77,10 @@ sudo make install PREFIX=/usr
 Build packages yourself: `make pkg` (Arch), `make deb`, `make rpm`, or all at
 once with `make packages`. Without dpkg/rpmbuild you can also use
 `nfpm package -f packaging/nfpm.yaml -p deb` / `-p rpm`.
+
+Run the test suite with `make test`: C unit tests cover the config parser, IPC
+JSON parsing and the colour/clock helpers, and Lua tests exercise every bundled
+module offline against stubbed shell output.
 
 ## Run
 
@@ -99,7 +104,8 @@ extraction notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - build: `make`, `gcc`, `pkgconf`
 - runtime: `wayland`, `cairo`, `pango`, `gdk-pixbuf2`, `dbus`, `lua`
 - optional: `curl` (weather widget), `librsvg` (SVG icons and wallpapers),
-  `grim` (window previews in the taskbar drop-down)
+  `grim` (window previews in the taskbar drop-down), `pactl` (audio Lua
+  examples), `nmcli` (NetworkManager Lua module)
 
 ## Credits
 

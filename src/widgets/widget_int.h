@@ -36,5 +36,6 @@ struct Widget *date_widget_create(struct Bar *bar, const Config *cfg);
 struct Widget *weather_widget_create(struct Bar *bar, const Config *cfg);
 struct Widget *sysmon_widget_create(struct Bar *bar, const Config *cfg);
 struct Widget *notifications_widget_create(struct Bar *bar, const Config *cfg);
+struct Widget *keyboard_widget_create(struct Bar *bar, const Config *cfg);
 
 #endif

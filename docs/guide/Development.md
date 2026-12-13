@@ -21,12 +21,14 @@
 | `docs/SPEC.md` | implementation specification (contracts, requirements) |
 | `docs/guide/` | this user guide (also published as the GitHub wiki) |
 | `modules/` | bundled Lua widget examples |
+| `tests/` | C unit tests (`tests/test_unit.c`) and offline Lua module tests (`tests/lua/test_modules.lua`) |
 
 ## Build and test
 
 ```sh
 make                    # build ./mbar
 make clean && make      # warning-free rebuild
+make test               # C unit tests + offline Lua module tests
 ./mbar -v
 ./mbar -p -c config/config.toml
 ```

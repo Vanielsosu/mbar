@@ -745,3 +745,27 @@ restore` / `hidden on another tag`).
   icon, capture, dbusmenu, idle-inhibit, notify server, toast) and how a future
   split into `libmbar-render`, `libmbar-wayland`, `libmbar-tray` and
   `libmbar-notify` would look.
+
+### 12.10 Keyboard layout widget, NetworkManager Lua module, tests (0.5.1)
+
+- `keyboard` built-in widget (`src/widgets/keyboard.c`): polls the compositor's
+  `get keyboardlayout` IPC query every `interval_ms` (default 500, clamped to
+  >= 100), redraws only when the layout changes, and formats the result as
+  `short` ("English (US)" -> `US`, "Russian" -> `Ru`, unknown -> first two
+  letters upper-case) or `full`. Optional Nerd Font glyph (`U+F11C`,
+  `show_icon`). No IPC traffic until a bar instantiates the widget.
+- `modules/network.lua`: `nmcli`-based NetworkManager widget. Text: primary
+  connected device (ethernet -> connection name, device name fallback; wifi ->
+  `SSID NN%`), `offline` when nothing is up, `no nmcli` when nmcli is missing.
+  Drop-down (`width = 340`): Disconnect rows for active connections (loopback
+  filtered out), Connect rows for saved inactive profiles (cap `max_profiles`,
+  default 6), nearby wifi rows (in-use marked `*`, cap `max_wifi`, default 8),
+  Wi-Fi radio toggle, "Open network settings" (nm-connection-editor). Icons
+  default to Nerd Font glyphs (`U+F1EB` wifi, `U+F0200` ethernet, `U+F00D`
+  offline) and can be overridden with `icon_wifi` / `icon_ethernet` /
+  `icon_offline`.
+- `tests/`: `tests/test_unit.c` covers config parsing/validation (including
+  `tests/fixtures/*.toml`), IPC client/monitor/tag JSON parsing, `parse_color`
+  and the wall/monotonic clock helpers; `tests/lua/test_modules.lua` exercises
+  every bundled Lua module offline with a stubbed `panel` and canned shell
+  output. `make test` runs both and fails on the first non-zero exit.

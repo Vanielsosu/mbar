@@ -14,7 +14,7 @@ hide_delay_ms = 600
 # One [bar-N] section per panel. Widgets are listed per side; the same widget
 # type can appear in several bars and every bar can watch a different monitor.
 # Available widgets: taglist, taskbar, tray, clock, date, weather, sysmon,
-# caffeine, notifications, and any custom Lua widget as "lua:<name>"
+# caffeine, notifications, keyboard, and any custom Lua widget as "lua:<name>"
 # (see [lua] below).
 [bar-1]
 output = ""                 # "" or "all" = every monitor, or a monitor name
@@ -25,6 +25,7 @@ left = ["taglist"]
 center = ["taskbar"]
 right = ["clock", "date", "sysmon", "tray", "notifications"]
 # right = ["clock", "caffeine", "lua:cpu_temp"]   # example: custom Lua widgets
+# right = ["clock", "lua:network"]                # example: NetworkManager via nmcli
 background = "#201b14e6"
 padding = 8
 spacing = 6
@@ -123,6 +124,23 @@ label_temp = "T"
 padding = 6
 icon_size = 16
 
+# Keyboard layout indicator (compositor "get keyboardlayout" IPC command).
+# format = "short" (default) shows a short tag ("English (US)" -> "US",
+# "Russian" -> "Ru"); "full" shows the whole layout string unchanged.
+# [widget.keyboard]
+# format = "short"        # "short" | "full"
+# padding = 6
+# spacing = 4
+# radius = 4
+# icon_size = 16
+# fg = "#ffffff"
+# bg = ""                 # empty = transparent
+# icon = ""               # default: Nerd Font keyboard glyph (U+F11C)
+# unknown = "--"          # text before the first successful query
+# show_icon = false
+# show_text = true
+# interval_ms = 500       # poll interval, clamped to >= 100
+
 # Custom Lua widgets: "lua:<name>" bar entries load <dir>/<name>.lua.
 # Any key in [widget.lua.<name>] reaches the module as opts.<key>.
 [lua]
@@ -130,7 +148,8 @@ icon_size = 16
                                    # or $HOME/.config/mbar/widgets
 
 # Bundled examples worth trying: audio.lua and audio_mic.lua (volume/mute and
-# device selection through pactl; interactive drop-down menus), cpu_temp.lua,
+# device selection through pactl; interactive drop-down menus), network.lua
+# (NetworkManager status + connection picker; requires nmcli), cpu_temp.lua,
 # clock_extra.lua, pomodoro.lua, quickmenu.lua, hello.lua.
 # Example options for the bundled modules/cpu_temp.lua widget:
 # [widget.lua.cpu_temp]

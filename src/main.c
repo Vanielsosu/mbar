@@ -20,7 +20,7 @@
 #include "wallpaper.h"
 #include "wayland.h"
 
-#define VERSION "0.5.0"
+#define VERSION "0.5.1"
 #define MAX_PANEL_BARS 64
 
 static volatile sig_atomic_t running = 1;

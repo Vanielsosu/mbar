@@ -1,5 +1,6 @@
 *.o
 /mbar
+tests/test_unit
 *.tar.gz
 *.pkg.tar.zst
 .package/

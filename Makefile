@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.5.0
+VERSION := 0.5.1
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
@@ -16,11 +16,16 @@ SRC := src/main.c src/bar.c src/widget.c src/config.c src/ipc.c \
        src/wallpaper.c src/lua_widget.c src/widgets/taglist.c src/widgets/taskbar.c \
        src/widgets/tray.c src/widgets/clock.c src/widgets/date.c \
        src/widgets/weather.c src/widgets/sysmon.c \
-       src/widgets/notifications.c src/widgets/caffeine.c src/xdg-popup-stub.c \
+       src/widgets/notifications.c src/widgets/caffeine.c \
+       src/widgets/keyboard.c src/xdg-popup-stub.c \
        src/wlr-layer-shell-unstable-v1-protocol.c \
        src/idle-inhibit-unstable-v1-protocol.c
 OBJ := $(SRC:.c=.o)
 BIN := mbar
+
+# Unit-test binary: plain assert-style tests, no external framework.
+TESTBIN := tests/test_unit
+TEST_SRC := src/config.c src/ipc.c src/render.c src/theme.c
 
 all: $(BIN)
 
@@ -30,10 +35,23 @@ $(BIN): $(OBJ)
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+$(TESTBIN): tests/test_unit.c $(TEST_SRC)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+
+# Build everything, then run the C unit tests and the Lua module contract
+# tests. Idempotent: safe to run twice in a row without a full rebuild.
+test: $(BIN) $(TESTBIN)
+	./$(TESTBIN)
+	@LUA=$$(command -v lua5.3 || command -v lua); \
+	if [ -z "$$LUA" ]; then \
+	  echo "make test: no lua5.3/lua interpreter found"; exit 1; \
+	fi; \
+	"$$LUA" tests/lua/test_modules.lua
+
 # `rm -f $(BIN)` guards against a directory with the same name (e.g. a nested
 # git clone inside a checkout that is itself called "mbar").
 clean:
-	rm -f $(OBJ)
+	rm -f $(OBJ) $(TESTBIN)
 	@if [ -f $(BIN) ]; then rm -f $(BIN); fi
 
 install: $(BIN)
@@ -56,7 +74,7 @@ dist: clean
 	rm -rf $(DISTNAME) $(DISTFILE)
 	mkdir -p $(DISTNAME)
 	cp -a Makefile README.md LICENSE .gitignore config modules protocols src \
-	      docs debian rpm packaging $(DISTNAME)/
+	      tests docs debian rpm packaging $(DISTNAME)/
 	# Normalise permissions: a git checkout creates 644/755 files, while a
 	# local working tree may be 600/700, and tar records the modes, so the
 	# archive would not be reproducible across checkouts.
@@ -108,4 +126,4 @@ rpm: dist
 
 packages: pkg deb rpm
 
-.PHONY: all clean install uninstall dist pkg deb rpm packages
+.PHONY: all clean install uninstall dist pkg deb rpm packages test

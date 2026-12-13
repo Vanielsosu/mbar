@@ -7,3 +7,5 @@
 /.verify/
 /.ref/
 /.wiki/
+SHA256SUMS
+/.pkgroot/

@@ -299,13 +299,16 @@ static void add_item(const char *service, const char *path) {
     memset(it, 0, sizeof(*it));
     snprintf(it->service, sizeof(it->service), "%s", service);
     snprintf(it->path, sizeof(it->path), "%s", path);
+    /* Metadata is fetched lazily from tray_dispatch(): add_item() may run
+     * inside the D-Bus filter (i.e. while dispatching a message), where a
+     * blocking send_with_reply_and_block() would deadlock/time out. */
+    it->meta_pending = true;
+    it->meta_retry_at = 0;
     if (T.observer) {
-        fetch_item_meta(it);
         /* We are not the watcher: never emit watcher signals, just watch
          * the item's own signals instead. */
         add_item_match_rule(service);
     } else {
-        fetch_item_meta(it);
         emit_item_signal("StatusNotifierItemRegistered", service);
     }
     tray_changed();
@@ -350,7 +353,8 @@ static DBusHandlerResult tray_filter(DBusConnection *conn, DBusMessage *msg,
                         item_invalidate_icon(&T.items[i]);
                         item_free_pixbuf(&T.items[i]);
                     }
-                    fetch_item_meta(&T.items[i]);
+                    T.items[i].meta_pending = true;
+                    T.items[i].meta_retry_at = 0;
                     tray_changed();
                 }
             }
@@ -479,7 +483,7 @@ static void observer_init(void) {
             "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
             "org.freedesktop.DBus.Properties", "Get");
     if (!msg) {
-        fprintf(stderr, "tray: observer: existing watcher is not responding\n");
+        fprintf(stderr, "tray: observer: watcher did not answer; scanning bus\n");
         return;
     }
     dbus_message_append_args(msg, DBUS_TYPE_STRING, &iface,
@@ -491,7 +495,7 @@ static void observer_init(void) {
     dbus_message_unref(msg);
     if (!reply) {
         dbus_error_free(&err);
-        fprintf(stderr, "tray: observer: existing watcher is not responding\n");
+        fprintf(stderr, "tray: observer: watcher did not answer; scanning bus\n");
         return;
     }
 

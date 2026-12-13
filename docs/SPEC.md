@@ -452,3 +452,15 @@ Implemented on top of 0.2.0:
   folder` and per-monitor overrides.
 - **`make pkg`** — dist tarball + `makepkg` run isolated in `.package/`; version
   bumped to 0.2.1.
+
+### 12.4 Tray fix (host mode)
+
+`tray.c` no longer performs blocking D-Bus property reads from inside the
+connection filter (while a message is being dispatched), which used to time
+out and leave every item with an empty title and no icon. `add_item()` and
+the `NewIcon`/`NewTitle`/`NewStatus` handlers now only mark the item
+`meta_pending`; `tray_dispatch()` fetches the metadata (Id/Title/IconName/
+IconPixmap) outside the dispatch context and retries dead peers with a 3 s
+backoff. Verified on a private bus: host mode (panel owns the watcher) and
+observer mode (another watcher) both report the fake item with
+`title='Fake Item'` and a 16x16 icon.

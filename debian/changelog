@@ -1,3 +1,17 @@
+mbar (0.4.0-1) unstable; urgency=medium
+
+  * taskbar: right-click drop-down with live window preview, Close and Hide;
+    middle-click minimises the window
+  * caffeine widget: idle inhibitor toggle (idle-inhibit-unstable-v1)
+  * Lua widgets: panel.exec shell commands and interactive drop-down menus
+    with per-item callbacks; bundled PulseAudio/PipeWire audio widgets
+  * tray: prune icons of applications that exited
+  * credits/licenses: bundled MIT protocol notices, README credits, license
+    audit in docs/guide/Credits.md and debian/copyright
+  * packaging: new release build; deb/rpm/nfpm metadata updated
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Sun, 13 Dec 2026 20:10:00 +0000
+
 mbar (0.3.1-1) unstable; urgency=medium
 
   * tray: dbusmenu drop-down menus (Steam and other AppIndicator apps),

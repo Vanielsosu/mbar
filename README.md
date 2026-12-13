@@ -28,6 +28,10 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 - **Notifications** — optional built-in `org.freedesktop.Notifications` server
   with configurable popup toasts (position, monitor, size, count) and a history
   drop-down. Disable it if you run dunst/mako/swaync.
+- **Lua scripting** — `lua:<name>` widgets can call shell commands
+  (`panel.exec`), dispatch compositor commands and build interactive drop-down
+  menus with per-item callbacks. Bundled examples include a PulseAudio/PipeWire
+  volume widget and a microphone widget.
 - **TOML configuration**, no rebuild needed to rearrange the bar.
 
 ## Install
@@ -40,19 +44,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.3.1-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.4.0-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.3.1_amd64.deb
+sudo apt install ./mbar_0.4.0_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.3.1-1.x86_64.rpm
+sudo dnf install ./mbar-0.4.0-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 
@@ -87,8 +91,28 @@ Tray, Wallpaper, Troubleshooting, Development.
 
 - build: `make`, `gcc`, `pkgconf`
 - runtime: `wayland`, `cairo`, `pango`, `gdk-pixbuf2`, `dbus`, `lua`
-- optional: `curl` (weather widget), `librsvg` (SVG icons and wallpapers)
+- optional: `curl` (weather widget), `librsvg` (SVG icons and wallpapers),
+  `grim` (window previews in the taskbar drop-down)
+
+## Credits
+
+mbar would not exist without these projects — see
+[docs/guide/Credits.md](docs/guide/Credits.md) for the full list and licenses:
+
+- **Drew DeVault and the wlroots contributors** — the
+  [wlr-layer-shell-unstable-v1](protocols/wlr-layer-shell-unstable-v1.xml)
+  protocol (MIT), which makes the bar a real Wayland layer surface.
+- **Samsung Electronics and wayland-protocols contributors** — the
+  [idle-inhibit-unstable-v1](protocols/idle-inhibit-unstable-v1.xml) protocol
+  (MIT), used by the caffeine widget.
+- **MangoWM** ([mangowm/mango](https://github.com/mangowm/mango)) — the
+  compositor mbar is built for, including its IPC protocol and the inspiration
+  for the original status bar.
+- **Wayland, cairo, pango, gdk-pixbuf, D-Bus and Lua** — the libraries that do
+  the actual drawing, IPC and scripting.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](LICENSE). Bundled protocol files are MIT; the
+runtime dependencies keep their own licenses (all compatible with the GPL).
+Full audit: [docs/guide/Credits.md](docs/guide/Credits.md).

@@ -4,7 +4,7 @@
 name: mbar
 arch: amd64
 platform: linux
-version: 0.3.1
+version: 0.4.0
 section: utils
 priority: optional
 maintainer: mbar contributors <vanielsosu@users.noreply.github.com>
@@ -24,6 +24,9 @@ depends:
   - lua
 overrides:
   deb:
+    suggests:
+      - grim
+      - pulseaudio-utils | pipewire-pulse
     depends:
       - libwayland-client0
       - libcairo2
@@ -43,6 +46,8 @@ overrides:
       - src: ./LICENSE
         dst: /usr/share/doc/mbar/copyright
   rpm:
+    recommends:
+      - grim
     depends:
       - wayland
       - cairo

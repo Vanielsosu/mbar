@@ -44,6 +44,7 @@ typedef struct {
     char monitor[64];
     int tags[32];
     int tag_count;
+    int x, y, width, height; /* global layout coordinates (like IpcMonitor) */
     bool is_focused;
     bool is_visible;
     bool is_urgent;

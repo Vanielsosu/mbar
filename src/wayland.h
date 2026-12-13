@@ -81,5 +81,7 @@ int32_t wayland_surface_height(WlSurface *s);
 bool wayland_surface_pointer_inside(WlSurface *s);
 void wayland_surface_pointer_pos(WlSurface *s, int32_t *x, int32_t *y);
 const char *wayland_surface_output_name(WlSurface *s);
+bool wayland_surface_set_idle_inhibit(WlSurface *s, bool on);
+bool wayland_has_idle_inhibit(Wl *wl);
 
 #endif

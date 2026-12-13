@@ -8,6 +8,7 @@
 
 #include "bar.h"
 #include "lua_widget.h"
+#include "widgets/caffeine.h"
 #include "widgets/widget_int.h"
 
 struct Widget *widget_create(const char *name, struct Bar *bar) {
@@ -26,6 +27,7 @@ struct Widget *widget_create(const char *name, struct Bar *bar) {
     else if (strcmp(name, "sysmon") == 0)   w = sysmon_widget_create(bar, cfg);
     else if (strcmp(name, "notifications") == 0)
         w = notifications_widget_create(bar, cfg);
+    else if (strcmp(name, "caffeine") == 0) w = caffeine_widget_create(bar, cfg);
     else
         fprintf(stderr, "widget: unknown widget '%s' ignored\n", name);
 

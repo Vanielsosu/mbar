@@ -627,3 +627,75 @@ so the bar follows the desktop theme without editing every colour key.
   (`#201b14e6`, `#ffffff`, `#83e0f2`, `#4a4a3aff`, greys, ...) are mapped onto
   the palette so the default config still follows the theme.
 - `[general] theme = "none" | "auto" | "gtk" | "qt"` (default `none`).
+
+## 16. 0.4.0 — tray liveness, caffeine, Lua exec/interactive drop-downs, taskbar preview menu
+
+### 16.1 Tray: prune items whose application exited
+
+`src/tray.c` now verifies item services periodically instead of trusting the
+watcher's list forever. `Tray` gained `next_liveness_at`; every
+`TRAY_LIVENESS_INTERVAL_MS` (1000 ms) `tray_dispatch()` calls
+`sweep_dead_items()`, which for each tracked item calls `bus_name_has_no_owner()`
+— a raw `org.freedesktop.DBus.GetNameOwner` with a 100 ms timeout. Only a
+definitive `NAME_HAS_NO_OWNER` (or an empty owner string) removes the item,
+through the existing `remove_item_at()` path (icon destroyed, array compacted,
+`tray_changed()` → every tray widget redraws); timeouts and other errors keep
+the item. Both unique (`:1.x`) and well-known SNI service names are covered.
+This fixes tray icons that stayed visible after closing Steam, EasyEffects etc.,
+and it also prevents clicks on dead items.
+
+### 16.2 Taskbar drop-down menu (window preview, Close, Hide)
+
+`src/widgets/taskbar.c` implements `dropdown_size/draw/click`:
+
+- right-click a window button → `dd_client_id` is set and the bar's drop-down
+  opens (right-clicking the same button again closes it; another button switches
+  the target); middle-click minimises the window via
+  `ipc_dispatch(..., "minimized client,<id>")`; left-click keeps the
+  focus/tag-switch behaviour.
+- 320×300 drop-down: rounded dark background, live preview of the window
+  (300×170, aspect preserved, cached per target), window title, and two buttons:
+  **Close** (`killclient client,<id>`) and **Hide** (`minimized client,<id>`).
+- Previews use `src/capture.c` (`capture_region`): a `grim` subprocess captures
+  the client's global layout rectangle (coordinates come from the new `x`, `y`,
+  `width`, `height` fields parsed by `src/ipc.c` for `IpcClient`). Without
+  `grim` the drop-down falls back to the application icon/placeholder.
+
+### 16.3 Caffeine widget
+
+`src/widgets/caffeine.c/.h` — a new built-in widget that toggles the
+compositor's idle inhibitor (`zwp_idle_inhibit_manager_v1`). `src/wayland.c`
+binds the manager and exposes `wayland_surface_set_idle_inhibit(surface, on)`
+and `wayland_has_idle_inhibit(wl)`; the widget creates/destroys an inhibitor on
+the bar's layer surface, highlights while active, and prints a one-time warning
+when the compositor lacks the protocol. Options: `padding`, `spacing`,
+`radius`, `icon`, `show_text`, `text`, `icon_size`, `fg`, `active_fg`, `bg`,
+`active_bg`. The protocol XML lives in `protocols/idle-inhibit-unstable-v1.xml`
+(generated with `wayland-scanner`).
+
+### 16.4 Lua: `panel.exec` and interactive drop-downs
+
+`src/lua_widget.c` additions (backwards compatible):
+
+- `panel.exec(cmd)` runs `/bin/sh -c cmd` through `popen()`, returns stdout with
+  trailing CR/LF removed (64 KiB cap), `nil` on failure.
+- `M.dropdown(opts)` may return either the old informational
+  `{width, height, lines}` table or the new interactive
+  `{width, title, items = {{label=..., callback=fn(opts)} | {sep=true}}}` form.
+  Callbacks are anchored with `luaL_ref` (released on refresh/destroy), rows are
+  26 px, title 30 px, separators 8 px; clicking an item invokes its callback,
+  refreshes the drop-down and redraws the bar. The drop-down is re-fetched each
+  time it opens.
+- Bundled modules `modules/audio.lua` and `modules/audio_mic.lua` demonstrate
+  the API: volume/mute via `pactl`, one drop-down row per output/input device
+  (default marked `*`), clicking a row switches the default device.
+
+### 16.5 Credits and license audit
+
+`README.md` gained a Credits section and `docs/guide/Credits.md` (also in the
+wiki) documents all bundled third-party protocol files — `wlr-layer-shell`
+(MIT, © 2017 Drew DeVault) and `idle-inhibit` (MIT, © 2015 Samsung) — plus the
+runtime dependency licenses (Wayland MIT, cairo/pango/gdk-pixbuf LGPL-2.1,
+D-Bus AFL-2.1/GPL-2+, Lua MIT) and why they are compatible with
+GPL-3.0-or-later. `debian/copyright` now carries the corresponding MIT
+`Files:`/`License:` paragraphs.

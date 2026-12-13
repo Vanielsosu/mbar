@@ -14,6 +14,7 @@
 typedef struct Bar Bar;
 typedef struct Widget Widget;
 typedef struct Wl Wl;
+typedef struct WlSurface WlSurface;
 
 typedef struct {
     const char *monitor_name;
@@ -53,6 +54,8 @@ long long bar_next_deadline(Bar *bar, long long now_ms);
 const BarState *bar_state(Bar *bar);
 const Config *bar_config(Bar *bar);
 Ipc *bar_ipc(Bar *bar);
+Wl *bar_wl(Bar *bar);
+WlSurface *bar_surface(Bar *bar);
 cairo_t *bar_cairo(Bar *bar);
 PangoLayout *bar_layout(Bar *bar);
 PangoFontDescription *bar_font(Bar *bar);

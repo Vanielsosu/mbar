@@ -68,6 +68,8 @@ struct Bar {
 
 const Config *bar_config(Bar *bar) { return bar->cfg; }
 Ipc *bar_ipc(Bar *bar) { return bar->ipc; }
+Wl *bar_wl(Bar *bar) { return bar->wl; }
+WlSurface *bar_surface(Bar *bar) { return bar->surface; }
 cairo_t *bar_cairo(Bar *bar) { return bar->cr; }
 PangoLayout *bar_layout(Bar *bar) { return bar->layout; }
 PangoFontDescription *bar_font(Bar *bar) { return bar->font; }

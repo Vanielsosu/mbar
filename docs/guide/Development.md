@@ -12,11 +12,15 @@
 | `src/ipc.c/.h` | MangoWM IPC: queries, dispatch, live watch streams |
 | `src/render.c/.h` | cairo/pango helpers, colour parsing, image loading |
 | `src/icon.c/.h` | icon-theme lookup with cache |
-| `src/tray.c/.h` | StatusNotifierWatcher host / observer |
+| `src/tray.c/.h` + `src/dbusmenu.c/.h` | StatusNotifierWatcher host / observer, `com.canonical.dbusmenu` menus |
+| `src/capture.c/.h` | screen-region capture for taskbar previews (uses `grim`) |
 | `src/notify.c/.h` + `src/toast.c/.h` | notification server, history, popup toasts |
 | `src/wallpaper.c/.h` | wallpaper engine |
 | `src/lua_widget.c/.h` | custom Lua widgets |
+| `protocols/` | bundled `wlr-layer-shell` and `idle-inhibit` protocol XML (MIT) |
 | `docs/SPEC.md` | implementation specification (contracts, requirements) |
+| `docs/guide/` | this user guide (also published as the GitHub wiki) |
+| `modules/` | bundled Lua widget examples |
 
 ## Build and test
 

@@ -1,13 +1,23 @@
 /* taskbar.c — window buttons with optional icons. */
 
 #include <linux/input.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "capture.h"
 #include "icon.h"
 #include "render.h"
 #include "widget_int.h"
+
+/* Drop-down geometry (see tb_dropdown_*). */
+#define DD_W 320
+#define DD_H 300
+#define DD_PAD 10
+#define DD_PREVIEW_W 300
+#define DD_PREVIEW_H 170
+#define DD_BTN_H 34
 
 typedef struct {
     int show; /* 0 both, 1 icons only, 2 text only */
@@ -18,6 +28,9 @@ typedef struct {
     int icon_size;
     int all_monitors; /* 0: clients of this bar's monitor, 1: all monitors */
     char bg[32], active_bg[32], fg[32], active_fg[32];
+    /* Drop-down state: cached preview image and target client id. */
+    int dd_client_id;
+    cairo_surface_t *dd_img;
 } TaskbarData;
 
 static const char *client_title(const IpcClient *c) {
@@ -144,10 +157,29 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     }
 }
 
-static bool tb_click(Widget *w, uint32_t button, int x, int y) {
-    (void)y;
-    if (button != BTN_LEFT) return false;
-    TaskbarData *d = w->data;
+/* ------------------------------------------------------------------ */
+/* Drop-down: live window preview + Close/Hide actions.                */
+/* ------------------------------------------------------------------ */
+
+/* Find the client with the given id in the bar state (NULL when gone). */
+static const IpcClient *find_client(Bar *bar, int id) {
+    if (id <= 0) return NULL;
+    const BarState *st = bar_state(bar);
+    for (int i = 0; i < st->client_count; i++)
+        if (st->clients[i].id == id) return &st->clients[i];
+    return NULL;
+}
+
+static void dd_clear_preview(TaskbarData *d) {
+    if (d->dd_img) {
+        cairo_surface_destroy(d->dd_img);
+        d->dd_img = NULL;
+    }
+}
+
+/* Map the click x-coordinate to a visible button index, exactly like the
+ * LMB hit-test in tb_click. Returns the client or NULL when no button hit. */
+static const IpcClient *button_at(TaskbarData *d, Widget *w, int x) {
     Bar *bar = w->bar;
     const BarState *st = bar_state(bar);
     int bx = 0;
@@ -155,28 +187,217 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
         const IpcClient *c = &st->clients[i];
         if (!visible_here(d, bar, c)) continue;
         int bw = button_width(d, w, c);
-        if (x >= bx && x < bx + bw) {
-            char cmd[80];
-            /* If the client lives on another monitor, focus that output
-             * first so the compositor focuses the right screen. Failure is
-             * ignored: focusid below still tries. */
-            if (c->monitor[0] && strcmp(c->monitor, st->monitor_name) != 0) {
-                snprintf(cmd, sizeof(cmd), "focusmon,%s", c->monitor);
-                ipc_dispatch(bar_ipc(bar), cmd);
-            }
-            /* mango's focusid takes the target client through the dispatch
-             * "client,<id>" suffix: "focusid client,<id>". */
-            snprintf(cmd, sizeof(cmd), "focusid client,%d", c->id);
-            ipc_dispatch(bar_ipc(bar), cmd);
-            bar_redraw(bar);
-            return true;
-        }
+        if (x >= bx && x < bx + bw) return c;
         bx += bw + d->spacing;
+    }
+    return NULL;
+}
+
+static void tb_dropdown_size(Widget *w, int *width, int *height) {
+    TaskbarData *d = w->data;
+    if (!find_client(w->bar, d->dd_client_id)) {
+        *width = 0;
+        *height = 0;
+        return;
+    }
+    *width = DD_W;
+    *height = DD_H;
+}
+
+/* Draw the preview area: cached screencopy scaled to fit, or the app icon /
+ * a placeholder with the window title when no capture is available. */
+static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
+    TaskbarData *d = w->data;
+    Bar *bar = w->bar;
+    const IpcClient *c = find_client(bar, d->dd_client_id);
+    PangoLayout *layout = bar_layout(bar);
+    double r, g, b, a;
+
+    /* Background. */
+    if (parse_color("#1d1a16f5", &r, &g, &b, &a)) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, 0, 0, width, height, 6);
+        cairo_fill(cr);
+    }
+
+    int px = DD_PAD;
+    int py = DD_PAD;
+
+    /* Preview area. */
+    if (!d->dd_img && c && c->width > 0 && c->height > 0 &&
+        capture_available())
+        d->dd_img = capture_region(c->x, c->y, c->width, c->height, 500);
+
+    if (d->dd_img) {
+        double iw = cairo_image_surface_get_width(d->dd_img);
+        double ih = cairo_image_surface_get_height(d->dd_img);
+        if (iw > 0 && ih > 0) {
+            double scale = DD_PREVIEW_W / iw;
+            if (ih * scale > DD_PREVIEW_H) scale = DD_PREVIEW_H / ih;
+            double dw = iw * scale, dh = ih * scale;
+            cairo_save(cr);
+            cairo_rectangle(cr, px, py, DD_PREVIEW_W, DD_PREVIEW_H);
+            cairo_clip(cr);
+            cairo_translate(cr,
+                    px + (DD_PREVIEW_W - dw) / 2.0,
+                    py + (DD_PREVIEW_H - dh) / 2.0);
+            cairo_scale(cr, scale, scale);
+            cairo_set_source_surface(cr, d->dd_img, 0, 0);
+            cairo_paint(cr);
+            cairo_restore(cr);
+        }
+    } else if (c) {
+        /* Fallback: app icon, else a rounded placeholder with the title. */
+        cairo_surface_t *icon = client_icon(d, c);
+        double iw = icon ? cairo_image_surface_get_width(icon) : 0;
+        double ih = icon ? cairo_image_surface_get_height(icon) : 0;
+        if (icon && iw > 0 && ih > 0) {
+            int isz = 48;
+            cairo_save(cr);
+            cairo_translate(cr, px + (DD_PREVIEW_W - isz) / 2.0,
+                            py + (DD_PREVIEW_H - isz) / 2.0);
+            cairo_scale(cr, isz / iw, isz / ih);
+            cairo_set_source_surface(cr, icon, 0, 0);
+            cairo_paint(cr);
+            cairo_restore(cr);
+        } else {
+            if (parse_color("#3a3a3aff", &r, &g, &b, &a)) {
+                cairo_set_source_rgba(cr, r, g, b, a);
+                draw_rounded_rect(cr, px, py, DD_PREVIEW_W, DD_PREVIEW_H, 6);
+                cairo_fill(cr);
+            }
+            draw_text(cr, layout, c->appid[0] ? c->appid : "window",
+                      px, py + DD_PREVIEW_H / 2 - 12, DD_PREVIEW_W, 24,
+                      "#d4d4d4", true);
+        }
+    }
+
+    /* Window title below the preview. */
+    int ty = py + DD_PREVIEW_H + 8;
+    if (c)
+        draw_text(cr, layout, client_title(c), px, ty, width - 2 * DD_PAD, 24,
+                  "#e0e0e0", false);
+
+    /* Close / Hide buttons at the bottom. */
+    int by = height - DD_PAD - DD_BTN_H;
+    int bw = (width - 2 * DD_PAD - 8) / 2;
+    const char *labels[2] = {"Close", "Hide"};
+    const char *colors[2] = {"#e06c75", "#83e0f2"};
+    for (int i = 0; i < 2; i++) {
+        int bx = px + i * (bw + 8);
+        if (parse_color("#2a2622ff", &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, bx, by, bw, DD_BTN_H, 6);
+            cairo_fill(cr);
+        }
+        draw_text(cr, layout, labels[i], bx, by, bw, DD_BTN_H, colors[i],
+                  true);
+    }
+}
+
+static bool tb_dropdown_click(Widget *w, uint32_t button, int x, int y) {
+    TaskbarData *d = w->data;
+    Bar *bar = w->bar;
+    int width = DD_W, height = DD_H;
+
+    if (button != BTN_LEFT) {
+        if (x >= 0 && x < width && y >= 0 && y < height) return true;
+        return false;
+    }
+
+    const IpcClient *c = find_client(bar, d->dd_client_id);
+    if (!c) {
+        /* Client disappeared: just close. */
+        dd_clear_preview(d);
+        d->dd_client_id = 0;
+        bar_dropdown_close(bar);
+        return true;
+    }
+
+    /* Button hit area (must match tb_dropdown_draw). */
+    int by = height - DD_PAD - DD_BTN_H;
+    int bw = (width - 2 * DD_PAD - 8) / 2;
+    if (y >= by && y < by + DD_BTN_H) {
+        char cmd[80];
+        if (x >= DD_PAD && x < DD_PAD + bw) {
+            snprintf(cmd, sizeof(cmd), "killclient client,%d", c->id);
+            ipc_dispatch(bar_ipc(bar), cmd);
+        } else if (x >= DD_PAD + bw + 8 && x < DD_PAD + 2 * bw + 8) {
+            snprintf(cmd, sizeof(cmd), "minimized client,%d", c->id);
+            ipc_dispatch(bar_ipc(bar), cmd);
+        }
+        dd_clear_preview(d);
+        d->dd_client_id = 0;
+        bar_dropdown_close(bar);
+        bar_redraw(bar);
+        return true;
+    }
+
+    /* Any other click inside the drop-down closes it. */
+    if (x >= 0 && x < width && y >= 0 && y < height) {
+        dd_clear_preview(d);
+        d->dd_client_id = 0;
+        bar_dropdown_close(bar);
+        return true;
     }
     return false;
 }
 
-static void tb_destroy(Widget *w) { free(w->data); }
+static bool tb_click(Widget *w, uint32_t button, int x, int y) {
+    (void)y;
+    if (button != BTN_LEFT && button != BTN_RIGHT && button != BTN_MIDDLE)
+        return false;
+    TaskbarData *d = w->data;
+    Bar *bar = w->bar;
+    const IpcClient *c = button_at(d, w, x);
+    if (!c) return false;
+
+    if (button == BTN_LEFT) {
+        char cmd[80];
+        /* If the client lives on another monitor, focus that output
+         * first so the compositor focuses the right screen. Failure is
+         * ignored: focusid below still tries. */
+        const BarState *st = bar_state(bar);
+        if (c->monitor[0] && strcmp(c->monitor, st->monitor_name) != 0) {
+            snprintf(cmd, sizeof(cmd), "focusmon,%s", c->monitor);
+            ipc_dispatch(bar_ipc(bar), cmd);
+        }
+        /* mango's focusid takes the target client through the dispatch
+         * "client,<id>" suffix: "focusid client,<id>". */
+        snprintf(cmd, sizeof(cmd), "focusid client,%d", c->id);
+        ipc_dispatch(bar_ipc(bar), cmd);
+        bar_redraw(bar);
+        return true;
+    }
+
+    if (button == BTN_MIDDLE) {
+        char cmd[80];
+        snprintf(cmd, sizeof(cmd), "minimized client,%d", c->id);
+        ipc_dispatch(bar_ipc(bar), cmd);
+        return true;
+    }
+
+    /* BTN_RIGHT: open the drop-down for the clicked client; right-clicking
+     * the same client again (while its drop-down is open) closes it instead
+     * of reopening. Right-clicking another client switches the target. */
+    bool was_open = bar_dropdown_is_open(bar);
+    if (d->dd_client_id != c->id) {
+        dd_clear_preview(d);
+        d->dd_client_id = c->id;
+    }
+    if (was_open && d->dd_client_id == c->id) {
+        bar_dropdown_close(bar);
+    } else {
+        bar_dropdown_toggle(bar, w);
+    }
+    return true;
+}
+
+static void tb_destroy(Widget *w) {
+    TaskbarData *d = w->data;
+    dd_clear_preview(d);
+    free(d);
+}
 
 Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     Widget *w = calloc(1, sizeof(*w));
@@ -210,6 +431,9 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
         .measure = tb_measure,
         .draw = tb_draw,
         .click = tb_click,
+        .dropdown_size = tb_dropdown_size,
+        .dropdown_draw = tb_dropdown_draw,
+        .dropdown_click = tb_dropdown_click,
         .destroy = tb_destroy,
     };
     w->ops = &ops;

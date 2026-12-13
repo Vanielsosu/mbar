@@ -26,6 +26,13 @@
 /* Lazy ListNames rescan cadence and metadata retry spacing. */
 #define TRAY_SCAN_INTERVAL_MS 5000
 #define TRAY_META_RETRY_MS 3000
+/* Liveness sweep cadence: how often every tracked service name is checked
+ * for an owner, so items of exited applications disappear from the bar. */
+#define TRAY_LIVENESS_INTERVAL_MS 1000
+/* Upper bound for the per-name GetNameOwner probe. The probe is only a
+ * hint: on timeout or error the item is kept (the resolve retry backoff
+ * still drops genuinely dead services after TRAY_MAX_RESOLVE_ATTEMPTS). */
+#define TRAY_LIVENESS_TIMEOUT_MS 100
 /* Unresolved items are retried at most this many times, then dropped so a
  * phantom "?" box never lingers forever. */
 #define TRAY_MAX_RESOLVE_ATTEMPTS 5
@@ -65,6 +72,7 @@ static struct {
     void (*cb)(void *ud);
     void *cb_ud;
     long long next_scan_at; /* monotonic ms deadline for ListNames scan */
+    long long next_liveness_at; /* monotonic ms deadline for liveness sweep */
     bool want_host;      /* watcher name became free: try to claim it */
     bool want_observer;  /* someone else took the watcher name: observe it */
 } T;
@@ -794,6 +802,63 @@ static void retry_pending_meta(void) {
     }
 }
 
+/* True when the bus daemon reports that `name` currently has no owner.
+ * Uses a raw GetNameOwner call with a short timeout (dbus_bus_name_has_owner
+ * would block indefinitely). Per the D-Bus spec an ownerless name yields the
+ * NameHasNoOwner error (or, defensively, an empty owner string): that is
+ * proof the owning application exited, so the item is dropped. A timeout or
+ * any other error is NOT proof of death, so the caller keeps the item. */
+static bool bus_name_has_no_owner(const char *name) {
+    if (!T.conn || !name || !name[0]) return false;
+    DBusMessage *msg = dbus_message_new_method_call(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus", "GetNameOwner");
+    if (!msg) return false;
+    dbus_message_append_args(msg, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(T.conn, msg,
+            TRAY_LIVENESS_TIMEOUT_MS, &err);
+    dbus_message_unref(msg);
+    if (!reply) {
+        bool gone = dbus_error_is_set(&err) &&
+                    err.name && !strcmp(err.name, DBUS_ERROR_NAME_HAS_NO_OWNER);
+        dbus_error_free(&err);
+        return gone; /* timeout / other error: unknown, keep the item */
+    }
+    bool has_no_owner = false;
+    DBusMessageIter it;
+    if (dbus_message_iter_init(reply, &it) &&
+        dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {
+        const char *owner = NULL;
+        dbus_message_iter_get_basic(&it, &owner);
+        has_no_owner = !owner || !owner[0];
+    }
+    dbus_message_unref(reply);
+    return has_no_owner;
+}
+
+/* Drop items whose owning bus name is gone (the application exited). Without
+ * this, stale icons linger in the bar forever and clicking them does nothing.
+ * Covers both registration styles: items tracked by their unique connection
+ * name (:1.x) and by the well-known org.kde.StatusNotifierItem-* name.
+ * Runs from tray_dispatch() at TRAY_LIVENESS_INTERVAL_MS cadence; each probe
+ * is bounded by TRAY_LIVENESS_TIMEOUT_MS, so a dead peer can never stall the
+ * UI loop. Items that merely time out are kept: the existing resolve retry
+ * backoff (TRAY_MAX_RESOLVE_ATTEMPTS) still drops unreachable services. */
+static void sweep_dead_items(void) {
+    for (int i = 0; i < T.count; ) {
+        char svc[sizeof(T.items[i].service)];
+        snprintf(svc, sizeof(svc), "%s", T.items[i].service);
+        if (bus_name_has_no_owner(svc)) {
+            tray_dbg("item service gone, removing %s", svc);
+            remove_item_at(i);
+            continue; /* index shifted; do not advance */
+        }
+        i++;
+    }
+}
+
 /* Watch org.kde.StatusNotifierWatcher ownership changes so the panel can take
  * the watcher name over when the previous owner (a shell) exits, and can fall
  * back to observer mode if somebody else claims it. */
@@ -944,6 +1009,7 @@ int tray_init(char *err, size_t errlen) {
      * RegisterStatusNotifierItem call, so enumerate the bus once now. */
     scan_bus_items();
     T.next_scan_at = now_ms() + TRAY_SCAN_INTERVAL_MS;
+    T.next_liveness_at = now_ms() + TRAY_LIVENESS_INTERVAL_MS;
 
     T.active = true;
     int fd = -1;
@@ -996,6 +1062,11 @@ void tray_dispatch(void) {
     if (now >= T.next_scan_at) {
         T.next_scan_at = now + TRAY_SCAN_INTERVAL_MS;
         scan_bus_items();
+    }
+    /* Drop items whose owning application exited (stale tray icons). */
+    if (now >= T.next_liveness_at) {
+        T.next_liveness_at = now + TRAY_LIVENESS_INTERVAL_MS;
+        sweep_dead_items();
     }
     retry_pending_meta();
 }

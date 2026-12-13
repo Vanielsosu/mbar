@@ -1,0 +1,73 @@
+# Credits and third-party licenses
+
+mbar is licensed under **GPL-3.0-or-later**. This page lists every piece of
+third-party code or protocol that ships with, or is required by, mbar, together
+with its license — plus the compatibility notes behind choosing the GPL.
+
+## Bundled code and protocol definitions
+
+| Component | Files | Copyright | License |
+| --- | --- | --- | --- |
+| `wlr-layer-shell-unstable-v1` protocol | `protocols/wlr-layer-shell-unstable-v1.xml`, `src/wlr-layer-shell-unstable-v1-protocol.c`, `src/wlr-layer-shell-unstable-v1-client-protocol.h` | © 2017 Drew DeVault | MIT (from [wlr-protocols](https://gitlab.freedesktop.org/wlroots/wlr-protocols)) |
+| `idle-inhibit-unstable-v1` protocol | `protocols/idle-inhibit-unstable-v1.xml`, `src/idle-inhibit-unstable-v1-protocol.c`, `src/idle-inhibit-unstable-v1-client-protocol.h` | © 2015 Samsung Electronics Co., Ltd | MIT (from [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols)) |
+
+Both XML files keep their original copyright and permission notices. The C
+files are generated from those XMLs with `wayland-scanner` and carry the same
+MIT permission notice in their headers; they may be redistributed and modified
+under those terms. MIT is compatible with the GPL: MIT code can be included in
+a GPL-licensed work as long as the MIT notice is preserved (which it is).
+
+## Build and runtime dependencies
+
+Everything below is linked dynamically at build/run time. None of it is
+modified or vendored by mbar.
+
+| Library | Used for | License | GPL-3 compatibility |
+| --- | --- | --- | --- |
+| Wayland (`libwayland-client`) | talking to the compositor | MIT | yes |
+| cairo | drawing | LGPL-2.1 or MPL-1.1 | yes (dynamic linking) |
+| pango / pangocairo | text layout | LGPL-2.1 | yes (dynamic linking) |
+| gdk-pixbuf | loading icons and wallpapers | LGPL-2.1 | yes (dynamic linking) |
+| D-Bus (`libdbus-1`) | notifications, tray, dbusmenu | AFL-2.1 or GPL-2.0-or-later | yes (GPL-2+ may be upgraded to GPL-3) |
+| Lua 5.3 | Lua widgets | MIT | yes |
+| libcurl (optional) | weather widget | curl license (MIT-like) | yes |
+| librsvg (optional) | SVG icons/wallpapers | LGPL-2.1 | yes (dynamic linking) |
+
+## Optional runtime programs (not linked)
+
+mbar can invoke these helpers as separate processes; no code from them is
+linked into mbar, so their licenses do not affect mbar's own licensing:
+
+| Program | Used for | License |
+| --- | --- | --- |
+| `grim` | taskbar window-preview snapshots (`capture_region`) | GPL-3.0 |
+| `pactl` | volume control in the bundled Lua audio examples | LGPL-2.1 |
+| `curl` | weather widget HTTP requests | curl license |
+| `mmsg` / MangoWM IPC | compositor commands (spawn, minimise, close, tags) | — |
+
+Running a GPL program as a subprocess (or talking to it over IPC/sockets) is
+mere aggregation, not linking, so it does not impose the GPL of `grim`/`pactl`
+on mbar. If you redistribute mbar without those programs, the optional features
+that need them simply degrade gracefully (e.g. previews fall back to app icons).
+
+## Fonts and images
+
+mbar does not bundle fonts or icon themes. It uses whatever font names are
+configured (`JetBrainsMono Nerd Font`, `Symbols Nerd Font`, …) and whatever
+icons are installed in the system icon theme; those keep their own licenses.
+The only bundled image is `docs/screenshot.png`, a screenshot of mbar itself.
+
+## Why GPL-3.0-or-later
+
+- The project is GPL-3.0-or-later; all bundled protocol files are MIT and stay
+  MIT, with notices preserved.
+- LGPL-2.1 libraries are used strictly through dynamic linking, unmodified —
+  allowed, and the LGPL's relinking requirement is satisfied because users can
+  replace the shared libraries.
+- D-Bus is dual-licensed AFL-2.1 / GPL-2.0-or-later; the GPL-2+ option is
+  compatible with (and upgradable to) GPL-3.
+- No code has been copied from GPL-incompatible projects. All mbar source
+  outside `protocols/` is original, written for this project.
+
+If you package mbar, keep the MIT notices in `protocols/` and the generated
+protocol files, and ship the GPL-3.0 text (the `LICENSE` file).

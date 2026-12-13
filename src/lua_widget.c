@@ -16,10 +16,26 @@
  *   function M.scroll(delta, opts) end      -- optional (delta only)
  *   function M.dropdown(opts) end           -- optional; nil or
  *                                           -- {width, height, lines = {...}}
+ *                                           -- or {width, height, title, items}
  *   return M
  *
+ * Drop-down contract (two styles; `lines` keeps the old non-clickable
+ * rendering, `items` adds interactive rows):
+ *   {width = N, height = N (optional when `lines` is given),
+ *    title = "..." (optional),
+ *    lines = {"text", ...}}                 -- legacy: plain rows, not clickable
+ *   {width = N, height = N (optional), title = "..." (optional),
+ *    items = { {sep = true},                -- thin separator row (8 px)
+ *              {label = "text",             -- clickable row (26 px)
+ *               callback = function(opts) end }, ... }}
+ * `items` rows are clickable: a click maps y to the row (title header 30 px,
+ * row 26 px, separator 8 px) and invokes the Lua callback with (opts). After
+ * a callback the drop-down is re-fetched (M.dropdown() runs again) so the
+ * menu refreshes live; the callback's return value does not matter.
+ *
  * The `panel` table: panel.dispatch(cmd) -> bool, panel.query(cmd) ->
- * string|nil, panel.log(msg), panel.now() -> integer ms.
+ * string|nil, panel.exec(cmd) -> string|nil (popen output, 64 KiB cap),
+ * panel.log(msg), panel.now() -> integer ms.
  */
 
 #include "lua_widget.h"
@@ -32,6 +48,7 @@
 #include <lua.h>
 #include <lualib.h>
 #include <lauxlib.h>
+#include <stdbool.h>
 
 #include <cairo/cairo.h>
 #include <pango/pangocairo.h>
@@ -47,6 +64,16 @@
 #define LUA_DROPDOWN_MAX    32
 #define LUA_DROPDOWN_LINE   128
 #define LUA_MAX_OPTS        16
+#define LUA_DD_TITLE_H      30   /* title/header row height (interactive dd) */
+#define LUA_DD_ITEM_H       26   /* clickable row height */
+#define LUA_DD_SEP_H        8    /* separator row height */
+#define LUA_EXEC_MAX        (64 * 1024) /* panel.exec stdout cap */
+
+typedef struct {
+    char label[LUA_DROPDOWN_LINE];
+    int ref;               /* luaL_ref of the callback, or LUA_NOREF */
+    bool sep;              /* true = separator row (no callback) */
+} LuaDDItem;
 
 typedef struct {
     struct Bar *bar;
@@ -62,9 +89,13 @@ typedef struct {
     /* dropdown (filled from M.dropdown()) */
     bool has_dd;
     bool dd_known;
+    bool dd_items;      /* true = interactive items style, false = lines style */
     int dd_w, dd_h;
+    char dd_title[LUA_DROPDOWN_LINE];
     char dd_lines[LUA_DROPDOWN_MAX][LUA_DROPDOWN_LINE];
     int dd_nlines;
+    LuaDDItem dd_item[LUA_DROPDOWN_MAX];
+    int dd_nitems;
 } LuaWidgetData;
 
 static lua_State *L = NULL;
@@ -106,9 +137,43 @@ static int l_panel_now(lua_State *ls) {
     return 1;
 }
 
+/* panel.exec(cmd) -> string|nil. Runs cmd through /bin/sh -c, reads stdout
+ * (capped at LUA_EXEC_MAX bytes), trims trailing CR/LF, returns it as a Lua
+ * string. Returns nil on popen failure; never crashes or leaks fds. */
+static int l_panel_exec(lua_State *ls) {
+    const char *cmd = luaL_checkstring(ls, 1);
+    char shell[8192];
+    if (snprintf(shell, sizeof(shell), "/bin/sh -c '%s'", cmd) >=
+        (int)sizeof(shell)) {
+        lua_pushnil(ls);
+        return 1;
+    }
+    FILE *fp = popen(shell, "r");
+    if (!fp) { lua_pushnil(ls); return 1; }
+
+    char buf[LUA_EXEC_MAX + 1];
+    size_t total = 0;
+    while (total < LUA_EXEC_MAX) {
+        size_t n = fread(buf + total, 1, LUA_EXEC_MAX - total, fp);
+        if (n == 0) break;
+        total += n;
+    }
+    pclose(fp); /* always closes the pipe; no fd leak */
+    buf[total] = '\0';
+
+    /* Trim trailing CR/LF. */
+    while (total > 0 && (buf[total - 1] == '\n' || buf[total - 1] == '\r'))
+        total--;
+    buf[total] = '\0';
+
+    lua_pushlstring(ls, buf, total);
+    return 1;
+}
+
 static const luaL_Reg panel_funcs[] = {
     {"dispatch", l_panel_dispatch},
     {"query",    l_panel_query},
+    {"exec",     l_panel_exec},
     {"log",      l_panel_log},
     {"now",      l_panel_now},
     {NULL, NULL},
@@ -261,11 +326,27 @@ static void refresh_text(LuaWidgetData *d) {
     lua_pop(ls, 2); /* result + module table */
 }
 
-/* Call M.dropdown(opts) and cache {width, height, lines}. */
+/* Release every cached dropdown item callback reference. */
+static void dd_unref_items(LuaWidgetData *d) {
+    for (int i = 0; i < d->dd_nitems; i++) {
+        if (d->dd_item[i].ref != LUA_NOREF && L)
+            luaL_unref(L, LUA_REGISTRYINDEX, d->dd_item[i].ref);
+        d->dd_item[i].ref = LUA_NOREF;
+    }
+    d->dd_nitems = 0;
+}
+
+/* Call M.dropdown(opts) and cache {width, height, title, lines|items}.
+ * Old style (`lines`) renders as before (non-clickable). New style (`items`)
+ * caches clickable rows; each callback is stored with luaL_ref() and the
+ * previous references are released first, so nothing leaks on refresh. */
 static void refresh_dropdown(LuaWidgetData *d) {
+    dd_unref_items(d);
     d->has_dd = false;
     d->dd_known = true;
+    d->dd_items = false;
     d->dd_nlines = 0;
+    d->dd_title[0] = '\0';
     if (d->broken || d->ref == LUA_NOREF) return;
     lua_State *ls = L;
     lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
@@ -286,18 +367,70 @@ static void refresh_dropdown(LuaWidgetData *d) {
         lua_getfield(ls, -1, "height");
         if (lua_isnumber(ls, -1)) h = (int)lua_tointeger(ls, -1);
         lua_pop(ls, 1);
-        lua_getfield(ls, -1, "lines");
+        lua_getfield(ls, -1, "title");
+        if (lua_isstring(ls, -1))
+            snprintf(d->dd_title, sizeof(d->dd_title), "%s",
+                     lua_tostring(ls, -1));
+        lua_pop(ls, 1);
+
+        /* Interactive rows: items = { {sep=true} | {label=..., callback=} } */
+        lua_getfield(ls, -1, "items");
         if (lua_istable(ls, -1)) {
+            d->dd_items = true;
             lua_pushnil(ls);
             while (lua_next(ls, -2)) {
-                if (lua_isstring(ls, -1) && d->dd_nlines < LUA_DROPDOWN_MAX)
-                    snprintf(d->dd_lines[d->dd_nlines++],
-                             LUA_DROPDOWN_LINE, "%s", lua_tostring(ls, -1));
+                if (lua_istable(ls, -1) && d->dd_nitems < LUA_DROPDOWN_MAX) {
+                    LuaDDItem *it = &d->dd_item[d->dd_nitems];
+                    it->label[0] = '\0';
+                    it->ref = LUA_NOREF;
+                    it->sep = false;
+                    lua_getfield(ls, -1, "sep");
+                    it->sep = lua_toboolean(ls, -1);
+                    lua_pop(ls, 1);
+                    lua_getfield(ls, -1, "label");
+                    if (lua_isstring(ls, -1))
+                        snprintf(it->label, sizeof(it->label), "%s",
+                                 lua_tostring(ls, -1));
+                    lua_pop(ls, 1);
+                    if (!it->sep) {
+                        lua_getfield(ls, -1, "callback");
+                        if (lua_isfunction(ls, -1))
+                            it->ref = luaL_ref(ls, LUA_REGISTRYINDEX);
+                        else
+                            lua_pop(ls, 1);
+                    }
+                    d->dd_nitems++;
+                }
                 lua_pop(ls, 1); /* value; keep key for lua_next */
             }
+            lua_pop(ls, 1); /* items field */
+        } else {
+            lua_pop(ls, 1); /* items field (nil) */
+            /* Legacy style: lines = { "text", ... } */
+            lua_getfield(ls, -1, "lines");
+            if (lua_istable(ls, -1)) {
+                lua_pushnil(ls);
+                while (lua_next(ls, -2)) {
+                    if (lua_isstring(ls, -1) && d->dd_nlines < LUA_DROPDOWN_MAX)
+                        snprintf(d->dd_lines[d->dd_nlines++],
+                                 LUA_DROPDOWN_LINE, "%s", lua_tostring(ls, -1));
+                    lua_pop(ls, 1); /* value; keep key for lua_next */
+                }
+            }
+            lua_pop(ls, 1); /* lines field */
         }
-        lua_pop(ls, 1); /* lines field */
-        if (w > 0 && h > 0 && d->dd_nlines > 0) {
+
+        if (w > 0 && d->dd_items) {
+            /* Interactive height is derived from the rows unless given. */
+            if (h <= 0) {
+                h = (d->dd_title[0] ? LUA_DD_TITLE_H : 0) +
+                    d->dd_nitems * LUA_DD_ITEM_H;
+                if (h < 40) h = 40;
+            }
+            d->dd_w = w;
+            d->dd_h = h;
+            d->has_dd = d->dd_nitems > 0;
+        } else if (w > 0 && h > 0 && d->dd_nlines > 0) {
             d->dd_w = w;
             d->dd_h = h;
             d->has_dd = true;
@@ -359,7 +492,10 @@ static bool lw_click(struct Widget *w, uint32_t button, int x, int y) {
     }
     /* No click handler (or it declined): a widget with M.dropdown() behaves
      * like the built-in clock — clicking toggles its drop-down. */
-    if (!d->dd_known) { refresh_dropdown(d); d->dd_known = true; }
+    /* Opening the drop-down always re-fetches M.dropdown() so device lists
+     * and volume labels are current; the dd_known flag only avoids a second
+     * refresh within the same open (lw_dd_size refreshes as before). */
+    refresh_dropdown(d);
     if (d->has_dd) { bar_dropdown_toggle(w->bar, w); return true; }
     return false;
 }
@@ -410,20 +546,79 @@ static void lw_dd_draw(struct Widget *w, cairo_t *cr, int width, int height) {
         cairo_fill(cr);
     }
     PangoLayout *layout = bar_layout(w->bar);
-    int line_h = height / (d->dd_nlines > 0 ? d->dd_nlines : 1);
-    for (int i = 0; i < d->dd_nlines; i++)
-        draw_text(cr, layout, d->dd_lines[i], 10, i * line_h,
-                  width - 20, line_h, "#d4d4d4", false);
+    pango_layout_set_font_description(layout, bar_font(w->bar));
+
+    if (!d->dd_items) {
+        /* Legacy style: plain non-clickable lines. */
+        int line_h = height / (d->dd_nlines > 0 ? d->dd_nlines : 1);
+        for (int i = 0; i < d->dd_nlines; i++)
+            draw_text(cr, layout, d->dd_lines[i], 10, i * line_h,
+                      width - 20, line_h, "#d4d4d4", false);
+        return;
+    }
+
+    /* Interactive style: optional title header, then rows. */
+    int y = 0;
+    if (d->dd_title[0]) {
+        draw_text(cr, layout, d->dd_title, 12, 0, width - 24, LUA_DD_TITLE_H,
+                  "#83e0f2", false);
+        y = LUA_DD_TITLE_H;
+    }
+    for (int i = 0; i < d->dd_nitems; i++) {
+        const LuaDDItem *it = &d->dd_item[i];
+        if (it->sep) {
+            if (parse_color("#333333ff", &r, &g, &b, &a)) {
+                cairo_set_source_rgba(cr, r, g, b, a);
+                cairo_rectangle(cr, 12, y + LUA_DD_SEP_H / 2.0,
+                                width - 24, 1);
+                cairo_fill(cr);
+            }
+            y += LUA_DD_SEP_H;
+            continue;
+        }
+        draw_text(cr, layout, it->label, 12, y, width - 24, LUA_DD_ITEM_H,
+                  "#d4d4d4", false);
+        y += LUA_DD_ITEM_H;
+    }
 }
 
 static bool lw_dd_click(struct Widget *w, uint32_t button, int x, int y) {
-    (void)w; (void)button; (void)x; (void)y;
-    return true; /* rows are informational for now */
+    LuaWidgetData *d = w->data;
+    (void)button;
+    if (!d->has_dd || !d->dd_items) return true; /* legacy rows: informational */
+    if (x < 0 || x >= d->dd_w || y < 0 || y >= d->dd_h) return true;
+
+    /* Map y to the clicked row: title header, then rows/separators. */
+    int ry = d->dd_title[0] ? LUA_DD_TITLE_H : 0;
+    if (y < ry) return true; /* clicked the title header */
+    for (int i = 0; i < d->dd_nitems; i++) {
+        const LuaDDItem *it = &d->dd_item[i];
+        int h = it->sep ? LUA_DD_SEP_H : LUA_DD_ITEM_H;
+        if (y < ry + h) {
+            if (it->sep || it->ref == LUA_NOREF || !L) return true;
+            lua_State *ls = L;
+            lua_rawgeti(ls, LUA_REGISTRYINDEX, it->ref);
+            push_opts(ls, d);
+            if (lua_pcall(ls, 1, 0, 0) != LUA_OK) {
+                const char *err = lua_tostring(ls, -1);
+                lua_pop(ls, 1);
+                lw_log(d, "dropdown callback", err);
+                return true; /* keep the menu alive; just no refresh */
+            }
+            /* Re-fetch the menu so device lists/volume labels refresh live. */
+            refresh_dropdown(d);
+            bar_redraw(w->bar);
+            return true;
+        }
+        ry += h;
+    }
+    return true;
 }
 
 static void lw_destroy(struct Widget *w) {
     LuaWidgetData *d = w->data;
     if (!d) return;
+    dd_unref_items(d);
     if (d->ref != LUA_NOREF && L) luaL_unref(L, LUA_REGISTRYINDEX, d->ref);
     free(d);
 }

@@ -13,6 +13,7 @@
 
 #include <wayland-client.h>
 
+#include "idle-inhibit-unstable-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #define MAX_OUTPUTS 8
@@ -44,6 +45,7 @@ struct WlSurface {
     int next;
 
     struct wl_callback *frame_cb;
+    struct zwp_idle_inhibitor_v1 *inhibitor;
     struct WlSurface *next_surface;
 };
 
@@ -56,6 +58,7 @@ struct Wl {
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
     struct zwlr_layer_shell_v1 *layer_shell;
+    struct zwp_idle_inhibit_manager_v1 *idle_inhibit_mgr;
 
     WlOutputInfo outputs[MAX_OUTPUTS];
     int noutputs;
@@ -164,6 +167,10 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         wl->layer_shell = wl_registry_bind(reg, name,
                                   &zwlr_layer_shell_v1_interface,
                                   version < 4 ? version : 4);
+    } else if (strcmp(iface, zwp_idle_inhibit_manager_v1_interface.name) == 0) {
+        wl->idle_inhibit_mgr = wl_registry_bind(reg, name,
+                                  &zwp_idle_inhibit_manager_v1_interface,
+                                  version < 1 ? version : 1);
     } else if (strcmp(iface, wl_output_interface.name) == 0 && wl->noutputs < MAX_OUTPUTS) {
         WlOutputInfo *oi = &wl->outputs[wl->noutputs++];
         memset(oi, 0, sizeof(*oi));
@@ -786,4 +793,29 @@ void wayland_surface_pointer_pos(WlSurface *s, int32_t *x, int32_t *y) {
 }
 const char *wayland_surface_output_name(WlSurface *s) {
     return s ? s->output_name : "";
+}
+
+/* ------------------------------------------------------------------ */
+/* Idle inhibition (caffeine widget)                                   */
+/* ------------------------------------------------------------------ */
+
+bool wayland_surface_set_idle_inhibit(WlSurface *s, bool on) {
+    if (!s || !s->wl) return false;
+    Wl *wl = s->wl;
+    if (on) {
+        if (s->inhibitor) return true;
+        if (!wl->idle_inhibit_mgr) return false;
+        s->inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(
+            wl->idle_inhibit_mgr, s->surface);
+        return s->inhibitor != NULL;
+    }
+    if (s->inhibitor) {
+        zwp_idle_inhibitor_v1_destroy(s->inhibitor);
+        s->inhibitor = NULL;
+    }
+    return true;
+}
+
+bool wayland_has_idle_inhibit(Wl *wl) {
+    return wl && wl->idle_inhibit_mgr != NULL;
 }

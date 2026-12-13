@@ -40,9 +40,17 @@ return M
 - If `click` returns `true`, mbar redraws the widget. If a module defines
   `dropdown()` **and** `click` returns nothing/false, clicking the widget
   toggles its drop-down (like the built-in clock).
-- `dropdown(opts)` returns `nil` or a table:
-  `{ width = 240, height = 90, lines = { "line 1", "line 2" } }`.
-  Lines are informational; clicking the drop-down is handled by mbar.
+- `dropdown(opts)` returns `nil` or a table. Two forms are accepted:
+  - informational: `{ width = 240, height = 90, lines = { "line 1", "line 2" } }`
+    — lines are drawn but not clickable;
+  - interactive: `{ width = 260, title = "Volume", items = { ... } }` where each
+    entry is `{ label = "Volume +5%", callback = function(opts) ... end }`, a
+    separator is `{ sep = true }`, and the optional `height` overrides the
+    computed height. Tapping an item runs its `callback(opts)`; mbar then
+    refreshes the drop-down and redraws the bar. The drop-down is re-fetched
+    every time it is opened.
+- Clicking the widget itself (outside the drop-down) still goes through
+  `click()`; returning `false`/`nil` toggles the drop-down.
 - A module that errors is logged once and then disabled (empty text) until
   mbar restarts; fix the module and restart mbar.
 
@@ -51,6 +59,7 @@ return M
 | Call | Description |
 |---|---|
 | `panel.dispatch(cmd)` | run a MangoWM IPC command, e.g. `panel.dispatch("view,2")` |
+| `panel.exec(cmd)` | run a shell command with `/bin/sh -c` and return its stdout (CR/LF trimmed, 64 KiB cap; `nil` on failure) |
 | `panel.query(cmd)` | run a MangoWM IPC query and return the JSON string (or nil) |
 | `panel.log(msg)` | print `lua: <msg>` to stderr |
 | `panel.now()` | milliseconds from a monotonic clock |
@@ -67,6 +76,40 @@ Bundled in `modules/` (installed to `/usr/share/mbar/modules/`):
 | `clock_extra.lua` | date + time with seconds; click toggles 12h/24h |
 | `pomodoro.lua` | 25/5 pomodoro timer; click starts/pauses |
 | `quickmenu.lua` | drop-down-only widget (click opens a summary) |
+
+Newer examples (use them as a starting point for your own audio controls):
+
+| Module | Shows |
+|---|---|
+| `audio.lua` | output volume / mute; drop-down with Volume ±5%, Mute/Unmute and one row per `pactl list short sinks` (default sink marked `*`; clicking a row switches the default sink) |
+| `audio_mic.lua` | the same for the default source (`pactl list short sources`, `.monitor` sources skipped) |
+| `quickmenu.lua` | interactive drop-down with keybinding cheatsheet |
+
+Interactive drop-down example (from `audio.lua`):
+
+```lua
+local function set_vol(delta)
+    return function()
+        panel.exec("pactl set-sink-volume @DEFAULT_SINK@ " .. delta)
+    end
+end
+
+function M.dropdown()
+    return {
+        width = 260,
+        title = "Volume",
+        items = {
+            { label = "Volume +5%", callback = set_vol("+5%") },
+            { label = "Volume -5%", callback = set_vol("-5%") },
+            { sep = true },
+            { label = "Mute / Unmute", callback = function() panel.exec("pactl set-sink-mute @DEFAULT_SINK@ toggle") end },
+        },
+    }
+end
+```
+
+Note: `pactl` (PulseAudio/PipeWire) must be installed for `audio*` modules; they
+hide their text while no server is reachable.
 
 Minimal example:
 

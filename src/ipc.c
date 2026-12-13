@@ -566,6 +566,10 @@ bool ipc_parse_clients(const char *json, IpcClient *out, int max, int *count) {
             js_str(el, "title", c->title, sizeof(c->title));
             js_str(el, "appid", c->appid, sizeof(c->appid));
             js_str(el, "monitor", c->monitor, sizeof(c->monitor));
+            c->x = js_int(el, "x");
+            c->y = js_int(el, "y");
+            c->width = js_int(el, "width");
+            c->height = js_int(el, "height");
             c->is_focused = js_bool(el, "is_focused");
             c->is_visible = js_bool(el, "is_visible");
             c->is_urgent = js_bool(el, "is_urgent");

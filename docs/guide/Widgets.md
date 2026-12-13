@@ -53,9 +53,12 @@ Window buttons from MangoWM's client list.
 | `fg` / `active_fg` | `#ffffff` / `#ffffff` | text colours |
 
 **Actions:** left click focuses the window (mbar first focuses the window's
-monitor and switches to its tag if needed). Icons are resolved from the app id
-via the icon theme; without an icon the generic
-`application-x-executable` icon is used.
+monitor and switches to its tag if needed); right click opens a drop-down with
+a live window preview, the window title and two actions — **Close**
+(`killclient`) and **Hide** (`minimized`); middle click minimises the window
+directly. The preview is captured with `grim` (optional dependency, see
+[Dependencies](Installation.md)); without `grim` the app icon is shown instead.
+Icons are resolved from the app id via the icon theme.
 
 ## clock
 
@@ -78,6 +81,26 @@ In the drop-down `<` / `>` switch months.
 | `fg` | `#d4d4d4` | text colour |
 
 **Actions:** click opens the same month calendar drop-down as the clock.
+
+## caffeine
+
+Idle-inhibitor toggle — keeps the screen from blanking while a video plays,
+using the compositor's `idle-inhibit-unstable-v1` protocol.
+
+| Key | Default | Description |
+|---|---|---|
+| `padding` | `6` | horizontal padding |
+| `radius` | `4` | corner radius |
+| `icon` | `` `` (coffee glyph) | Nerd Font glyph shown when disabled |
+| `show_text` | `false` | also draw `text` next to the icon |
+| `text` | `caffeine` | label used when `show_text = true` |
+| `icon_size` | `16` | glyph size in pixels |
+| `fg` / `active_fg` | `#d4d4d4` / `#83e0f2` | disabled / active colours |
+| `bg` / `active_bg` | `#2a2a2a` / `#3a3a3a` | disabled / active background |
+
+**Actions:** click toggles the idle inhibitor; the widget highlights while
+active. If the compositor does not support idle-inhibit the glyph is drawn
+muted and a warning is printed once.
 
 ## weather
 
@@ -120,8 +143,10 @@ StatusNotifierItem host — see [Tray](Tray.md).
 | `spacing` | `8` | gap between icons |
 | `icon_size` | `16` | icon edge in pixels |
 
-**Actions:** left click activates the item (`Activate`), right click opens its
-context menu (`ContextMenu`).
+**Actions:** left click activates the item (`Activate`); right click opens its
+context menu — a native `ContextMenu` when the item implements it, otherwise a
+menu loaded over `com.canonical.dbusmenu` (Steam, EasyEffects, Discord, …) and
+rendered as a drop-down.
 
 ## notifications
 

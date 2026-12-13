@@ -17,7 +17,7 @@ Rules-Requires-Root: no
 Package: mbar
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Suggests: curl, librsvg2-common
+Suggests: curl, librsvg2-common, grim, pulseaudio-utils | pipewire-pulse
 Description: Lightweight Wayland status bar for MangoWM
  mbar is a status bar for the MangoWM Wayland compositor, written in C.
  It provides widget-based bars (tag list, taskbar, clock with calendar,

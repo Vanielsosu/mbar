@@ -13,8 +13,10 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 - **Multiple bars** — any number of `[bar-N]` sections, each with its own
   output/monitor, position, height, layer, colours and widget set.
 - **Widgets** — tag list (reads tags from the compositor over IPC, live watch
-  streams, optional tag subsets), taskbar (icon / text / both, current or all
-  monitors, click to focus), clock with calendar drop-down, date, weather,
+  streams, optional tag subsets), taskbar (icon / text / both; four client
+  filters — `monitor`, `all`, `visible`, `visible-on-display` — click to focus,
+  middle-click to minimise, right-click for a live preview with Close/Hide),
+  clock with calendar drop-down, date, weather,
   system monitor (CPU, RAM, GPU, VRAM, temperatures; per-core drop-down with
   optional columns), system tray with app menus
   (`com.canonical.dbusmenu` — Steam, EasyEffects, Discord, ...), notification

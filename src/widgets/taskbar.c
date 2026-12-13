@@ -19,6 +19,14 @@
 #define DD_PREVIEW_H 170
 #define DD_BTN_H 34
 
+/* Which clients the taskbar lists. */
+enum {
+    TB_CLIENTS_MONITOR = 0,        /* every client on this bar's output */
+    TB_CLIENTS_ALL = 1,            /* every client on every output */
+    TB_CLIENTS_VISIBLE = 2,        /* visible clients on every output */
+    TB_CLIENTS_VISIBLE_DISPLAY = 3 /* visible clients on this bar's output */
+};
+
 typedef struct {
     int show; /* 0 both, 1 icons only, 2 text only */
     int max_width;
@@ -26,7 +34,7 @@ typedef struct {
     int spacing;
     int radius;
     int icon_size;
-    int all_monitors; /* 0: clients of this bar's monitor, 1: all monitors */
+    int clients_mode; /* TB_CLIENTS_* */
     char bg[32], active_bg[32], fg[32], active_fg[32];
     /* Drop-down state: cached preview image and target client id. */
     int dd_client_id;
@@ -49,12 +57,29 @@ static bool str_ieq(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
-static bool visible_here(TaskbarData *d, Bar *bar, const IpcClient *c) {
+/* True when the client belongs to this taskbar's client set. Modes:
+ *   monitor              all clients on this bar's output, including minimized
+ *                        ones and windows on other tags;
+ *   all                  like "monitor", but for every output;
+ *   visible              only visible clients, on every output;
+ *   visible-on-display   only visible clients on this bar's output. */
+static bool client_matches(TaskbarData *d, Bar *bar, const IpcClient *c) {
     const BarState *st = bar_state(bar);
-    if (!c->is_visible) return false;
-    if (d->all_monitors) return true;
-    if (c->monitor[0] && strcmp(c->monitor, st->monitor_name) != 0) return false;
-    return true;
+    bool on_this = !(c->monitor[0] &&
+                     strcmp(c->monitor, st->monitor_name) != 0);
+    bool visible = c->is_visible && !c->is_minimized;
+
+    switch (d->clients_mode) {
+    case TB_CLIENTS_ALL:
+        return true;
+    case TB_CLIENTS_VISIBLE:
+        return visible;
+    case TB_CLIENTS_VISIBLE_DISPLAY:
+        return visible && on_this;
+    case TB_CLIENTS_MONITOR:
+    default:
+        return on_this;
+    }
 }
 
 /* Resolve a window icon: try the app id, then the window title, then the
@@ -106,7 +131,7 @@ static int tb_measure(Widget *w, int h) {
     int total = 0;
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
-        if (!visible_here(d, bar, c)) continue;
+        if (!client_matches(d, bar, c)) continue;
         total += button_width(d, w, c) + d->spacing;
     }
     return total ? total - d->spacing : 0;
@@ -123,7 +148,7 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
 
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
-        if (!visible_here(d, bar, c)) continue;
+        if (!client_matches(d, bar, c)) continue;
         int bw = button_width(d, w, c);
         int by = y + (h - rect_h) / 2;
         double r, g, b, a;
@@ -185,7 +210,7 @@ static const IpcClient *button_at(TaskbarData *d, Widget *w, int x) {
     int bx = 0;
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
-        if (!visible_here(d, bar, c)) continue;
+        if (!client_matches(d, bar, c)) continue;
         int bw = button_width(d, w, c);
         if (x >= bx && x < bx + bw) return c;
         bx += bw + d->spacing;
@@ -224,8 +249,10 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
     int py = DD_PAD;
 
     /* Preview area. */
-    if (!d->dd_img && c && c->width > 0 && c->height > 0 &&
-        capture_available())
+    /* Only a visible window has anything on screen to capture; minimized or
+     * hidden (other tag) windows fall back to the app icon. */
+    if (!d->dd_img && c && c->is_visible && !c->is_minimized &&
+        c->width > 0 && c->height > 0 && capture_available())
         d->dd_img = capture_region(c->x, c->y, c->width, c->height, 500);
 
     if (d->dd_img) {
@@ -272,11 +299,21 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
         }
     }
 
-    /* Window title below the preview. */
+    /* Window title below the preview, plus a hint for windows that are not
+     * currently visible (minimized or on another tag). */
     int ty = py + DD_PREVIEW_H + 8;
-    if (c)
-        draw_text(cr, layout, client_title(c), px, ty, width - 2 * DD_PAD, 24,
+    if (c) {
+        draw_text(cr, layout, client_title(c), px, ty, width - 2 * DD_PAD, 20,
                   "#e0e0e0", false);
+        const char *hint = NULL;
+        if (c->is_minimized)
+            hint = "minimized — click to restore";
+        else if (!c->is_visible)
+            hint = "hidden on another tag";
+        if (hint)
+            draw_text(cr, layout, hint, px, ty + 20, width - 2 * DD_PAD, 18,
+                      "#8a8a8a", false);
+    }
 
     /* Close / Hide buttons at the bottom. */
     int by = height - DD_PAD - DD_BTN_H;
@@ -362,6 +399,11 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
             snprintf(cmd, sizeof(cmd), "focusmon,%s", c->monitor);
             ipc_dispatch(bar_ipc(bar), cmd);
         }
+        /* A minimized window must be restored before it can take focus. */
+        if (c->is_minimized) {
+            snprintf(cmd, sizeof(cmd), "restore_minimized client,%d", c->id);
+            ipc_dispatch(bar_ipc(bar), cmd);
+        }
         /* mango's focusid takes the target client through the dispatch
          * "client,<id>" suffix: "focusid client,<id>". */
         snprintf(cmd, sizeof(cmd), "focusid client,%d", c->id);
@@ -412,7 +454,15 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     else if (!strcmp(show, "text")) d->show = 2;
     else d->show = 0;
     const char *clients = widget_opt_str(cfg, "taskbar", "clients", "monitor");
-    d->all_monitors = str_ieq(clients, "all") ? 1 : 0;
+    if (str_ieq(clients, "all"))
+        d->clients_mode = TB_CLIENTS_ALL;
+    else if (str_ieq(clients, "visible"))
+        d->clients_mode = TB_CLIENTS_VISIBLE;
+    else if (str_ieq(clients, "visible-on-display") ||
+             str_ieq(clients, "visible_on_display"))
+        d->clients_mode = TB_CLIENTS_VISIBLE_DISPLAY;
+    else
+        d->clients_mode = TB_CLIENTS_MONITOR;
     d->max_width = widget_opt_int(cfg, "taskbar", "max_width", 220);
     d->padding = widget_opt_int(cfg, "taskbar", "padding", 6);
     d->spacing = widget_opt_int(cfg, "taskbar", "spacing", 4);

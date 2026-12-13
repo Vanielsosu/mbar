@@ -42,7 +42,7 @@ Window buttons from MangoWM's client list.
 
 | Key | Default | Description |
 |---|---|---|
-| `clients` | `monitor` | `monitor` = only the bar's output, `all` = every output |
+| `clients` | `monitor` | Which windows to list. `monitor` = all clients of this bar's output (minimized and other-tag windows included); `all` = same for every output; `visible` = only visible clients on every output; `visible-on-display` = only visible clients on this bar's output |
 | `show` | `both` | `both`, `icon` or `text` |
 | `max_width` | `220` | max button width (title is ellipsised) |
 | `padding` | `6` | inner padding |

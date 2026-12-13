@@ -56,7 +56,11 @@ urgent_fg = "#201b14"
 occupied_fg = "#83e0f2"
 
 [widget.taskbar]
-clients = "monitor"         # "monitor" = this bar's output, "all" = every output
+# Which clients to list: "monitor" (all clients on this bar's output,
+# including minimized ones and windows on other tags), "all" (same, for every
+# output), "visible" (only visible clients, every output) or
+# "visible-on-display" (only visible clients on this bar's output).
+clients = "monitor"
 show = "both"               # "both", "icon" or "text"
 max_width = 220
 padding = 6

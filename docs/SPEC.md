@@ -699,3 +699,23 @@ runtime dependency licenses (Wayland MIT, cairo/pango/gdk-pixbuf LGPL-2.1,
 D-Bus AFL-2.1/GPL-2+, Lua MIT) and why they are compatible with
 GPL-3.0-or-later. `debian/copyright` now carries the corresponding MIT
 `Files:`/`License:` paragraphs.
+
+### 12.8 Taskbar client modes (0.4.1)
+
+The taskbar `clients` option now accepts four values. The filter is
+implemented in `src/widgets/taskbar.c` (`client_matches()`), and is used by
+measure, draw, hit-testing and the preview drop-down alike:
+
+| `clients`            | Set                                                              |
+|----------------------|------------------------------------------------------------------|
+| `monitor` (default)  | every client on the bar's output, including minimized windows and windows on other tags |
+| `all`                | like `monitor`, but for every output                              |
+| `visible`            | only visible clients (not minimized, current tag), every output   |
+| `visible-on-display` | only visible clients on the bar's output                          |
+
+Left-clicking a minimized window dispatches `restore_minimized client,<id>`
+before `focusid client,<id>`; clicking a window that lives on another tag
+switches the monitor to that tag through `focusid`. The preview drop-down only
+captures a live screenshot for windows that are actually on screen; minimized
+or hidden windows show the app icon plus a hint (`minimized — click to
+restore` / `hidden on another tag`).

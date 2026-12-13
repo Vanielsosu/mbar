@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.4.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -45,5 +45,5 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
-* Sun Dec 13 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.4.0-1
+* Sun Dec 13 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.4.1-1
 - Initial package.

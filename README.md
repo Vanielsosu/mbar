@@ -46,19 +46,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.4.0-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.4.1-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.4.0_amd64.deb
+sudo apt install ./mbar_0.4.1_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.4.0-1.x86_64.rpm
+sudo dnf install ./mbar-0.4.1-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 

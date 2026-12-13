@@ -42,13 +42,20 @@ small `wlr_virtual_pointer` client (absolute motion + button), then verify with
 ## Packaging
 
 ```sh
-make dist      # source tarball: mbar-<version>.tar.gz
-make pkg       # makepkg build in .package/, package in repo root
+make dist      # reproducible source tarball: mbar-<version>.tar.gz
+make pkg       # Arch package via makepkg (isolated in .package/)
+make deb       # Debian package via dpkg-buildpackage + debian/
+make rpm       # RPM via rpmbuild + rpm/mbar.spec
+make packages  # all three
 ```
 
 `make pkg` isolates makepkg from the project `src/` directory (makepkg uses
-`./src` as its source dir). Version lives in `Makefile` (`VERSION`), `PKGBUILD`
-(`pkgver`) and `src/main.c` (`VERSION`).
+`./src` as its source dir). The tarball is reproducible (fixed ownership,
+mtimes, entry order), so its checksum can be pinned in `PKGBUILD`.
+
+Version lives in `Makefile` (`VERSION`), `PKGBUILD` (`pkgver`), `rpm/mbar.spec`
+(`Version`), `packaging/nfpm.yaml` (`version`), `debian/changelog` and
+`src/main.c` (`VERSION`).
 
 ## Code style
 

@@ -1,0 +1,3 @@
+mbar usr/bin
+config/config.toml usr/share/mbar
+modules/*.lua usr/share/mbar/modules

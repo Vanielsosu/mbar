@@ -1,0 +1,27 @@
+Source: mbar
+Section: utils
+Priority: optional
+Maintainer: mbar contributors <vanielsosu@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               pkg-config,
+               libwayland-dev,
+               libcairo2-dev,
+               libpango1.0-dev,
+               libgdk-pixbuf-2.0-dev,
+               libdbus-1-dev,
+               liblua5.3-dev
+Standards-Version: 4.6.2
+Homepage: https://github.com/Vanielsosu/mbar
+Rules-Requires-Root: no
+
+Package: mbar
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Suggests: curl, librsvg2-common
+Description: Lightweight Wayland status bar for MangoWM
+ mbar is a status bar for the MangoWM Wayland compositor, written in C.
+ It provides widget-based bars (tag list, taskbar, clock with calendar,
+ date, weather, system monitor, system tray, notification centre, custom
+ Lua widgets), multiple configurable bars per output, StatusNotifierItem
+ tray support, an optional notification server with popup toasts, and a
+ wallpaper engine.

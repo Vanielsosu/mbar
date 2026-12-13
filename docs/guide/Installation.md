@@ -7,16 +7,15 @@
 - `make`, `gcc`, `pkgconf`
 - development headers for: `wayland`, `cairo`, `pango`, `gdk-pixbuf2`, `dbus`, `lua`
 
-On Arch Linux these come with the packages listed under runtime dependencies
-plus `pkgconf`/`gcc`/`make` from `base-devel`.
-
 **Runtime**
 
 - `wayland`, `cairo`, `pango`, `gdk-pixbuf2`, `dbus`, `lua`
 - optional: `curl` for the weather widget, `librsvg` for SVG icons and wallpapers
 - a MangoWM session (mbar speaks MangoWM's IPC protocol)
 
-## Arch Linux (makepkg)
+## Arch Linux
+
+From a git clone:
 
 ```sh
 git clone https://github.com/Vanielsosu/mbar.git
@@ -24,14 +23,46 @@ cd mbar
 makepkg -si
 ```
 
-The package installs:
+Or install the release package (`.pkg.tar.zst` from the releases page):
 
-- `/usr/bin/mbar`
-- `/usr/share/mbar/config.toml` (documented example config)
-- `/usr/share/mbar/modules/*.lua` (bundled Lua widget examples)
-- `/usr/share/licenses/mbar/LICENSE`
+```sh
+sudo pacman -U mbar-0.3.0-1-x86_64.pkg.tar.zst
+```
 
-## Manual build
+The package installs `/usr/bin/mbar`, `/usr/share/mbar/config.toml`,
+`/usr/share/mbar/modules/*.lua` and the license.
+
+## Debian / Ubuntu
+
+Install the release package:
+
+```sh
+sudo apt install ./mbar_0.3.0_amd64.deb
+```
+
+Or build from a checkout (the `debian/` directory is standard Debian
+packaging):
+
+```sh
+sudo apt build-dep .
+dpkg-buildpackage -b -uc -us
+sudo apt install ../mbar_0.3.0_amd64.deb
+```
+
+## Fedora / RHEL / openSUSE
+
+```sh
+sudo dnf install ./mbar-0.3.0-1.x86_64.rpm
+```
+
+Or build from a checkout:
+
+```sh
+sudo dnf builddep rpm/mbar.spec
+make rpm          # produces mbar-0.3.0-1.x86_64.rpm
+```
+
+## Manual build (any distribution)
 
 ```sh
 make
@@ -39,17 +70,17 @@ sudo make install PREFIX=/usr
 ```
 
 `make install` accepts `PREFIX` (default `/usr/local`) and `DESTDIR`.
-`make uninstall` removes the installed files again.
+`make uninstall` removes the files again.
 
-## Pre-built release
+## Building packages
 
-Every release on the
-[releases page](https://github.com/Vanielsosu/mbar/releases) ships a source
-tarball and an Arch package (`.pkg.tar.zst`). Install the package with:
-
-```sh
-sudo pacman -U mbar-0.3.0-1-x86_64.pkg.tar.zst
-```
+| Command | Result | Requirements |
+|---|---|---|
+| `make pkg` | Arch `.pkg.tar.zst` | `base-devel`, `pacman` |
+| `make deb` | Debian `.deb` | `dpkg-dev`, `debhelper` |
+| `make rpm` | RPM `.rpm` | `rpm-build` |
+| `make packages` | all three | all of the above |
+| `nfpm package -f packaging/nfpm.yaml -p deb` / `-p rpm` | `.deb` / `.rpm` | `nfpm` |
 
 ## Configuration
 
@@ -70,12 +101,9 @@ version, `-h` help.
 
 ## Autostart in MangoWM
 
-Add mbar to MangoWM's startup list (`exec-once` in the MangoWM TOML config, or
-whatever your config uses):
+Add mbar to MangoWM's startup list (`exec-once` in the MangoWM TOML config):
 
 ```toml
-[global]
-# ...
 [exec]
 exec-once = ["mbar -c ~/.config/mbar/config.toml"]
 ```

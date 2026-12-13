@@ -9,3 +9,5 @@
 /.wiki/
 SHA256SUMS
 /.pkgroot/
+*.deb
+*.rpm

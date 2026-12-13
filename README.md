@@ -26,7 +26,9 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   drop-down. Disable it if you run dunst/mako/swaync.
 - **TOML configuration**, no rebuild needed to rearrange the bar.
 
-## Install (Arch Linux)
+## Install
+
+Arch Linux — straight from a git clone:
 
 ```sh
 git clone https://github.com/Vanielsosu/mbar.git
@@ -34,12 +36,32 @@ cd mbar
 makepkg -si
 ```
 
-Or build directly:
+or install the release package: `sudo pacman -U mbar-0.3.0-1-x86_64.pkg.tar.zst`.
+
+Debian / Ubuntu:
+
+```sh
+sudo apt install ./mbar_0.3.0_amd64.deb
+# or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
+```
+
+Fedora / RHEL:
+
+```sh
+sudo dnf install ./mbar-0.3.0-1.x86_64.rpm
+# or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
+```
+
+Manual build (any distribution):
 
 ```sh
 make
 sudo make install PREFIX=/usr
 ```
+
+Build packages yourself: `make pkg` (Arch), `make deb`, `make rpm`, or all at
+once with `make packages`. Without dpkg/rpmbuild you can also use
+`nfpm package -f packaging/nfpm.yaml -p deb` / `-p rpm`.
 
 ## Run
 

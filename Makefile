@@ -28,8 +28,11 @@ $(BIN): $(OBJ)
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# `rm -f $(BIN)` guards against a directory with the same name (e.g. a nested
+# git clone inside a checkout that is itself called "mbar").
 clean:
-	rm -f $(OBJ) $(BIN)
+	rm -f $(OBJ)
+	@if [ -f $(BIN) ]; then rm -f $(BIN); fi
 
 install: $(BIN)
 	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
@@ -45,15 +48,22 @@ uninstall:
 DISTNAME := $(BIN)-$(VERSION)
 DISTFILE := $(DISTNAME).tar.gz
 
+# Reproducible source tarball: fixed ownership, mtimes and entry order, so the
+# archive can be checksum-pinned in PKGBUILD and nfpm.yaml.
 dist: clean
 	rm -rf $(DISTNAME) $(DISTFILE)
 	mkdir -p $(DISTNAME)
-	cp -a Makefile README.md LICENSE .gitignore PKGBUILD config modules protocols src docs $(DISTNAME)/ 2>/dev/null || true
-	tar -czf $(DISTFILE) $(DISTNAME)
+	cp -a Makefile README.md LICENSE .gitignore config modules protocols src \
+	      docs debian rpm packaging $(DISTNAME)/
+	tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+	    --format=gnu -cf - $(DISTNAME) | gzip -9n > $(DISTFILE)
 	rm -rf $(DISTNAME)
 
-# makepkg extracts sources into ./src, which would clobber this project's src/;
-# run it from a scratch directory that only holds the tarball and PKGBUILD.
+# `makepkg` extracts sources into ./src (clobbering this project's src/):
+# run it from a scratch directory holding only the tarball and PKGBUILD.
+#
+# PKGBUILD downloads the released tarball, so this target works with the
+# local tarball only while its checksum matches (it is reproducible).
 pkg: dist
 	rm -rf .package
 	mkdir -p .package
@@ -62,4 +72,31 @@ pkg: dist
 	cp .package/*.pkg.tar.zst .
 	rm -rf .package
 
-.PHONY: all clean install uninstall dist pkg
+# Debian package (needs dpkg-dev: dpkg-buildpackage, debhelper).
+deb: dist
+	@command -v dpkg-buildpackage >/dev/null 2>&1 || { \
+	  echo "make deb: dpkg-buildpackage not found"; \
+	  echo "  install dpkg-dev+debhelper, or use: nfpm package -f packaging/nfpm.yaml -p deb"; \
+	  exit 1; }
+	rm -rf .debbuild && mkdir -p .debbuild
+	tar -xzf $(DISTFILE) -C .debbuild
+	cd .debbuild/$(DISTNAME) && dpkg-buildpackage -b -uc -us
+	cp .debbuild/*.deb .
+	rm -rf .debbuild
+
+# RPM package (needs rpm-build: rpmbuild).
+rpm: dist
+	@command -v rpmbuild >/dev/null 2>&1 || { \
+	  echo "make rpm: rpmbuild not found"; \
+	  echo "  install rpm-build, or use: nfpm package -f packaging/nfpm.yaml -p rpm"; \
+	  exit 1; }
+	rm -rf .rpmbuild && mkdir -p .rpmbuild/SOURCES .rpmbuild/SPECS .rpmbuild/BUILD .rpmbuild/RPMS
+	cp $(DISTFILE) .rpmbuild/SOURCES/
+	cp rpm/mbar.spec .rpmbuild/SPECS/
+	rpmbuild --define "_topdir $(CURDIR)/.rpmbuild" -bb .rpmbuild/SPECS/mbar.spec
+	cp .rpmbuild/RPMS/*/*.rpm .
+	rm -rf .rpmbuild
+
+packages: pkg deb rpm
+
+.PHONY: all clean install uninstall dist pkg deb rpm packages

@@ -1,8 +1,9 @@
 *.o
-/mangowm-panel
+/mbar
 *.tar.gz
 *.pkg.tar.zst
 .package/
 .pkgroot/
 /.verify/
 /.ref/
+/.wiki/

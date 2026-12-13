@@ -1,4 +1,4 @@
-/* config.h — mangowm-panel 0.2 configuration (TOML subset).
+/* config.h — mbar 0.2 configuration (TOML subset).
  *
  * [general]              font, font_icon, refresh_interval_ms, autohide, hide_delay_ms
  * [bar-1] ... [bar-8]    output, position, height, layer, left/center/right,

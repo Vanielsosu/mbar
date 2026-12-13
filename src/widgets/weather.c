@@ -28,7 +28,7 @@ typedef struct {
 
 static void wf_fetch(WeatherData *d) {
     if (d->fetching) return;
-    snprintf(d->file, sizeof(d->file), "/tmp/mangowm-panel-weather-%d.json",
+    snprintf(d->file, sizeof(d->file), "/tmp/mbar-weather-%d.json",
              (int)getpid());
     unlink(d->file);
     pid_t pid = fork();

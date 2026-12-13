@@ -1,4 +1,4 @@
-/* wayland.h — shared Wayland client layer for mangowm-panel. */
+/* wayland.h — shared Wayland client layer for mbar. */
 #ifndef MP_WAYLAND_H
 #define MP_WAYLAND_H
 

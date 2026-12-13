@@ -66,9 +66,9 @@ static long long now_ms(void) {
     return render_now_ms();
 }
 
-/* Debug logging: only when MANGOWM_PANEL_DEBUG is set in the environment. */
+/* Debug logging: only when MBAR_DEBUG is set in the environment. */
 static void tray_dbg(const char *fmt, ...) {
-    if (!getenv("MANGOWM_PANEL_DEBUG")) return;
+    if (!getenv("MBAR_DEBUG")) return;
     va_list ap;
     va_start(ap, fmt);
     fprintf(stderr, "[tray] ");

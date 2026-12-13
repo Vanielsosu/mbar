@@ -1,4 +1,4 @@
--- hello.lua — minimal example custom widget for mangowm-panel.
+-- hello.lua — minimal example custom widget for mbar.
 -- Shows "hello", rotates greetings on click, two dropdown lines.
 
 local M = {}

@@ -412,7 +412,7 @@ Wl *wayland_init(char *err, unsigned errlen) {
         snprintf(err, errlen, "out of memory");
         return NULL;
     }
-    wl->debug = getenv("MANGOWM_PANEL_DEBUG") != NULL;
+    wl->debug = getenv("MBAR_DEBUG") != NULL;
 
     wl->display = wl_display_connect(NULL);
     if (!wl->display) {
@@ -539,7 +539,7 @@ static bool alloc_buffers(WlSurface *s, uint32_t width, uint32_t height) {
     free_buffers(s);
     uint32_t stride = width * 4;
     size_t size = (size_t)stride * height;
-    s->shm_fd = memfd_create("mangowm-panel", MFD_CLOEXEC);
+    s->shm_fd = memfd_create("mbar", MFD_CLOEXEC);
     if (s->shm_fd < 0) { perror("memfd_create"); return false; }
     if (ftruncate(s->shm_fd, (off_t)(size * 2)) < 0) {
         perror("ftruncate");

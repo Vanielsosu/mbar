@@ -384,7 +384,7 @@ Wallpaper *wallpaper_init(const Config *cfg, Wl *wl, char *err, size_t errlen) {
         load_files(m);
 
         WlSurfaceCfg sc = {
-            .ns = "mangowm-panel-wallpaper",
+            .ns = "mbar-wallpaper",
             .output = m->name,
             .layer = 0,
             .anchor_top = true,

@@ -1,5 +1,5 @@
 /* xdg-popup-stub.c — the generated layer-shell protocol references
- * xdg_popup_interface for get_popup, which mangowm-panel never calls. Provide
+ * xdg_popup_interface for get_popup, which mbar never calls. Provide
  * a dummy definition so the link succeeds without depending on xdg-shell. */
 
 #include <wayland-util.h>

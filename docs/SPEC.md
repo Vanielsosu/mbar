@@ -1,4 +1,4 @@
-# mangowm-panel 0.2 redesign specification
+# mbar 0.2 redesign specification
 
 Implementation contract for the widget/bar rewrite. Read this fully before coding.
 Repository root: current directory. Build: `make` (deps: wayland-client cairo pangocairo
@@ -133,7 +133,7 @@ Rules: unknown keys are warnings, not errors. `[widget.X]` sections apply to eve
 type (per-widget keys not required). Old keys (`tag_count`, `[monitor.*]`, `tags.*`) must be accepted
 as deprecated aliases silently ignored, or warned. `-p` (check config) must validate the new schema
 and exit non-zero on errors; `-c FILE` selects config; default `~/.config/mango/panel.toml` or the
-installed `/usr/share/mangowm-panel/config.toml` fallback (keep existing lookup logic).
+installed `/usr/share/mbar/config.toml` fallback (keep existing lookup logic).
 
 ## 4. Widget interface
 
@@ -232,7 +232,7 @@ temperatures; auto-sized to content. Widgets that do not provide `dropdown_draw`
 bars across outputs, wayland.c generalized for multiple surfaces. Port existing taglist/taskbar/tray
 drawing into `src/widgets/*` against the new interface (bugs still allowed here). Existing single-bar
 layout and appearance must remain achievable with an equivalent config. Acceptance: builds clean;
-`mango -p`-style `mangowm-panel -p -c config/config.toml` exits 0; with 2 bars configured and
+`mango -p`-style `mbar -p -c config/config.toml` exits 0; with 2 bars configured and
 different widget sets, both bars appear on the right monitors (verify with grim on the host).
 
 **T2 — taglist correctness.** Read tags from IPC per refresh, scroll handling, deterministic click
@@ -256,8 +256,8 @@ monitor, hidden tag cases); hover/active styling preserved; tray stays a placeho
 
 ## 8. Verification (host, by Lead — worker keeps these file names stable)
 
-`make` warning-free; `./mangowm-panel -p -c config/config.toml`; run live:
-`WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 ./mangowm-panel -c config/config.toml`,
+`make` warning-free; `./mbar -p -c config/config.toml`; run live:
+`WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 ./mbar -c config/config.toml`,
 then `mmsg get all-layers` must list one layer surface per bar; `grim -g "0,0 2560x64"` screenshot
 must show the bars; dispatch tests for tag clicks and taskbar focus; no leaked processes.
 
@@ -570,4 +570,4 @@ evaluated once at widget creation and clamped to 100..60000 ms.
 `modules/hello.lua` (minimal text + click), `modules/cpu_temp.lua` (hwmon
 temperature with dropdown), `modules/clock_extra.lua` (date/time, 12/24h
 toggle), `modules/pomodoro.lua` (25/5 timer). They are installed to
-`$(PREFIX)/share/mangowm-panel/modules/` by `make install`.
+`$(PREFIX)/share/mbar/modules/` by `make install`.

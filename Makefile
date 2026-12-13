@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.2.2
+VERSION := 0.3.0
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
@@ -18,7 +18,7 @@ SRC := src/main.c src/bar.c src/widget.c src/config.c src/ipc.c \
        src/widgets/notifications.c src/xdg-popup-stub.c \
        src/wlr-layer-shell-unstable-v1-protocol.c
 OBJ := $(SRC:.c=.o)
-BIN := mangowm-panel
+BIN := mbar
 
 all: $(BIN)
 
@@ -33,14 +33,14 @@ clean:
 
 install: $(BIN)
 	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
-	install -Dm644 config/config.toml $(DESTDIR)$(PREFIX)/share/mangowm-panel/config.toml
-	install -d $(DESTDIR)$(PREFIX)/share/mangowm-panel/modules
-	install -m644 modules/*.lua $(DESTDIR)$(PREFIX)/share/mangowm-panel/modules/
+	install -Dm644 config/config.toml $(DESTDIR)$(PREFIX)/share/mbar/config.toml
+	install -d $(DESTDIR)$(PREFIX)/share/mbar/modules
+	install -m644 modules/*.lua $(DESTDIR)$(PREFIX)/share/mbar/modules/
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN)
-	rm -f $(DESTDIR)$(PREFIX)/share/mangowm-panel/config.toml
-	rm -rf $(DESTDIR)$(PREFIX)/share/mangowm-panel/modules
+	rm -f $(DESTDIR)$(PREFIX)/share/mbar/config.toml
+	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/modules
 
 DISTNAME := $(BIN)-$(VERSION)
 DISTFILE := $(DISTNAME).tar.gz

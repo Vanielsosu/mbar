@@ -286,7 +286,7 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
 
     if (!bar->dd.surface) {
         WlSurfaceCfg sc = {
-            .ns = "mangowm-panel-dropdown",
+            .ns = "mbar-dropdown",
             .output = bar->output_name,
             .layer = 3,
             .anchor_top = top,
@@ -463,7 +463,7 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
     else if (strcmp(bcfg->layer, "background") == 0) layer = 0;
 
     WlSurfaceCfg sc = {
-        .ns = "mangowm-panel",
+        .ns = "mbar",
         .output = output,
         .layer = layer,
         .anchor_top = (strcmp(bcfg->position, "bottom") != 0),

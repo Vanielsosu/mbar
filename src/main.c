@@ -1,4 +1,4 @@
-/* main.c — mangowm-panel: bars, wallpaper, tray and notifications. */
+/* main.c — mbar: bars, wallpaper, tray and notifications. */
 
 #include <errno.h>
 #include <poll.h>
@@ -19,7 +19,7 @@
 #include "wallpaper.h"
 #include "wayland.h"
 
-#define VERSION "0.2.2"
+#define VERSION "0.3.0"
 #define MAX_PANEL_BARS 64
 
 static volatile sig_atomic_t running = 1;
@@ -91,14 +91,14 @@ static void redraw_all(void *ud) {
 static IpcWatch *watch_open(const char *stream) {
     IpcWatch *w = ipc_watch_new(stream);
     if (!w)
-        fprintf(stderr, "mangowm-panel: warning: IPC watch '%s' unavailable, "
+        fprintf(stderr, "mbar: warning: IPC watch '%s' unavailable, "
                         "falling back to polling\n", stream);
     return w;
 }
 
 static void usage(const char *argv0) {
     printf("usage: %s [-c config.toml] [-p]\n", argv0);
-    printf("  -c FILE   path to configuration (default: $XDG_CONFIG_HOME/mangowm-panel/config.toml)\n");
+    printf("  -c FILE   path to configuration (default: $XDG_CONFIG_HOME/mbar/config.toml)\n");
     printf("  -p        validate configuration and exit\n");
     printf("  -v        print version\n");
 }
@@ -107,9 +107,9 @@ static const char *default_config(void) {
     static char path[512];
     const char *xdg = getenv("XDG_CONFIG_HOME");
     if (xdg && xdg[0])
-        snprintf(path, sizeof(path), "%s/mangowm-panel/config.toml", xdg);
+        snprintf(path, sizeof(path), "%s/mbar/config.toml", xdg);
     else
-        snprintf(path, sizeof(path), "%s/.config/mangowm-panel/config.toml",
+        snprintf(path, sizeof(path), "%s/.config/mbar/config.toml",
                  getenv("HOME") ? getenv("HOME") : ".");
     return path;
 }
@@ -122,13 +122,13 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "-c") && i + 1 < argc) config_path = argv[++i];
         else if (!strcmp(argv[i], "-p")) check_only = true;
         else if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--version")) {
-            printf("mangowm-panel %s\n", VERSION);
+            printf("mbar %s\n", VERSION);
             return 0;
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             usage(argv[0]);
             return 0;
         } else {
-            fprintf(stderr, "mangowm-panel: unknown argument '%s'\n", argv[i]);
+            fprintf(stderr, "mbar: unknown argument '%s'\n", argv[i]);
             usage(argv[0]);
             return 2;
         }
@@ -139,13 +139,13 @@ int main(int argc, char **argv) {
     Config cfg;
     char err[512];
     if (!config_load(&store, config_path, err, sizeof(err))) {
-        fprintf(stderr, "mangowm-panel: %s\n", err);
+        fprintf(stderr, "mbar: %s\n", err);
         return 1;
     }
     cfg = store.cfg;
     if (check_only) {
         if (!config_validate(&cfg, err, sizeof(err))) {
-            fprintf(stderr, "mangowm-panel: %s\n", err);
+            fprintf(stderr, "mbar: %s\n", err);
             return 1;
         }
         printf("config ok: %s\n", config_path);
@@ -160,18 +160,16 @@ int main(int argc, char **argv) {
 
     Wl *wl = wayland_init(err, sizeof(err));
     if (!wl) {
-        fprintf(stderr, "mangowm-panel: %s\n", err);
+        fprintf(stderr, "mbar: %s\n", err);
         return 1;
     }
     Ipc *ipc = ipc_new();
     if (!ipc)
-        fprintf(stderr, "mangowm-panel: warning: mango IPC unavailable, "
+        fprintf(stderr, "mbar: warning: mango IPC unavailable, "
                         "widgets will show no window state\n");
 
+    /* Lua state is created lazily by the first lua:<name> widget. */
     lua_widget_set_ipc(ipc);
-    char lerr[512];
-    if (!lua_widget_init(&cfg, lerr, sizeof lerr))
-        fprintf(stderr, "mangowm-panel: lua widgets: %s\n", lerr);
 
     struct Ctx ctx = {0};
     int nout = wayland_output_count(wl);
@@ -192,7 +190,7 @@ int main(int argc, char **argv) {
             for (int o = 0; o < nout; o++)
                 if (!strcmp(wayland_output(wl, o)->name, bc->output)) found = true;
             if (!found)
-                fprintf(stderr, "mangowm-panel: bar-%d: monitor '%s' not found, "
+                fprintf(stderr, "mbar: bar-%d: monitor '%s' not found, "
                                 "using compositor default output\n", b + 1, bc->output);
             if (ctx.nbars < MAX_PANEL_BARS) {
                 Bar *bar = bar_create(&cfg, bc, bc->output[0] ? bc->output : "", ipc, wl);
@@ -201,14 +199,14 @@ int main(int argc, char **argv) {
         }
     }
     if (ctx.nbars == 0)
-        fprintf(stderr, "mangowm-panel: warning: no bars created\n");
+        fprintf(stderr, "mbar: warning: no bars created\n");
 
     Notify *notify = notify_init(&cfg.notifications, err, sizeof(err));
     if (notify) {
         notify_set_global(notify);
         notify_set_callback(notify, redraw_all, &ctx);
     } else if (cfg.notifications.enabled) {
-        fprintf(stderr, "mangowm-panel: notifications: %s\n", err);
+        fprintf(stderr, "mbar: notifications: %s\n", err);
     }
 
     Toast *toast = (notify && cfg.toast.enabled) ? toast_init(&cfg, wl) : NULL;
@@ -217,11 +215,11 @@ int main(int argc, char **argv) {
     if (tray >= 0)
         tray_set_callback(redraw_all, &ctx);
     else
-        fprintf(stderr, "mangowm-panel: tray: %s\n", err);
+        fprintf(stderr, "mbar: tray: %s\n", err);
 
     Wallpaper *wp = wallpaper_init(&cfg, wl, err, sizeof(err));
     if (!wp && cfg.wallpaper.enabled)
-        fprintf(stderr, "mangowm-panel: wallpaper: %s\n", err);
+        fprintf(stderr, "mbar: wallpaper: %s\n", err);
 
     long long now = render_now_ms();
     /* One synchronous snapshot so the first frame is correct, then the watch
@@ -243,7 +241,7 @@ int main(int argc, char **argv) {
          * never sit between prepare_read and read_events or the compositor
          * connection stalls. */
         if (!wayland_prepare_read(wl)) {
-            fprintf(stderr, "mangowm-panel: compositor connection lost\n");
+            fprintf(stderr, "mbar: compositor connection lost\n");
             break;
         }
         now = render_now_ms();
@@ -308,7 +306,7 @@ int main(int argc, char **argv) {
         }
         if (fds[i_wl].revents & POLLIN) {
             if (!wayland_read_events(wl)) {
-                fprintf(stderr, "mangowm-panel: compositor connection lost\n");
+                fprintf(stderr, "mbar: compositor connection lost\n");
                 break;
             }
         } else {
@@ -316,7 +314,7 @@ int main(int argc, char **argv) {
         }
         if (fds[i_wl].revents & POLLHUP) {
             if (!(fds[i_wl].revents & POLLIN)) {
-                fprintf(stderr, "mangowm-panel: compositor connection lost\n");
+                fprintf(stderr, "mbar: compositor connection lost\n");
                 break;
             }
         }

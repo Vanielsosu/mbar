@@ -197,7 +197,7 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
 
     WlSurfaceCfg sc;
     memset(&sc, 0, sizeof(sc));
-    sc.ns = "mangowm-panel-toast";
+    sc.ns = "mbar-toast";
     sc.output = t->output[0] ? t->output : NULL;
     sc.layer = 3; /* overlay: above windows and panels */
     sc.anchor_top = !bottom;

@@ -1,4 +1,4 @@
-/* config.c — tiny TOML-subset parser for mangowm-panel. */
+/* config.c — tiny TOML-subset parser for mbar. */
 
 #include "config.h"
 

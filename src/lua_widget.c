@@ -1,4 +1,4 @@
-/* lua_widget.c — custom Lua widgets for mangowm-panel ("lua:<name>" entries).
+/* lua_widget.c — custom Lua widgets for mbar ("lua:<name>" entries).
  *
  * One shared lua_State for the whole panel, created lazily on the first
  * lua_widget_create(). Each bar entry "lua:<name>" loads <lua_dir>/<name>.lua
@@ -175,16 +175,25 @@ bool lua_widget_init(const Config *cfg, char *err, size_t errlen) {
 
     char dir[1024];
     expand_tilde(dir, sizeof(dir), cfg && cfg->lua_dir[0] ? cfg->lua_dir : "");
-    if (dir[0] && !dir_exists(dir)) {
+    bool found = false;
+    if (dir[0] && dir_exists(dir)) { add_to_path(L, dir); found = true; }
+    /* Installed modules (make install) and project modules (running from a
+     * source checkout) are always available as fallbacks. */
+    if (dir_exists("/usr/share/mbar/modules")) {
+        add_to_path(L, "/usr/share/mbar/modules");
+        found = true;
+    }
+    if (dir_exists("modules")) { add_to_path(L, "modules"); found = true; }
+    if (!found) {
         if (err && errlen)
-            snprintf(err, errlen, "Lua module directory not found: %s", dir);
+            snprintf(err, errlen, "Lua module directory not found: %s",
+                     dir[0] ? dir : "(no [lua] dir configured, and neither "
+                                    "/usr/share/mbar/modules nor ./modules "
+                                    "exists)");
         lua_close(L);
         L = NULL;
         return false;
     }
-    add_to_path(L, dir);
-    add_to_path(L, "/usr/share/mangowm-panel/modules");
-    add_to_path(L, "modules"); /* project modules, relative to CWD */
     return true;
 }
 

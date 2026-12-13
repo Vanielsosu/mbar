@@ -18,7 +18,7 @@
 #include "wallpaper.h"
 #include "wayland.h"
 
-#define VERSION "0.2.1"
+#define VERSION "0.2.2"
 #define MAX_PANEL_BARS 64
 
 static volatile sig_atomic_t running = 1;
@@ -67,6 +67,16 @@ static void apply_state(struct Ctx *ctx, long long now) {
     for (int i = 0; i < ctx->nbars; i++)
         bar_apply_state(ctx->bars[i], g_monitors, g_monitor_count, g_clients,
                         g_client_count, now);
+}
+
+/* Toasts follow the focused window's monitor; fall back to the first
+ * monitor, then to the compositor default output. */
+static const char *toast_output_name(void) {
+    for (int i = 0; i < g_client_count; i++)
+        if (g_clients[i].is_focused && g_clients[i].monitor[0])
+            return g_clients[i].monitor;
+    if (g_monitor_count > 0) return g_monitors[0].name;
+    return "";
 }
 
 static void redraw_all(void *ud) {
@@ -351,7 +361,10 @@ int main(int argc, char **argv) {
         }
         wallpaper_tick(wp, now);
         if (notify) notify_tick(notify, now);
-        if (toast) toast_sync(toast, now);
+        if (toast) {
+            toast_set_output(toast, toast_output_name());
+            toast_sync(toast, now);
+        }
     }
 
     ipc_watch_free(watch_mon);

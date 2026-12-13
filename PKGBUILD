@@ -1,6 +1,6 @@
 # Maintainer: mangowm-panel contributors
 pkgname=mangowm-panel
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc='Lightweight Wayland status bar for MangoWM, written in C'
 arch=('x86_64' 'aarch64')

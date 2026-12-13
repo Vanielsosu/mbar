@@ -464,3 +464,26 @@ IconPixmap) outside the dispatch context and retries dead peers with a 3 s
 backoff. Verified on a private bus: host mode (panel owns the watcher) and
 observer mode (another watcher) both report the fake item with
 `title='Fake Item'` and a 16x16 icon.
+
+### 12.5 Verification fixes (0.2.2)
+
+Live testing on the running compositor exposed and fixed:
+
+- **Toast output**: transient popups were created with a `NULL` wl_output and
+  never got a configure event. They now follow the monitor of the focused
+  client (fallback: first monitor) via `toast_set_output()`; changing monitor
+  recreates the surfaces. The missing `slot->configured = true` in the
+  configure callback (which kept every toast invisible) is fixed too.
+- **Autohide**: bars armed their hide timer only on the first pointer-leave,
+  so a bar that was never entered stayed visible forever. The timer is now
+  armed on the first configure; hidden bars keep a 3px visible sliver so the
+  pointer can reveal them again.
+- **Tray metadata**: see 12.4 — host mode now shows titles and icons.
+
+Verified live: tag subset clicks (5 boxes -> tags 1/3/5/7/9), taskbar
+`clients = "all"` shows windows from both outputs and clicking one focuses it
+and switches monitor, sysmon drop-down with 2 columns for 32 threads, date
+calendar drop-down, toast popup appear/expire, tray firefox icon, wallpaper
+cycling with `~` expansion, per-bar autohide. Idle CPU: ~3.5% of one core
+with the default config (2 bars + 2 wallpapers), ~0.2% with the single sysmon
+bar, 2-4 ms SIGTERM shutdown.

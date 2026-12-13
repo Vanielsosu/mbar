@@ -34,6 +34,7 @@ typedef struct {
 struct Toast {
     const Config *cfg;
     Wl *wl;
+    char output[64]; /* monitor the toasts appear on; "" = compositor default */
     TSlot slots[MAX_TOASTS];
 };
 
@@ -105,6 +106,7 @@ static void slot_render(Toast *t, TSlot *slot) {
 static void toast_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     TSlot *slot = ud;
     (void)s;
+    slot->configured = true;
     if (h > 0) slot->height = h;
     slot->drawn = false;
     (void)w;
@@ -188,7 +190,7 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
     WlSurfaceCfg sc;
     memset(&sc, 0, sizeof(sc));
     sc.ns = "mangowm-panel-toast";
-    sc.output = NULL;
+    sc.output = t->output[0] ? t->output : NULL;
     sc.layer = 3; /* overlay: above windows and panels */
     sc.anchor_top = true;
     sc.full_width = false;
@@ -202,6 +204,17 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
     cb.ud = slot;
     slot->surface = wayland_surface_create(t->wl, &sc, &cb);
     if (!slot->surface) slot->id = -1;
+}
+
+void toast_set_output(Toast *t, const char *output) {
+    if (!t) return;
+    const char *name = output ? output : "";
+    if (!strcmp(t->output, name)) return;
+    /* The existing surfaces are bound to the old output: drop them; the next
+     * toast_sync() recreates the still-popup notifications on the new one. */
+    for (int i = 0; i < MAX_TOASTS; i++)
+        if (t->slots[i].surface) slot_destroy(t, &t->slots[i]);
+    snprintf(t->output, sizeof(t->output), "%s", name);
 }
 
 void toast_sync(Toast *t, long long now_ms) {

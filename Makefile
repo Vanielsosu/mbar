@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.2.1
+VERSION := 0.2.2
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client dbus-1
 

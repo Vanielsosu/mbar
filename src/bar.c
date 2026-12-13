@@ -346,6 +346,11 @@ static void bar_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     if (bar->layout) pango_cairo_update_layout(bar->cr, bar->layout);
     bar->configured = true;
     bar->dirty = true;
+    /* Autohide bars start visible, then hide after hide_delay_ms even if the
+     * pointer never enters them (the first leave event would otherwise be
+     * required to arm the timer). */
+    if (bar->autohide && !bar->hidden && !bar->hide_at)
+        bar->hide_at = render_now_ms() + bar->cfg->hide_delay_ms;
 }
 
 static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
@@ -570,7 +575,10 @@ void bar_tick(Bar *bar, long long now_ms) {
         bar->hidden = true;
         bar->hide_at = 0;
         wayland_surface_set_exclusive(bar->surface, 0);
-        wayland_surface_set_margin(bar->surface, 0, -(bar->bcfg.height - 1));
+        /* Leave a small visible sliver so the pointer can reveal the bar
+         * again; 1px is too hard to hit, so use up to 3px. */
+        int sliver = bar->bcfg.height > 4 ? 3 : 1;
+        wayland_surface_set_margin(bar->surface, 0, -(bar->bcfg.height - sliver));
         bar->dirty = true;
     }
 }

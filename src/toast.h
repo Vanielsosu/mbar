@@ -15,6 +15,10 @@ typedef struct Toast Toast;
 Toast *toast_init(const Config *cfg, Wl *wl);
 void toast_destroy(Toast *t);
 
+/* Pick the output the toasts appear on ("", NULL or unknown => compositor
+ * default). Changing the output recreates the toast surfaces. */
+void toast_set_output(Toast *t, const char *output);
+
 /* Create, update, reposition and remove toast surfaces to match the set of
  * currently-popupped notifications. Cheap enough to call every loop pass. */
 void toast_sync(Toast *t, long long now_ms);

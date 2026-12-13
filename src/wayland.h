@@ -59,6 +59,9 @@ bool wayland_dispatch(Wl *wl);
 bool wayland_prepare_read(Wl *wl);
 bool wayland_read_events(Wl *wl);
 void wayland_cancel_read(Wl *wl);
+/* Print why the display connection died (errno + protocol error details).
+ * Diagnostic only: call before tearing down after a failed read/prepare. */
+void wayland_log_error(Wl *wl);
 
 int wayland_output_count(Wl *wl);
 const WlOutputInfo *wayland_output(Wl *wl, int idx);

@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -413,6 +414,44 @@ static const struct wl_surface_listener surface_listener = {
 /* Init / destroy                                                      */
 /* ------------------------------------------------------------------ */
 
+/* Client-side libwayland log handler: protocol errors from the compositor are
+ * otherwise dropped silently (the default handler is only installed when the
+ * library is built with debug logging), which turned every protocol error into
+ * an unexplained "compositor connection lost". */
+static void wl_log_to_stderr(const char *fmt, va_list args) {
+    fputs("wl-client: ", stderr);
+    vfprintf(stderr, fmt, args);
+}
+
+void wayland_log_error(Wl *wl) {
+    if (!wl || !wl->display) return;
+    int e = wl_display_get_error(wl->display);
+    int fd = wl_display_get_fd(wl->display);
+    errno = 0;
+    int fd_state = fcntl(fd, F_GETFD);
+    int fd_err = errno;
+    fprintf(stderr,
+            "mbar: wayland display: errno=%d (%s) fd=%d open=%d fderrno=%d (%s)\n",
+            e, e ? strerror(e) : "none", fd, fd_state >= 0, fd_err,
+            fd_err ? strerror(fd_err) : "none");
+    const struct wl_interface *iface = NULL;
+    uint32_t id = 0;
+    uint32_t code = wl_display_get_protocol_error(wl->display, &iface, &id);
+    if (code) {
+        fprintf(stderr, "mbar: wayland protocol error: %s@%u code=%u\n",
+                iface ? iface->name : "(unknown)", id, code);
+    }
+}
+
+/* Print the failing syscall and its errno before the connection is torn down:
+ * EPIPE/ECONNRESET means the compositor closed our socket, EBADF means mbar
+ * closed the display fd itself. */
+static void report_io_error(Wl *wl, const char *where, int err) {
+    fprintf(stderr, "mbar: wayland %s failed: errno=%d (%s)\n", where, err,
+            strerror(err));
+    wayland_log_error(wl);
+}
+
 Wl *wayland_init(char *err, unsigned errlen) {
     Wl *wl = calloc(1, sizeof(*wl));
     if (!wl) {
@@ -421,6 +460,7 @@ Wl *wayland_init(char *err, unsigned errlen) {
     }
     wl->debug = getenv("MBAR_DEBUG") != NULL;
 
+    wl_log_set_handler_client(wl_log_to_stderr);
     wl->display = wl_display_connect(NULL);
     if (!wl->display) {
         snprintf(err, errlen, "cannot connect to Wayland display");
@@ -490,9 +530,15 @@ bool wayland_dispatch(Wl *wl) {
 bool wayland_prepare_read(Wl *wl) {
     if (!wl) return false;
     while (wl_display_prepare_read(wl->display) != 0) {
-        if (wl_display_dispatch_pending(wl->display) < 0) return false;
+        if (wl_display_dispatch_pending(wl->display) < 0) {
+            int err = errno;
+            report_io_error(wl, "dispatch_pending (prepare)", err);
+            return false;
+        }
     }
     if (wl_display_flush(wl->display) < 0 && errno != EAGAIN) {
+        int err = errno;
+        report_io_error(wl, "flush (prepare)", err);
         wl_display_cancel_read(wl->display);
         return false;
     }
@@ -501,8 +547,16 @@ bool wayland_prepare_read(Wl *wl) {
 
 bool wayland_read_events(Wl *wl) {
     if (!wl) return false;
-    if (wl_display_read_events(wl->display) < 0) return false;
-    if (wl_display_dispatch_pending(wl->display) < 0) return false;
+    if (wl_display_read_events(wl->display) < 0) {
+        int err = errno;
+        report_io_error(wl, "read_events", err);
+        return false;
+    }
+    if (wl_display_dispatch_pending(wl->display) < 0) {
+        int err = errno;
+        report_io_error(wl, "dispatch_pending (read)", err);
+        return false;
+    }
     return true;
 }
 

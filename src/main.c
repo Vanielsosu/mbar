@@ -243,7 +243,8 @@ int main(int argc, char **argv) {
          * never sit between prepare_read and read_events or the compositor
          * connection stalls. */
         if (!wayland_prepare_read(wl)) {
-            fprintf(stderr, "mbar: compositor connection lost\n");
+            fprintf(stderr, "mbar: compositor connection lost (prepare)\n");
+            wayland_log_error(wl);
             break;
         }
         now = render_now_ms();
@@ -308,7 +309,8 @@ int main(int argc, char **argv) {
         }
         if (fds[i_wl].revents & POLLIN) {
             if (!wayland_read_events(wl)) {
-                fprintf(stderr, "mbar: compositor connection lost\n");
+                fprintf(stderr, "mbar: compositor connection lost (read)\n");
+                wayland_log_error(wl);
                 break;
             }
         } else {
@@ -316,7 +318,8 @@ int main(int argc, char **argv) {
         }
         if (fds[i_wl].revents & POLLHUP) {
             if (!(fds[i_wl].revents & POLLIN)) {
-                fprintf(stderr, "mbar: compositor connection lost\n");
+                fprintf(stderr, "mbar: compositor connection lost (hup)\n");
+                wayland_log_error(wl);
                 break;
             }
         }

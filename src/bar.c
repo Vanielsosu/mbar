@@ -53,6 +53,7 @@ struct Bar {
         Widget *owner;
         int w, h;
         bool open;
+        bool configured; /* a buffer may only be attached after the first configure */
         long long close_at;
     } dd;
 
@@ -211,11 +212,13 @@ void bar_render_if_dirty(Bar *bar) {
 static void dd_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     (void)s;
     Bar *bar = ud;
+    if (w <= 0 || h <= 0) return;
     bar->dd.w = w;
     bar->dd.h = h;
     if (bar->dd.cs) cairo_surface_destroy(bar->dd.cs);
     if (bar->dd.cr) cairo_destroy(bar->dd.cr);
     if (bar->dd.layout) g_object_unref(bar->dd.layout);
+    bar->dd.configured = true;
     bar->dd.cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     bar->dd.cr = cairo_create(bar->dd.cs);
     /* A PangoLayout is bound to the cairo context it was created with, so a
@@ -258,6 +261,11 @@ static void dd_key(WlSurface *s, uint32_t key, uint32_t state, void *ud) {
 
 static void bar_dd_draw(Bar *bar) {
     if (!bar->dd.open || !bar->dd.cr || !bar->dd.owner) return;
+    /* Attaching a buffer to a layer surface that has not been configured yet is
+     * a protocol violation: the compositor may drop the whole client.  The
+     * surface is created asynchronously, so skip the first paint and let
+     * dd_configure() draw once the configure event has arrived. */
+    if (!bar->dd.configured) return;
     cairo_save(bar->dd.cr);
     cairo_set_operator(bar->dd.cr, CAIRO_OPERATOR_SOURCE);
     cairo_set_source_rgba(bar->dd.cr, 0, 0, 0, 0);
@@ -313,6 +321,7 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
     int margin_y = 2;
 
     if (!bar->dd.surface) {
+        bar->dd.configured = false; /* wait for dd_configure() before drawing */
         WlSurfaceCfg sc = {
             .ns = "mbar-dropdown",
             .output = bar->output_name,
@@ -336,6 +345,10 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
         };
         bar->dd.surface = wayland_surface_create(bar->wl, &sc, &cb);
     } else {
+        /* Reusing the surface for a different owner/anchor: set_size() commits a
+         * null buffer (unmapping the layer surface), so wait for the following
+         * configure before attaching a new buffer again. */
+        bar->dd.configured = false;
         wayland_surface_set_exclusive(bar->dd.surface, 0);
         wayland_surface_set_margin(bar->dd.surface, px, margin_y);
         wayland_surface_set_size(bar->dd.surface, w, h);
@@ -349,8 +362,18 @@ void bar_dropdown_close(Bar *bar) {
     bar->dd.open = false;
     bar->dd.owner = NULL;
     bar->dd.close_at = 0;
+    bar->dd.configured = false;
     if (bar->dd.surface) wayland_surface_destroy(bar->dd.surface);
     bar->dd.surface = NULL;
+    /* The cached cairo target belongs to the destroyed surface; leaving it
+     * around made the next open paint a stale-size image into a brand-new
+     * (not yet configured) surface. */
+    if (bar->dd.cs) cairo_surface_destroy(bar->dd.cs);
+    if (bar->dd.cr) cairo_destroy(bar->dd.cr);
+    if (bar->dd.layout) g_object_unref(bar->dd.layout);
+    bar->dd.cs = NULL;
+    bar->dd.cr = NULL;
+    bar->dd.layout = NULL;
 }
 
 /* ------------------------------------------------------------------ */

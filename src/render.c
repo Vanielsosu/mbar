@@ -2,6 +2,8 @@
 
 #include "render.h"
 
+#include "theme.h"
+
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -27,6 +29,9 @@ void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h,
 
 bool parse_color(const char *str, double *r, double *g, double *b, double *a) {
     if (!str) return false;
+    /* GTK/Qt palette support: "@token" and known mbar default colours are
+     * remapped onto the desktop theme before parsing. */
+    str = theme_color(str);
     const char *s = str;
     while (*s && isspace((unsigned char)*s)) s++;
     if (*s == '#') s++;

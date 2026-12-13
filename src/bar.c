@@ -138,6 +138,11 @@ static void bar_draw_content(Bar *bar) {
     cairo_paint(bar->cr);
     cairo_set_operator(bar->cr, CAIRO_OPERATOR_OVER);
 
+    /* Hidden autohide bars keep only a 3px input sliver at the screen edge
+     * (so the pointer can reveal them) but are drawn fully transparent: no
+     * background, no widgets, no visible line. */
+    if (bar->hidden) return;
+
     double r = 0.12, g = 0.10, b = 0.08, a = 0.90;
     if (!parse_color(bar->bcfg.background, &r, &g, &b, &a))
         parse_color("#201b14e6", &r, &g, &b, &a);
@@ -403,6 +408,7 @@ static void bar_enter(WlSurface *s, void *ud) {
         wayland_surface_set_margin(bar->surface, 0, 0);
         wayland_surface_set_exclusive(bar->surface,
                 bar->bcfg.exclusive ? bar->bcfg.height : 0);
+        bar->dirty = true;
     }
 }
 
@@ -575,8 +581,9 @@ void bar_tick(Bar *bar, long long now_ms) {
         bar->hidden = true;
         bar->hide_at = 0;
         wayland_surface_set_exclusive(bar->surface, 0);
-        /* Leave a small visible sliver so the pointer can reveal the bar
-         * again; 1px is too hard to hit, so use up to 3px. */
+        /* Keep a 3px *input* sliver at the edge so the pointer can reveal
+         * the bar again; the sliver itself is drawn transparent, so the bar
+         * is visually fully hidden. */
         int sliver = bar->bcfg.height > 4 ? 3 : 1;
         wayland_surface_set_margin(bar->surface, 0, -(bar->bcfg.height - sliver));
         bar->dirty = true;

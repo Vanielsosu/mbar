@@ -99,6 +99,7 @@ typedef struct {
 typedef struct {
     char font[96];                  /* e.g. "JetBrainsMono Nerd Font 12" */
     char font_icon[96];
+    char theme[16];                 /* "none", "auto", "gtk" or "qt" */
     int  refresh_interval_ms;
     bool autohide;
     int  hide_delay_ms;

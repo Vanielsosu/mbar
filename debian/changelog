@@ -1,3 +1,12 @@
+mbar (0.3.1-1) unstable; urgency=medium
+
+  * tray: dbusmenu drop-down menus (Steam and other AppIndicator apps),
+    watcher name owner re-claim
+  * autohide: fully transparent bar when hidden
+  * theme: GTK/Qt palette support ([general] theme = auto|gtk|qt)
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Sun, 13 Dec 2026 18:20:00 +0000
+
 mbar (0.3.0-1) unstable; urgency=medium
 
   * Initial release.

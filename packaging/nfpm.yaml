@@ -4,7 +4,7 @@
 name: mbar
 arch: amd64
 platform: linux
-version: 0.3.0
+version: 0.3.1
 section: utils
 priority: optional
 maintainer: mbar contributors <vanielsosu@users.noreply.github.com>
@@ -42,7 +42,6 @@ overrides:
         dst: /usr/share/mbar/modules
       - src: ./LICENSE
         dst: /usr/share/doc/mbar/copyright
-        type: ghost
   rpm:
     depends:
       - wayland

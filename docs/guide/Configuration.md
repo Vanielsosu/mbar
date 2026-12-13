@@ -24,6 +24,39 @@ The file has three kinds of sections:
 | `refresh_interval_ms` | `1000` | fallback polling interval (mbar also consumes live watch streams) |
 | `autohide` | `false` | global default used by bars without their own `autohide` |
 | `hide_delay_ms` | `600` | delay before an autohide bar hides |
+| `theme` | `none` | colour palette: `none`, `auto`, `gtk` or `qt` |
+
+### Colour palettes (`theme`)
+
+When `theme` is `auto` (or `gtk`/`qt`), mbar reads the desktop colour palette and
+uses it for the bar and widgets, including for the built-in default colours.
+GTK palettes come from `~/.config/gtk-3.0|gtk-4.0/{gtk,colors}.css` and the
+active theme in `/usr/share/themes`; Qt palettes from `~/.config/kdeglobals`.
+
+Palette tokens can be used in any colour option instead of a literal colour:
+
+| Token | Meaning |
+|---|---|
+| `@bg` | window/bar background |
+| `@fg` | normal foreground text |
+| `@base` | view/base background (inputs, drop-downs) |
+| `@sel` | selection/accent background |
+| `@sel_fg` | text on the selection background |
+| `@border` | borders |
+| `@muted` | dimmed text |
+| `@accent` | accent colour |
+
+```toml
+[general]
+theme = "auto"
+
+[bar-1]
+background = "@bg"
+
+[widget.taglist]
+active_bg = "@sel"
+active_fg = "@sel_fg"
+```
 
 ## [bar-N]
 
@@ -40,7 +73,7 @@ The file has three kinds of sections:
 | `padding` | `8` | horizontal padding of the bar |
 | `spacing` | `6` | gap between widgets |
 | `exclusive` | `true` | reserve space (exclusive zone) so windows do not overlap the bar |
-| `autohide` | inherits `[general]` | hide when the pointer is away; reveal at the screen edge |
+| `autohide` | inherits `[general]` | fully hide when the pointer is away; reveals when the pointer touches the screen edge |
 
 Widget list entries are widget type names: `taglist`, `taskbar`, `tray`,
 `clock`, `date`, `weather`, `sysmon`, `notifications`, or `lua:<name>`.

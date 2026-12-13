@@ -10,6 +10,7 @@
 
 #include <dbus/dbus.h>
 
+#include "dbusmenu.h"
 #include "icon.h"
 #include "render.h"
 
@@ -48,6 +49,10 @@ typedef struct {
     int pixbuf_h;
     bool meta_pending;      /* metadata fetch timed out; retry later */
     long long meta_retry_at; /* monotonic ms deadline for the retry */
+    bool has_activate;      /* org.kde.StatusNotifierItem.Activate exists */
+    bool has_context_menu;  /* org.kde.StatusNotifierItem.ContextMenu exists */
+    bool has_dbusmenu;      /* Menu property -> com.canonical.dbusmenu works */
+    char menu_path[200];    /* dbusmenu object path from the Menu property */
 } TrayItem;
 
 static struct {
@@ -60,6 +65,8 @@ static struct {
     void (*cb)(void *ud);
     void *cb_ud;
     long long next_scan_at; /* monotonic ms deadline for ListNames scan */
+    bool want_host;      /* watcher name became free: try to claim it */
+    bool want_observer;  /* someone else took the watcher name: observe it */
 } T;
 
 static long long now_ms(void) {
@@ -76,6 +83,9 @@ static void tray_dbg(const char *fmt, ...) {
     fputc('\n', stderr);
     va_end(ap);
 }
+
+static void scan_bus_items(void);
+static void observer_init(void);
 
 static void tray_changed(void) {
     if (T.cb) T.cb(T.cb_ud);
@@ -111,6 +121,73 @@ static int resolved_index(int n) {
 
 static char *get_string_prop(const char *service, const char *path,
                              const char *iface, const char *prop,
+                             int timeout_ms);
+
+/* Introspect the item object once: returns malloc'd XML or NULL. */
+static char *introspect_xml(const char *service, const char *path) {
+    if (!T.conn) return NULL;
+    DBusMessage *msg = dbus_message_new_method_call(service, path,
+            "org.freedesktop.DBus.Introspectable", "Introspect");
+    if (!msg) return NULL;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(T.conn, msg,
+            TRAY_PROBE_TIMEOUT_MS, &err);
+    dbus_message_unref(msg);
+    if (!reply) { dbus_error_free(&err); return NULL; }
+    const char *xml = NULL;
+    if (!dbus_message_get_args(reply, NULL, DBUS_TYPE_STRING, &xml,
+                               DBUS_TYPE_INVALID) || !xml) {
+        dbus_message_unref(reply);
+        return NULL;
+    }
+    char *copy = strdup(xml);
+    dbus_message_unref(reply);
+    return copy;
+}
+
+/* True when `member` is declared inside <interface name="iface"> in XML. */
+static bool introspect_has(const char *xml, const char *iface,
+                           const char *member) {
+    if (!xml || !iface || !member) return false;
+    char pat[256];
+    snprintf(pat, sizeof(pat), "interface name=\"%s\"", iface);
+    const char *sec = strstr(xml, pat);
+    if (!sec) return false;
+    const char *end = strstr(sec + 1, "interface name=");
+    if (!end) end = xml + strlen(xml);
+    char mpat[128];
+    snprintf(mpat, sizeof(mpat), "method name=\"%s\"", member);
+    const char *hit = strstr(sec, mpat);
+    return hit && hit < end;
+}
+
+/* Detect which activation interfaces the item actually implements. AppIndicator
+ * items (Steam, EasyEffects, ...) expose no Activate/ContextMenu; their menu is
+ * a com.canonical.dbusmenu object referenced by the Menu property. */
+static void detect_item_caps(TrayItem *it) {
+    char *xml = introspect_xml(it->service, it->path);
+    if (xml) {
+        it->has_activate = introspect_has(xml, "org.kde.StatusNotifierItem",
+                                          "Activate");
+        it->has_context_menu = introspect_has(xml, "org.kde.StatusNotifierItem",
+                                              "ContextMenu");
+        free(xml);
+    }
+    char *menu = get_string_prop(it->service, it->path,
+                                 "org.kde.StatusNotifierItem", "Menu",
+                                 TRAY_PROP_TIMEOUT_MS);
+    if (menu) {
+        if (menu[0] == '/') {
+            snprintf(it->menu_path, sizeof(it->menu_path), "%s", menu);
+            it->has_dbusmenu = true;
+        }
+        free(menu);
+    }
+}
+
+static char *get_string_prop(const char *service, const char *path,
+                             const char *iface, const char *prop,
                              int timeout_ms) {
     if (!T.conn) return NULL;
     DBusMessage *msg = dbus_message_new_method_call(service, path,
@@ -131,7 +208,9 @@ static char *get_string_prop(const char *service, const char *path,
     if (dbus_message_iter_init(reply, &it) &&
         dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
         dbus_message_iter_recurse(&it, &var);
-        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_STRING) {
+        /* Most SNI string properties are "s"; some (Menu) are object paths. */
+        int t = dbus_message_iter_get_arg_type(&var);
+        if (t == DBUS_TYPE_STRING || t == DBUS_TYPE_OBJECT_PATH) {
             const char *s = NULL;
             dbus_message_iter_get_basic(&var, &s);
             if (s) out = strdup(s);
@@ -358,7 +437,10 @@ static bool resolve_item(TrayItem *it) {
             it->meta_pending = false;
             it->meta_retry_at = 0;
             fetch_item_meta(it);
-            tray_dbg("resolved %s%s", it->service, it->path);
+            detect_item_caps(it);
+            tray_dbg("resolved %s%s (activate=%d context=%d dbusmenu=%d)",
+                     it->service, it->path, it->has_activate,
+                     it->has_context_menu, it->has_dbusmenu);
             return true;
         }
     }
@@ -457,6 +539,23 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
     if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_SIGNAL) {
         const char *member = dbus_message_get_member(msg);
         const char *sender = dbus_message_get_sender(msg);
+        if (member && !strcmp(member, "NameOwnerChanged")) {
+            const char *name = NULL, *old_owner = NULL, *new_owner = NULL;
+            if (dbus_message_get_args(msg, NULL,
+                    DBUS_TYPE_STRING, &name, DBUS_TYPE_STRING, &old_owner,
+                    DBUS_TYPE_STRING, &new_owner, DBUS_TYPE_INVALID) &&
+                name && !strcmp(name, "org.kde.StatusNotifierWatcher")) {
+                if (!new_owner || !new_owner[0]) {
+                    /* Watcher vanished: claim the name on the next dispatch
+                     * iteration (blocking calls are not allowed here). */
+                    if (T.observer) T.want_host = true;
+                } else if (!T.observer) {
+                    /* Somebody else owns the watcher now: stop acting as host. */
+                    T.want_observer = true;
+                }
+            }
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
         if (member && sender && (!strcmp(member, "NewIcon") ||
                                  !strcmp(member, "NewTitle") ||
                                  !strcmp(member, "NewStatus") ||
@@ -543,11 +642,10 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
         dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &iface,
                               DBUS_TYPE_STRING, &prop, DBUS_TYPE_INVALID);
         DBusMessage *reply = dbus_message_new_method_return(msg);
+        if (!reply) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
         DBusMessageIter it, var, arr;
         dbus_message_iter_init_append(reply, &it);
-        dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &var);
         if (prop && !strcmp(prop, "RegisteredStatusNotifierItems")) {
-            dbus_message_iter_abandon_container(&it, &var);
             dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "as", &var);
             dbus_message_iter_open_container(&var, DBUS_TYPE_ARRAY, "s", &arr);
             for (int i = 0; i < T.count; i++) {
@@ -555,22 +653,25 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
                 dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &s);
             }
             dbus_message_iter_close_container(&var, &arr);
+            dbus_message_iter_close_container(&it, &var);
         } else if (prop && !strcmp(prop, "IsStatusNotifierHostRegistered")) {
-            dbus_message_iter_abandon_container(&it, &var);
             dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "b", &var);
             dbus_bool_t v = 1;
             dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &v);
+            dbus_message_iter_close_container(&it, &var);
         } else if (prop && !strcmp(prop, "ProtocolVersion")) {
-            dbus_message_iter_abandon_container(&it, &var);
             dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &var);
             dbus_int32_t v = 0;
             dbus_message_iter_append_basic(&var, DBUS_TYPE_INT32, &v);
+            dbus_message_iter_close_container(&it, &var);
         } else {
+            dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &var);
             const char *empty = "";
             dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &empty);
+            dbus_message_iter_close_container(&it, &var);
         }
-        dbus_message_iter_close_container(&it, &var);
         dbus_connection_send(T.conn, reply, NULL);
+        dbus_connection_flush(T.conn);
         dbus_message_unref(reply);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -693,17 +794,24 @@ static void retry_pending_meta(void) {
     }
 }
 
-static void observer_init(void) {
-    T.observer = true;
-
+/* Watch org.kde.StatusNotifierWatcher ownership changes so the panel can take
+ * the watcher name over when the previous owner (a shell) exits, and can fall
+ * back to observer mode if somebody else claims it. */
+static void add_owner_match(void) {
     DBusError derr;
     dbus_error_init(&derr);
     dbus_bus_add_match(T.conn,
-        "type='signal',sender='org.kde.StatusNotifierWatcher',"
-        "interface='org.kde.StatusNotifierWatcher',"
-        "path='/StatusNotifierWatcher'", &derr);
+        "type='signal',sender='org.freedesktop.DBus',"
+        "interface='org.freedesktop.DBus',"
+        "path='/org/freedesktop/DBus',member='NameOwnerChanged',"
+        "arg0='org.kde.StatusNotifierWatcher'", &derr);
     dbus_connection_flush(T.conn);
     dbus_error_free(&derr);
+}
+
+static void observer_init(void) {
+    T.observer = true;
+    add_owner_match();
 
     const char *iface = "org.kde.StatusNotifierWatcher";
     const char *prop = "RegisteredStatusNotifierItems";
@@ -780,6 +888,35 @@ static void scan_bus_items(void) {
     retry_pending_meta();
 }
 
+/* Try to become the StatusNotifierWatcher host. Safe to call from
+ * tray_dispatch(); returns true when we own the name. */
+static bool become_host(void) {
+    if (!T.conn) return false;
+    DBusError derr;
+    dbus_error_init(&derr);
+    int rc = dbus_bus_request_name(T.conn, "org.kde.StatusNotifierWatcher",
+                                   0, &derr);
+    if (dbus_error_is_set(&derr) || rc != DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER) {
+        dbus_error_free(&derr);
+        return false;
+    }
+    static DBusObjectPathVTable vtable = { NULL, tray_filter, NULL, NULL, NULL, NULL };
+    dbus_connection_register_object_path(T.conn, "/StatusNotifierWatcher",
+                                         &vtable, NULL);
+    dbus_bus_add_match(T.conn,
+        "type='signal',interface='org.kde.StatusNotifierItem'", &derr);
+    dbus_bus_add_match(T.conn,
+        "type='signal',interface='org.kde.StatusNotifierWatcher'", &derr);
+    add_owner_match();
+    dbus_connection_flush(T.conn);
+    dbus_error_free(&derr);
+    T.observer = false;
+    T.want_host = false;
+    tray_dbg("host: claimed StatusNotifierWatcher");
+    scan_bus_items();
+    return true;
+}
+
 int tray_init(char *err, size_t errlen) {
     if (err && errlen) err[0] = '\0';
     DBusError derr;
@@ -792,42 +929,10 @@ int tray_init(char *err, size_t errlen) {
     }
     dbus_connection_set_exit_on_disconnect(T.conn, false);
 
-    int rc = dbus_bus_request_name(T.conn, "org.kde.StatusNotifierWatcher",
-                                   0, &derr);
-    if (dbus_error_is_set(&derr)) {
-        dbus_error_free(&derr);
-        if (err && errlen)
-            snprintf(err, errlen, "cannot request StatusNotifierWatcher name");
-        dbus_connection_close(T.conn);
-        dbus_connection_unref(T.conn);
-        T.conn = NULL;
-        return -1;
-    }
-
-    if (rc == DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER) {
-        /* Host mode: we own the watcher name, exactly as before. */
-        static DBusObjectPathVTable vtable = { NULL, tray_filter, NULL, NULL, NULL, NULL };
-        dbus_connection_register_object_path(T.conn, "/StatusNotifierWatcher",
-                                             &vtable, NULL);
-
-        dbus_bus_add_match(T.conn,
-            "type='signal',interface='org.kde.StatusNotifierItem'", &derr);
-        dbus_bus_add_match(T.conn,
-            "type='signal',interface='org.kde.StatusNotifierWatcher'", &derr);
-        dbus_connection_flush(T.conn);
-        dbus_error_free(&derr);
-    } else if (rc == DBUS_REQUEST_NAME_REPLY_IN_QUEUE ||
-               rc == DBUS_REQUEST_NAME_REPLY_EXISTS) {
+    if (!become_host()) {
         /* Observer mode: another process owns the watcher name. Do not emit
          * watcher signals; just observe the existing watcher. */
         observer_init();
-    } else {
-        if (err && errlen)
-            snprintf(err, errlen, "another StatusNotifierWatcher is running");
-        dbus_connection_close(T.conn);
-        dbus_connection_unref(T.conn);
-        T.conn = NULL;
-        return -1;
     }
 
     /* Connection-wide filter: signals are dispatched by path, and in
@@ -877,6 +982,15 @@ void tray_dispatch(void) {
     if (!T.conn) return;
     dbus_connection_read_write_dispatch(T.conn, 0);
     dbus_connection_flush(T.conn);
+
+    if (T.want_observer && !T.observer) {
+        T.want_observer = false;
+        tray_dbg("host: lost watcher name; switching to observer mode");
+        observer_init();
+    }
+    if (T.want_host && T.observer) {
+        if (!become_host()) T.want_host = false;
+    }
 
     long long now = now_ms();
     if (now >= T.next_scan_at) {
@@ -959,4 +1073,46 @@ void tray_item_menu(int idx) {
     int i = resolved_index(idx);
     if (i < 0) return;
     item_call(i, "ContextMenu");
+}
+/* ---------------------------------------------------------------- */
+/* Menu interaction: dbusmenu items vs classic Activate/ContextMenu */
+/* ---------------------------------------------------------------- */
+
+int tray_item_menu_kind(int idx) {
+    int i = resolved_index(idx);
+    if (i < 0) return TRAY_MENU_NONE;
+    TrayItem *it = &T.items[i];
+    if (it->has_dbusmenu) return TRAY_MENU_DBUS;
+    if (it->has_context_menu) return TRAY_MENU_CONTEXT;
+    if (it->has_activate) return TRAY_MENU_ACTIVATE;
+    return TRAY_MENU_NONE;
+}
+
+int tray_menu_fetch(int idx, int parent_id, TrayMenuRow *rows, int max) {
+    int i = resolved_index(idx);
+    if (i < 0 || !rows || max <= 0) return -1;
+    TrayItem *it = &T.items[i];
+    if (!it->has_dbusmenu) return -1;
+    DbmRow tmp[TRAY_MENU_MAX];
+    int want = max > TRAY_MENU_MAX ? TRAY_MENU_MAX : max;
+    int n = dbm_fetch(T.conn, it->service, it->menu_path, parent_id, tmp, want);
+    if (n < 0) return -1;
+    for (int k = 0; k < n; k++) {
+        rows[k].id = tmp[k].id;
+        snprintf(rows[k].label, sizeof(rows[k].label), "%s", tmp[k].label);
+        rows[k].separator = tmp[k].separator;
+        rows[k].enabled = tmp[k].enabled;
+        rows[k].submenu = tmp[k].submenu;
+    }
+    return n;
+}
+
+void tray_menu_activate(int idx, int id) {
+    int i = resolved_index(idx);
+    if (i < 0) return;
+    TrayItem *it = &T.items[i];
+    if (!it->has_dbusmenu) return;
+    tray_dbg("menu click %s%s item %d", it->service, it->menu_path, id);
+    dbm_click(T.conn, it->service, it->menu_path, id);
+    tray_changed();
 }

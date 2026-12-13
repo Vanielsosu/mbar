@@ -119,6 +119,7 @@ static void config_defaults(Config *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     set_str(cfg->font, sizeof(cfg->font), "JetBrainsMono Nerd Font 12");
     set_str(cfg->font_icon, sizeof(cfg->font_icon), "JetBrainsMono Nerd Font 12");
+    set_str(cfg->theme, sizeof(cfg->theme), "none");
     cfg->refresh_interval_ms = 1000;
     cfg->autohide = false;
     cfg->hide_delay_ms = 600;
@@ -206,6 +207,16 @@ static void general_set(Config *cfg, const char *key, const char *val) {
     else if (strcmp(key, "refresh_interval_ms") == 0) cfg->refresh_interval_ms = parse_int(val);
     else if (strcmp(key, "autohide") == 0) cfg->autohide = parse_bool(val);
     else if (strcmp(key, "hide_delay_ms") == 0) cfg->hide_delay_ms = parse_int(val);
+    else if (strcmp(key, "theme") == 0) {
+        if (!strcmp(val, "none") || !strcmp(val, "auto") ||
+            !strcmp(val, "gtk") || !strcmp(val, "qt"))
+            set_str(cfg->theme, sizeof(cfg->theme), val);
+        else {
+            fprintf(stderr, "config: warning: [general] theme must be "
+                            "none|auto|gtk|qt, using none\n");
+            set_str(cfg->theme, sizeof(cfg->theme), "none");
+        }
+    }
     else if (strcmp(key, "bars") == 0) { /* derived from [bar-N] sections */ }
     else warn_ignored("general", key);
 }

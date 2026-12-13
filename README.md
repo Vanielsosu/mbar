@@ -16,9 +16,13 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   streams, optional tag subsets), taskbar (icon / text / both, current or all
   monitors, click to focus), clock with calendar drop-down, date, weather,
   system monitor (CPU, RAM, GPU, VRAM, temperatures; per-core drop-down with
-  optional columns), system tray, notification centre, and custom
-  **Lua widgets** (`lua:<name>`).
-- **Autohide** per bar, with a reveal sliver and exclusive-zone handling.
+  optional columns), system tray with app menus
+  (`com.canonical.dbusmenu` — Steam, EasyEffects, Discord, ...), notification
+  centre, and custom **Lua widgets** (`lua:<name>`).
+- **Autohide** per bar — when hidden the bar is fully transparent; touch the
+  screen edge to reveal it. Exclusive-zone handling included.
+- **Theme-aware colours** — `[general] theme = "auto"` reads the GTK or Qt
+  palette (or use `@bg` / `@fg` / `@sel` / ... tokens in any colour option).
 - **Wallpaper engine** — cycle a folder of images per monitor, with simple
   display-refresh-synced transitions; a single image is shown statically.
 - **Notifications** — optional built-in `org.freedesktop.Notifications` server
@@ -36,19 +40,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.3.0-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.3.1-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.3.0_amd64.deb
+sudo apt install ./mbar_0.3.1_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.3.0-1.x86_64.rpm
+sudo dnf install ./mbar-0.3.1-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 

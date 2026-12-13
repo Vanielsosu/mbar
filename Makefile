@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.3.0
+VERSION := 0.3.1
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
@@ -11,7 +11,8 @@ CFLAGS := -Wall -Wextra -O2 -g -std=c11 -D_GNU_SOURCE -Isrc \
 LIBS := $(shell pkg-config --libs $(PKGS)) -lm
 
 SRC := src/main.c src/bar.c src/widget.c src/config.c src/ipc.c \
-       src/render.c src/wayland.c src/icon.c src/notify.c src/toast.c src/tray.c \
+       src/render.c src/theme.c src/wayland.c src/icon.c src/notify.c src/toast.c src/tray.c \
+       src/dbusmenu.c \
        src/wallpaper.c src/lua_widget.c src/widgets/taglist.c src/widgets/taskbar.c \
        src/widgets/tray.c src/widgets/clock.c src/widgets/date.c \
        src/widgets/weather.c src/widgets/sysmon.c \

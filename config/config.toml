@@ -3,8 +3,12 @@
 [general]
 font = "JetBrainsMono Nerd Font 12"
 font_icon = "Symbols Nerd Font 12"
+# Colour palette: "none" (mbar defaults), "auto", "gtk" or "qt".
+# The palette also maps the built-in default colours, so an empty config
+# follows the desktop theme when set to "auto".
+theme = "none"
 refresh_interval_ms = 1000
-autohide = false
+autohide = false            # hidden bar is fully transparent; move the pointer to the screen edge to reveal it
 hide_delay_ms = 600
 
 # One [bar-N] section per panel. Widgets are listed per side; the same widget

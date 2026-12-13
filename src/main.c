@@ -15,11 +15,12 @@
 #include "notify.h"
 #include "toast.h"
 #include "render.h"
+#include "theme.h"
 #include "tray.h"
 #include "wallpaper.h"
 #include "wayland.h"
 
-#define VERSION "0.3.0"
+#define VERSION "0.3.1"
 #define MAX_PANEL_BARS 64
 
 static volatile sig_atomic_t running = 1;
@@ -143,6 +144,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     cfg = store.cfg;
+    theme_load(cfg.theme);
     if (check_only) {
         if (!config_validate(&cfg, err, sizeof(err))) {
             fprintf(stderr, "mbar: %s\n", err);

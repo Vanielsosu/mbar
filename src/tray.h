@@ -24,4 +24,27 @@ cairo_surface_t *tray_item_icon(int idx, int size);
 void tray_item_activate(int idx);
 void tray_item_menu(int idx);
 
+/* Menu support. Items that expose a com.canonical.dbusmenu object need a
+ * client-side drop-down instead of Activate/ContextMenu calls. */
+#define TRAY_MENU_MAX 48
+
+typedef struct {
+    int id;
+    char label[128];
+    bool separator;
+    bool enabled;
+    bool submenu;
+} TrayMenuRow;
+
+enum {
+    TRAY_MENU_NONE = 0,
+    TRAY_MENU_ACTIVATE = 1,
+    TRAY_MENU_CONTEXT = 2,
+    TRAY_MENU_DBUS = 3,
+};
+
+int tray_item_menu_kind(int idx);
+int tray_menu_fetch(int idx, int parent_id, TrayMenuRow *rows, int max);
+void tray_menu_activate(int idx, int id);
+
 #endif

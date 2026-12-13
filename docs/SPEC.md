@@ -571,3 +571,59 @@ evaluated once at widget creation and clamped to 100..60000 ms.
 temperature with dropdown), `modules/clock_extra.lua` (date/time, 12/24h
 toggle), `modules/pomodoro.lua` (25/5 timer). They are installed to
 `$(PREFIX)/share/mbar/modules/` by `make install`.
+
+## 15. 0.3.1 — tray menus, hidden autohide, GTK/Qt palette
+
+### 15.1 Tray dbusmenu client
+
+SNI items do not always expose `Activate`/`ContextMenu` (Steam and many
+AppIndicator applications only expose the `Menu` property and
+`SecondaryActivate`). `src/tray.c` now introspects the item object
+(`org.freedesktop.DBus.Introspectable`) after metadata resolution and records
+`has_activate`, `has_context_menu`, `has_dbusmenu` and the `Menu` object path
+(`Menu` is a D-Bus OBJECT_PATH variant, not STRING — both are accepted).
+
+`src/dbusmenu.c` is a small `com.canonical.dbusmenu` client:
+`dbm_fetch(conn, service, menu_path, parent_id, rows, max)` calls `AboutToShow`
+then `GetLayout` (the `(iias)` signature needs an explicit empty string array
+argument: `(0, -1, [])`), parses `(u(ia{sv}av))` and maps rows to
+`DbmRow { id, label, separator, enabled, submenu }` (strips `_` mnemonics,
+un-escapes `&&`); `dbm_click()` sends the `clicked` event. `src/widgets/tray.c`
+draws the menu as a drop-down (header with app title and `< Back`, one row per
+item, `>` for submenus, separators), navigates into submenus and closes after a
+click. `src/tray.h` exposes `tray_item_menu_kind()`, `tray_menu_fetch()` and
+`tray_menu_activate()` for the widget.
+
+Watcher re-claim: `src/tray.c` subscribes to `NameOwnerChanged` for
+`org.kde.StatusNotifierWatcher`; when the foreign watcher disappears, the next
+`tray_dispatch()` (blocking calls are never done inside the D-Bus filter)
+requests the name and registers `/StatusNotifierWatcher`, so the bar becomes the
+host without a restart. When a foreign watcher appears, it falls back to
+observer mode.
+
+### 15.2 Fully hidden autohide bars
+
+A hidden bar now clears its surface to fully transparent and skips drawing
+(`bar_draw_content()` returns early while `bar->hidden`), instead of drawing a
+thin background line. The layer surface is moved off-screen except for a 3 px
+transparent input sliver (`set_margin(0, -(height - 3))` for top bars), so
+moving the pointer to the screen edge reveals the bar, and moving it away hides
+the bar again after `hide_delay_ms`.
+
+### 15.3 GTK/Qt palette
+
+`src/theme.c` loads a palette at startup (`theme_load()` called from
+`src/main.c`) and remaps colours handed to `parse_color()` (`theme_color()`),
+so the bar follows the desktop theme without editing every colour key.
+
+- GTK: `~/.config/gtk-{3,4}.0/{gtk,colors}.css` and the active theme directory
+  `/usr/share/themes/<gtk-theme-name>/gtk-{3,4}.0/...`, parsing
+  `@define-color name value;` (hex, `rgb()`, `rgba()`; Breeze-style names such as
+  `theme_bg_color_breeze` are matched by prefix).
+- Qt: `~/.config/kdeglobals` `[Colors:Window|Selection|View|Button]`
+  `BackgroundNormal`/`ForegroundNormal` (`#rgb`, `#rrggbb`, `r,g,b`).
+- Tokens `@bg @fg @base @sel @sel_fg @border @muted @accent` can be used in any
+  colour option. When a palette is active, mbar's built-in default colours
+  (`#201b14e6`, `#ffffff`, `#83e0f2`, `#4a4a3aff`, greys, ...) are mapped onto
+  the palette so the default config still follows the theme.
+- `[general] theme = "none" | "auto" | "gtk" | "qt"` (default `none`).

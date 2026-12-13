@@ -55,8 +55,15 @@ dist: clean
 	mkdir -p $(DISTNAME)
 	cp -a Makefile README.md LICENSE .gitignore config modules protocols src \
 	      docs debian rpm packaging $(DISTNAME)/
+	# Normalise permissions: a git checkout creates 644/755 files, while a
+	# local working tree may be 600/700, and tar records the modes, so the
+	# archive would not be reproducible across checkouts.
+	chmod -R u+rwX,go+rX,go-w $(DISTNAME)
+	# ustar (not gnu) keeps the archive identical across checkouts: GNU tar's
+	# own format stores atime/ctime, which differ between a git clone and a
+	# working tree, so a checksum pinned in PKGBUILD would not match.
 	tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
-	    --format=gnu -cf - $(DISTNAME) | gzip -9n > $(DISTFILE)
+	    --format=ustar -cf - $(DISTNAME) | gzip -9n > $(DISTFILE)
 	rm -rf $(DISTNAME)
 
 # `makepkg` extracts sources into ./src (clobbering this project's src/):

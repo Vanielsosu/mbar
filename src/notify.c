@@ -258,6 +258,8 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         nt.id = n->next_id++;
         if (expire < 0) expire = 5000;
         nt.expire_at = expire ? nt.time_ms + expire : 0;
+        nt.popup = true;
+        nt.popup_until = expire ? nt.time_ms + expire : 0;
         n->items[idx] = nt;
 
         dbus_uint32_t id = (dbus_uint32_t)nt.id;
@@ -421,10 +423,12 @@ static int find_by_id(Notify *n, int id) {
 void notify_tick(Notify *n, long long now_ms) {
     if (!n) return;
     bool changed = false;
+    /* Notifications stay in history; only the transient toast state expires. */
     for (int i = n->count - 1; i >= 0; i--) {
-        if (n->items[i].expire_at && now_ms >= n->items[i].expire_at) {
+        if (n->items[i].popup && n->items[i].popup_until &&
+                now_ms >= n->items[i].popup_until) {
             int id = n->items[i].id;
-            remove_at(n, i);
+            n->items[i].popup = false;
             emit_closed(n, id, 1);
             changed = true;
         }
@@ -470,6 +474,25 @@ int notify_popup_count(Notify *n) {
     if (!n) return 0;
     int c = 0;
     for (int i = 0; i < n->count; i++)
-        if (n->items[i].expire_at) c++;
+        if (n->items[i].popup) c++;
     return c;
+}
+
+int notify_popup_list(Notify *n, const Notification **out, int max) {
+    if (!n || !out || max <= 0) return 0;
+    int filled = 0;
+    for (int i = n->count - 1; i >= 0 && filled < max; i--) {
+        if (!n->items[i].popup) continue;
+        out[filled++] = &n->items[i];
+    }
+    return filled;
+}
+
+void notify_popup_hide(Notify *n, int id) {
+    if (!n) return;
+    int idx = find_by_id(n, id);
+    if (idx < 0) return;
+    if (!n->items[idx].popup) return;
+    n->items[idx].popup = false;
+    notify_changed(n);
 }

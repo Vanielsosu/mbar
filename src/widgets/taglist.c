@@ -8,12 +8,18 @@
 #include "render.h"
 #include "widget_int.h"
 
+#define TL_MAX_TAGS 64
+
 typedef struct {
     int tag_width;
     int padding;
     int radius;
     char active_bg[32], inactive_bg[32], urgent_bg[32];
     char active_fg[32], inactive_fg[32], urgent_fg[32], occupied_fg[32];
+    /* Explicit subset of tag numbers (1-based), in display order.
+     * NULL / n_tags == 0 means "all tags 1..tag_num". */
+    int *tags;
+    int n_tags;
 } TaglistData;
 
 static const IpcMonitor *bar_monitor(Bar *bar) {
@@ -27,7 +33,36 @@ static const IpcMonitor *bar_monitor(Bar *bar) {
 static int tag_count(Bar *bar) {
     const IpcMonitor *m = bar_monitor(bar);
     if (m && m->tag_num > 0) return m->tag_num;
-    return widget_opt_int(bar_config(bar), "taglist", "tags", 9);
+    /* Backwards compatibility: a digits-only "tags" option is a count. */
+    const char *s = widget_opt_str(bar_config(bar), "taglist", "tags", "");
+    if (s && *s) {
+        bool digits = true;
+        for (const char *p = s; *p; p++)
+            if (*p < '0' || *p > '9') { digits = false; break; }
+        if (digits) {
+            long v = strtol(s, NULL, 10);
+            if (v > 0) return (int)(v > TL_MAX_TAGS ? TL_MAX_TAGS : v);
+        }
+    }
+    return 9;
+}
+
+/* Fill out[] with the tag numbers to display, in display order; returns the
+ * count. Out-of-range subset entries are ignored; an empty (or absent) subset
+ * falls back to all tags 1..tag_count. */
+static int display_tags(Bar *bar, TaglistData *d, int *out, int max) {
+    int total = tag_count(bar);
+    if (total > max) total = max;
+    int n = 0;
+    if (d->tags) {
+        for (int i = 0; i < d->n_tags && n < max; i++) {
+            int t = d->tags[i];
+            if (t >= 1 && t <= total) out[n++] = t;
+        }
+        if (n > 0) return n;
+    }
+    for (int i = 1; i <= total; i++) out[n++] = i;
+    return n;
 }
 
 static bool tag_active(const IpcMonitor *m, int tag) {
@@ -37,10 +72,22 @@ static bool tag_active(const IpcMonitor *m, int tag) {
     return false;
 }
 
+/* Tags are 1-based; monitor->tags[] is a 0-based array, so match on .index. */
+static bool tag_urgent(const IpcMonitor *m, int tag) {
+    if (!m) return false;
+    for (int i = 0; i < m->tag_count && i < 32; i++)
+        if (m->tags[i].index == tag) return m->tags[i].is_urgent;
+    return false;
+}
+
+/* Only clients on this bar's monitor count towards occupancy. */
 static bool tag_occupied(Bar *bar, int tag) {
     const BarState *st = bar_state(bar);
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
+        if (c->monitor[0] && st->monitor_name[0] &&
+            strcmp(c->monitor, st->monitor_name) != 0)
+            continue;
         for (int t = 0; t < c->tag_count; t++)
             if (c->tags[t] == tag) return true;
     }
@@ -50,7 +97,9 @@ static bool tag_occupied(Bar *bar, int tag) {
 static int tl_measure(Widget *w, int h) {
     (void)h;
     TaglistData *d = w->data;
-    return tag_count(w->bar) * (d->tag_width + d->padding);
+    int tags[TL_MAX_TAGS];
+    int n = display_tags(w->bar, d, tags, TL_MAX_TAGS);
+    return n * (d->tag_width + d->padding);
 }
 
 static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
@@ -59,15 +108,17 @@ static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     Bar *bar = w->bar;
     const IpcMonitor *m = bar_monitor(bar);
     PangoLayout *layout = bar_layout(bar);
-    int n = tag_count(bar);
+    int tags[TL_MAX_TAGS];
+    int n = display_tags(bar, d, tags, TL_MAX_TAGS);
     int rect_h = h - 8;
     if (rect_h < 8) rect_h = 8;
 
-    for (int i = 1; i <= n; i++) {
-        bool active = tag_active(m, i);
-        bool urgent = m && i < 32 ? m->tags[i].is_urgent : false;
-        bool occupied = tag_occupied(bar, i);
-        int bx = x + (i - 1) * (d->tag_width + d->padding);
+    for (int i = 0; i < n; i++) {
+        int tag = tags[i];
+        bool active = tag_active(m, tag);
+        bool urgent = tag_urgent(m, tag);
+        bool occupied = tag_occupied(bar, tag);
+        int bx = x + i * (d->tag_width + d->padding);
         int by = y + (h - rect_h) / 2;
 
         const char *bg = active ? d->active_bg
@@ -89,7 +140,7 @@ static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
             }
         }
         char buf[16];
-        snprintf(buf, sizeof(buf), "%d", i);
+        snprintf(buf, sizeof(buf), "%d", tag);
         draw_text(cr, layout, buf, bx, by, d->tag_width, rect_h, fg, true);
     }
 }
@@ -98,34 +149,97 @@ static bool tl_click(Widget *w, uint32_t button, int x, int y) {
     (void)y;
     if (button != BTN_LEFT && button != BTN_RIGHT) return false;
     TaglistData *d = w->data;
-    int idx = x / (d->tag_width + d->padding);
-    int n = tag_count(w->bar);
+    int step = d->tag_width + d->padding;
+    if (step <= 0) return false;
+    int tags[TL_MAX_TAGS];
+    int n = display_tags(w->bar, d, tags, TL_MAX_TAGS);
+    int idx = x / step;
     if (idx < 0 || idx >= n) return false;
+    const char *fn = (button == BTN_LEFT) ? "view" : "toggleview";
     char cmd[64];
-    snprintf(cmd, sizeof(cmd), "view,%d", idx + 1);
+    snprintf(cmd, sizeof(cmd), "%s,%d", fn, tags[idx]);
     ipc_dispatch(bar_ipc(w->bar), cmd);
     bar_redraw(w->bar);
     return true;
 }
 
 static void tl_scroll(Widget *w, int axis, int delta) {
-    if (axis) return;
+    if (axis != 0 || delta == 0) return;
     TaglistData *d = w->data;
-    (void)d;
     Bar *bar = w->bar;
     const IpcMonitor *m = bar_monitor(bar);
-    int n = tag_count(bar);
-    int cur = (m && m->active_tag_count) ? m->active_tags[0] : 1;
-    int next = cur + (delta > 0 ? 1 : -1);
-    if (next < 1) next = n;
-    if (next > n) next = 1;
+    int tags[TL_MAX_TAGS];
+    int n = display_tags(bar, d, tags, TL_MAX_TAGS);
+    if (n <= 0) return;
+    /* Step through the displayed subset, starting from the active tag's
+     * display position (0 if the active tag is not in the subset). */
+    int pos = 0;
+    int cur = (m && m->active_tag_count > 0) ? m->active_tags[0] : 0;
+    for (int i = 0; i < n; i++)
+        if (tags[i] == cur) { pos = i; break; }
+    int next = pos + (delta > 0 ? 1 : -1);
+    if (next < 0) next = n - 1;
+    if (next >= n) next = 0;
     char cmd[64];
-    snprintf(cmd, sizeof(cmd), "view,%d", next);
+    snprintf(cmd, sizeof(cmd), "view,%d", tags[next]);
     ipc_dispatch(bar_ipc(bar), cmd);
     bar_redraw(bar);
 }
 
-static void tl_destroy(Widget *w) { free(w->data); }
+static void tl_destroy(Widget *w) {
+    TaglistData *d = w->data;
+    if (d) { free(d->tags); free(d); }
+}
+
+/* Parse the "tags" option into an explicit subset. Accepts comma- and/or
+ * space-separated tag numbers ("1,2,5", "1 2 5", "1, 2, 5"). A digits-only
+ * value such as "5" means "first 5 tags" (backwards compatibility). Empty or
+ * invalid input leaves the subset unset (= all tags). */
+static void parse_tags_option(const char *s, TaglistData *d) {
+    if (!s || !*s) return;
+
+    bool digits_only = true;
+    for (const char *p = s; *p; p++)
+        if (*p < '0' || *p > '9') { digits_only = false; break; }
+
+    if (digits_only) {
+        long v = strtol(s, NULL, 10);
+        if (v < 1) return;
+        int n = (int)(v > TL_MAX_TAGS ? TL_MAX_TAGS : v);
+        int *list = calloc((size_t)n, sizeof(*list));
+        if (!list) return;
+        for (int i = 0; i < n; i++) list[i] = i + 1;
+        d->tags = list;
+        d->n_tags = n;
+        return;
+    }
+
+    char *copy = strdup(s);
+    if (!copy) return;
+    for (char *p = copy; *p; p++)
+        if (*p == ',') *p = ' ';
+    int *list = calloc(TL_MAX_TAGS, sizeof(*list));
+    if (list) {
+        int n = 0;
+        for (char *tok = strtok(copy, " \t"); tok; tok = strtok(NULL, " \t")) {
+            bool ok = tok[0] != '\0';
+            for (char *p = tok; *p; p++)
+                if (*p < '0' || *p > '9') { ok = false; break; }
+            if (!ok) continue;
+            long v = strtol(tok, NULL, 10);
+            if (v < 1 || v > 100000) continue;
+            if (n >= TL_MAX_TAGS) break;
+            list[n++] = (int)v;
+        }
+        if (n > 0) {
+            d->tags = list;
+            d->n_tags = n;
+        } else {
+            free(list);
+        }
+    }
+    free(copy);
+}
 
 Widget *taglist_widget_create(Bar *bar, const Config *cfg) {
     Widget *w = calloc(1, sizeof(*w));
@@ -139,6 +253,7 @@ Widget *taglist_widget_create(Bar *bar, const Config *cfg) {
     d->tag_width = widget_opt_int(cfg, "taglist", "tag_width", 26);
     d->padding = widget_opt_int(cfg, "taglist", "spacing", 2);
     d->radius = widget_opt_int(cfg, "taglist", "radius", 4);
+    parse_tags_option(widget_opt_str(cfg, "taglist", "tags", ""), d);
     snprintf(d->active_bg, sizeof(d->active_bg), "%s",
              widget_opt_str(cfg, "taglist", "active_bg", "#83e0f2"));
     snprintf(d->inactive_bg, sizeof(d->inactive_bg), "%s",

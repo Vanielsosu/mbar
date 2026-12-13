@@ -12,12 +12,13 @@
 #include "config.h"
 #include "ipc.h"
 #include "notify.h"
+#include "toast.h"
 #include "render.h"
 #include "tray.h"
 #include "wallpaper.h"
 #include "wayland.h"
 
-#define VERSION "0.2.0"
+#define VERSION "0.2.1"
 #define MAX_PANEL_BARS 64
 
 static volatile sig_atomic_t running = 1;
@@ -32,9 +33,54 @@ static void on_signal(int sig) {
     running = 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* Compositor state shared by all bars (fed by IPC watch streams)      */
+/* ------------------------------------------------------------------ */
+
+static IpcMonitor g_monitors[8];
+static int g_monitor_count;
+static IpcClient g_clients[64];
+static int g_client_count;
+static bool g_state_dirty;
+
+static void on_monitors(const char *json, void *ud) {
+    (void)ud;
+    int n = 0;
+    if (ipc_parse_monitors(json, g_monitors, 8, &n)) {
+        g_monitor_count = n;
+        g_state_dirty = true;
+    }
+}
+
+static void on_clients(const char *json, void *ud) {
+    (void)ud;
+    int n = 0;
+    if (ipc_parse_clients(json, g_clients, 64, &n)) {
+        g_client_count = n;
+        g_state_dirty = true;
+    }
+}
+
+static void apply_state(struct Ctx *ctx, long long now) {
+    if (!g_state_dirty) return;
+    g_state_dirty = false;
+    for (int i = 0; i < ctx->nbars; i++)
+        bar_apply_state(ctx->bars[i], g_monitors, g_monitor_count, g_clients,
+                        g_client_count, now);
+}
+
 static void redraw_all(void *ud) {
     struct Ctx *ctx = ud;
     for (int i = 0; i < ctx->nbars; i++) bar_request_redraw(ctx->bars[i]);
+}
+
+/* Try to open the non-blocking IPC watch streams. */
+static IpcWatch *watch_open(const char *stream) {
+    IpcWatch *w = ipc_watch_new(stream);
+    if (!w)
+        fprintf(stderr, "mangowm-panel: warning: IPC watch '%s' unavailable, "
+                        "falling back to polling\n", stream);
+    return w;
 }
 
 static void usage(const char *argv0) {
@@ -147,6 +193,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "mangowm-panel: notifications: %s\n", err);
     }
 
+    Toast *toast = notify ? toast_init(&cfg, wl) : NULL;
+
     int tray = tray_init(err, sizeof(err));
     if (tray >= 0)
         tray_set_callback(redraw_all, &ctx);
@@ -158,7 +206,14 @@ int main(int argc, char **argv) {
         fprintf(stderr, "mangowm-panel: wallpaper: %s\n", err);
 
     long long now = render_now_ms();
+    /* One synchronous snapshot so the first frame is correct, then the watch
+     * streams keep the state fresh on every compositor change. */
     for (int i = 0; i < ctx.nbars; i++) bar_refresh(ctx.bars[i], now);
+
+    IpcWatch *watch_mon = ipc ? watch_open("watch all-monitors") : NULL;
+    IpcWatch *watch_cli = ipc ? watch_open("watch all-clients") : NULL;
+    long long watch_retry_at = 0;
+    bool polling = (watch_mon == NULL || watch_cli == NULL);
     long long next_refresh = now + cfg.refresh_interval_ms;
 
     int wl_fd = wayland_fd(wl);
@@ -174,7 +229,7 @@ int main(int argc, char **argv) {
             break;
         }
         now = render_now_ms();
-        long long deadline = next_refresh;
+        long long deadline = polling ? next_refresh : 0;
         for (int i = 0; i < ctx.nbars; i++) {
             long long d = bar_next_deadline(ctx.bars[i], now);
             if (d && (!deadline || d < deadline)) deadline = d;
@@ -191,7 +246,7 @@ int main(int argc, char **argv) {
             if (ms < timeout) timeout = (int)ms;
         }
 
-        struct pollfd fds[3];
+        struct pollfd fds[5];
         int nfds = 0;
         int i_wl = nfds;
         fds[nfds].fd = wl_fd;
@@ -206,6 +261,22 @@ int main(int argc, char **argv) {
         }
         if (tdbus_fd >= 0) {
             fds[nfds].fd = tdbus_fd;
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
+        }
+
+        int i_wmon = -1, i_wcli = -1;
+        if (watch_mon) {
+            i_wmon = nfds;
+            fds[nfds].fd = ipc_watch_fd(watch_mon);
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
+        }
+        if (watch_cli) {
+            i_wcli = nfds;
+            fds[nfds].fd = ipc_watch_fd(watch_cli);
             fds[nfds].events = POLLIN;
             fds[nfds].revents = 0;
             nfds++;
@@ -231,6 +302,25 @@ int main(int argc, char **argv) {
                 break;
             }
         }
+        if (i_wmon >= 0 && (fds[i_wmon].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (!ipc_watch_drain(watch_mon, on_monitors, NULL) ||
+                (fds[i_wmon].revents & (POLLHUP | POLLERR))) {
+                ipc_watch_free(watch_mon);
+                watch_mon = NULL;
+                polling = true;
+                watch_retry_at = render_now_ms() + 2000;
+            }
+        }
+        if (i_wcli >= 0 && (fds[i_wcli].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (!ipc_watch_drain(watch_cli, on_clients, NULL) ||
+                (fds[i_wcli].revents & (POLLHUP | POLLERR))) {
+                ipc_watch_free(watch_cli);
+                watch_cli = NULL;
+                polling = true;
+                watch_retry_at = render_now_ms() + 2000;
+            }
+        }
+
         /* Pump the D-Bus connections on every iteration, not only when
          * poll() reported POLLIN: a message can be read from the socket
          * without being dispatched (leaving it stranded until the next
@@ -242,20 +332,33 @@ int main(int argc, char **argv) {
             tray_dispatch();
 
         now = render_now_ms();
-        if (now >= next_refresh) {
-            for (int i = 0; i < ctx.nbars; i++) bar_refresh(ctx.bars[i], now);
-            next_refresh = now + cfg.refresh_interval_ms;
+        if (polling) {
+            if (now >= next_refresh) {
+                for (int i = 0; i < ctx.nbars; i++) bar_refresh(ctx.bars[i], now);
+                next_refresh = now + cfg.refresh_interval_ms;
+            }
+            if ((!watch_mon || !watch_cli) && now >= watch_retry_at) {
+                if (!watch_mon) watch_mon = ipc ? watch_open("watch all-monitors") : NULL;
+                if (!watch_cli) watch_cli = ipc ? watch_open("watch all-clients") : NULL;
+                watch_retry_at = now + 2000;
+                polling = (watch_mon == NULL || watch_cli == NULL);
+            }
         }
+        apply_state(&ctx, now);
         for (int i = 0; i < ctx.nbars; i++) {
             bar_tick(ctx.bars[i], now);
             bar_render_if_dirty(ctx.bars[i]);
         }
         wallpaper_tick(wp, now);
         if (notify) notify_tick(notify, now);
+        if (toast) toast_sync(toast, now);
     }
 
+    ipc_watch_free(watch_mon);
+    ipc_watch_free(watch_cli);
     for (int i = 0; i < ctx.nbars; i++) bar_destroy(ctx.bars[i]);
     wallpaper_destroy(wp);
+    toast_destroy(toast);
     if (notify) notify_destroy(notify);
     tray_shutdown();
     ipc_free(ipc);

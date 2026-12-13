@@ -169,18 +169,22 @@ static void bar_blit(Bar *bar) {
     bar->dirty = false;
 }
 
+static void bar_dd_draw(Bar *bar);
+
 void bar_render_if_dirty(Bar *bar) {
     if (!bar || !bar->configured || !bar->dirty) return;
     bar_draw_content(bar);
     cairo_surface_flush(bar->cs);
     bar_blit(bar);
+    /* Repaint an open drop-down in the same frame as the bar so interactive
+     * widgets (calendar navigation, sysmon, notification list) update at the
+     * speed of the click instead of the bar refresh interval. */
+    if (bar->dd.open) bar_dd_draw(bar);
 }
 
 /* ------------------------------------------------------------------ */
 /* Drop-down                                                           */
 /* ------------------------------------------------------------------ */
-
-static void bar_dd_draw(Bar *bar);
 
 static void dd_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     (void)s;
@@ -423,7 +427,6 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
     bar->autohide = bcfg->autohide_set ? bcfg->autohide : cfg->autohide;
     bar->dirty = true;
 
-    snprintf(bar->monitor_name, sizeof(bar->monitor_name), "%s", output);
 
     /* fonts */
     char fd[160];
@@ -508,33 +511,45 @@ void bar_destroy(Bar *bar) {
 /* Refresh / tick                                                      */
 /* ------------------------------------------------------------------ */
 
+void bar_apply_state(Bar *bar, const IpcMonitor *monitors, int monitor_count,
+                     const IpcClient *clients, int client_count, long long now_ms) {
+    if (!bar) return;
+    bar->state.now_ms = now_ms;
+    bool changed = false;
+    if (monitor_count != bar->state.monitor_count ||
+        memcmp(bar->state.monitors, monitors,
+               sizeof(monitors[0]) * (size_t)monitor_count) != 0) {
+        memcpy(bar->state.monitors, monitors, sizeof(monitors[0]) * (size_t)monitor_count);
+        bar->state.monitor_count = monitor_count;
+        changed = true;
+    }
+    if (client_count != bar->state.client_count ||
+        memcmp(bar->state.clients, clients,
+               sizeof(clients[0]) * (size_t)client_count) != 0) {
+        memcpy(bar->state.clients, clients, sizeof(clients[0]) * (size_t)client_count);
+        bar->state.client_count = client_count;
+        changed = true;
+    }
+    if (changed) bar->dirty = true;
+}
+
 void bar_refresh(Bar *bar, long long now_ms) {
     if (!bar || !bar->ipc) return;
-    bar->state.now_ms = now_ms;
-
+    IpcMonitor mon[8];
+    int nmon = 0;
     char *json = NULL;
     if (ipc_query(bar->ipc, "get all-monitors", &json)) {
-        IpcMonitor tmp[8];
-        int n = 0;
-        if (ipc_parse_monitors(json, tmp, 8, &n)) {
-            memcpy(bar->state.monitors, tmp, sizeof(tmp[0]) * (size_t)n);
-            bar->state.monitor_count = n;
-        }
+        ipc_parse_monitors(json, mon, 8, &nmon);
         free(json);
-        json = NULL;
     }
+    IpcClient cli[64];
+    int ncli = 0;
+    json = NULL;
     if (ipc_query(bar->ipc, "get all-clients", &json)) {
-        IpcClient tmp[64];
-        int n = 0;
-        if (ipc_parse_clients(json, tmp, 64, &n)) {
-            memcpy(bar->state.clients, tmp, sizeof(tmp[0]) * (size_t)n);
-            bar->state.client_count = n;
-        }
+        ipc_parse_clients(json, cli, 64, &ncli);
         free(json);
     }
-    bar->dirty = true;
-    /* keep an open drop-down in sync with the new state */
-    if (bar->dd.open) bar_dd_draw(bar);
+    bar_apply_state(bar, mon, nmon, cli, ncli, now_ms);
 }
 
 void bar_tick(Bar *bar, long long now_ms) {

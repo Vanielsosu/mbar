@@ -37,6 +37,7 @@ autohide = false
 # unused, kept as a naming example; use [widget.taskbar] and friends
 
 [widget.taglist]
+# tags = ""                 # "" = all tags, "1,2,5" = only these, "5" = first 5
 tag_width = 26
 spacing = 2
 radius = 4
@@ -49,6 +50,7 @@ urgent_fg = "#201b14"
 occupied_fg = "#83e0f2"
 
 [widget.taskbar]
+clients = "monitor"         # "monitor" = this bar's output, "all" = every output
 show = "both"               # "both", "icon" or "text"
 max_width = 220
 padding = 6
@@ -85,6 +87,7 @@ fg = "#d4d4d4"
 
 [widget.sysmon]
 show = "cpu,ram,gpu,vram,temp"
+dd_columns = 0              # 0 = automatic, 1..4 = fixed per-core columns
 padding = 10
 fg = "#d4d4d4"
 label_cpu = "C"
@@ -113,6 +116,8 @@ mode = "fill"               # fill | fit | stretch
 # interval_sec = 120
 
 [notifications]
+# New notifications are shown as transient popups (left click dismisses, right
+# click hides the popup only) and kept in the bell drop-down history.
 enabled = true
 history = 100
 max_items = 10

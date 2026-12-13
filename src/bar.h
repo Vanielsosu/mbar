@@ -28,7 +28,12 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
                 Ipc *ipc, Wl *wl);
 void bar_destroy(Bar *bar);
 
-/* IPC refresh + widget ticks + autohide state machine. */
+/* Apply a shared compositor state snapshot (from watch streams); marks the bar
+ * dirty only when the relevant data actually changed. */
+void bar_apply_state(Bar *bar, const IpcMonitor *monitors, int monitor_count,
+                     const IpcClient *clients, int client_count, long long now_ms);
+
+/* IPC refresh (fallback polling path) + widget ticks + autohide state machine. */
 void bar_refresh(Bar *bar, long long now_ms);
 void bar_tick(Bar *bar, long long now_ms);
 

@@ -14,6 +14,7 @@
 typedef struct {
     bool show_cpu, show_ram, show_gpu, show_vram, show_temp;
     int padding;
+    int dd_columns;
     char fg[32];
     char label_cpu[16], label_ram[16], label_gpu[16], label_vram[16],
          label_temp[16];
@@ -240,11 +241,25 @@ static void bar_rect(cairo_t *cr, int x, int y, int w, int h, double pct,
     }
 }
 
+static int sm_dd_cols(SysmonData *d) {
+    int cols = d->dd_columns;
+    if (cols <= 0) {
+        if (d->ncpu <= 16) cols = 1;
+        else if (d->ncpu <= 32) cols = 2;
+        else cols = 3;
+    }
+    if (cols < 1) cols = 1;
+    if (cols > 4) cols = 4;
+    return cols;
+}
+
 static void sm_dd_size(Widget *w, int *width, int *height) {
     SysmonData *d = w->data;
-    (void)d;
-    *width = 300;
-    *height = 40 + d->ncpu * 18 + d->ntemps * 18 + 110;
+    int cols = sm_dd_cols(d);
+    int rows = d->ncpu > 0 ? (d->ncpu + cols - 1) / cols : 0;
+    *width = cols == 1 ? 300 : 300 + 160 * (cols - 1);
+    if (*width > 780) *width = 780;
+    *height = 40 + rows * 18 + d->ntemps * 18 + 110;
 }
 
 static void sm_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
@@ -261,14 +276,24 @@ static void sm_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     snprintf(buf, sizeof(buf), "CPU %d%%", d->cpu_pct);
     draw_text(cr, layout, buf, 10, y, width - 20, 20, "#d4d4d4", false);
     y += 22;
+    int cols = sm_dd_cols(d);
+    int rows = d->ncpu > 0 ? (d->ncpu + cols - 1) / cols : 0;
+    int col_w = (width - 20) / cols;
     for (int i = 0; i < d->ncpu; i++) {
+        int col = i / rows;
+        int row = i % rows;
+        int x0 = 10 + col * col_w;
+        int cy = y + row * 18;
         snprintf(buf, sizeof(buf), "cpu%-2d", i);
-        draw_text(cr, layout, buf, 10, y, 60, 16, "#a0a0a0", false);
-        bar_rect(cr, 66, y + 3, width - 130, 10, d->core_pct[i], "#83e0f2");
+        draw_text(cr, layout, buf, x0, cy, 60, 16, "#a0a0a0", false);
+        int bar_w = col_w - 110;
+        if (bar_w < 1) bar_w = 1;
+        bar_rect(cr, x0 + 56, cy + 3, bar_w, 10, d->core_pct[i], "#83e0f2");
         snprintf(buf, sizeof(buf), "%3d%%", d->core_pct[i]);
-        draw_text(cr, layout, buf, width - 60, y, 50, 16, "#a0a0a0", false);
-        y += 18;
+        draw_text(cr, layout, buf, x0 + col_w - 50, cy, 50, 16, "#a0a0a0",
+                  false);
     }
+    y += rows * 18;
     y += 4;
     snprintf(buf, sizeof(buf), "RAM  %d%%", d->ram_pct);
     draw_text(cr, layout, buf, 10, y, width - 20, 20, "#d4d4d4", false);
@@ -317,6 +342,7 @@ Widget *sysmon_widget_create(Bar *bar, const Config *cfg) {
     d->show_vram = strstr(show, "vram") != NULL;
     d->show_temp = strstr(show, "temp") != NULL;
     d->padding = widget_opt_int(cfg, "sysmon", "padding", 10);
+    d->dd_columns = widget_opt_int(cfg, "sysmon", "dd_columns", 0);
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, "sysmon", "fg", "#d4d4d4"));
     snprintf(d->label_cpu, sizeof(d->label_cpu), "%s",

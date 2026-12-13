@@ -1,12 +1,15 @@
 #include "ipc.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -40,11 +43,42 @@ static bool ipc_connect(Ipc *ipc) {
     return true;
 }
 
-Ipc *ipc_new(void) {
-    const char *sig = getenv("MANGO_INSTANCE_SIGNATURE");
-    if (!sig || !*sig) {
-        sig = "/run/user/1000/mango-983.sock";
+const char *ipc_socket_path(void) {
+    static char path[200];
+    const char *env = getenv("MANGO_INSTANCE_SIGNATURE");
+    if (env && *env) {
+        snprintf(path, sizeof(path), "%s", env);
+        return path;
     }
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    if (!xdg || !*xdg) xdg = "/run/user/1000";
+    path[0] = '\0';
+    DIR *d = opendir(xdg);
+    if (!d) return path;
+    char best[200] = "";
+    time_t best_t = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strncmp(de->d_name, "mango-", 6) != 0) continue;
+        size_t n = strlen(de->d_name);
+        if (n < 5 || strcmp(de->d_name + n - 5, ".sock") != 0) continue;
+        char full[176];
+        snprintf(full, sizeof(full), "%s/%s", xdg, de->d_name);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (st.st_mtime >= best_t) {
+            best_t = st.st_mtime;
+            snprintf(best, sizeof(best), "%s", full);
+        }
+    }
+    closedir(d);
+    snprintf(path, sizeof(path), "%s", best);
+    return path;
+}
+
+Ipc *ipc_new(void) {
+    const char *sig = ipc_socket_path();
+    if (!sig || !*sig) return NULL;
     Ipc *ipc = calloc(1, sizeof(Ipc));
     if (!ipc) return NULL;
     ipc->fd = -1;
@@ -159,6 +193,135 @@ bool ipc_watch(Ipc *ipc, const char *stream,
     }
     free(acc);
     return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Non-blocking watch stream                                           */
+/* ------------------------------------------------------------------ */
+
+struct IpcWatch {
+    int fd;
+    char *buf;
+    size_t len, cap;
+};
+
+IpcWatch *ipc_watch_new(const char *stream) {
+    const char *path = ipc_socket_path();
+    if (!path || !*path) return NULL;
+    IpcWatch *w = calloc(1, sizeof(*w));
+    if (!w) return NULL;
+    w->fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (w->fd < 0) { free(w); return NULL; }
+    struct sockaddr_un addr = {0};
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    if (connect(w->fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(w->fd);
+        free(w);
+        return NULL;
+    }
+    int fl = fcntl(w->fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(w->fd, F_SETFL, fl | O_NONBLOCK);
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "%s\n", stream);
+    if (send(w->fd, cmd, strlen(cmd), MSG_NOSIGNAL) < 0) {
+        close(w->fd);
+        free(w);
+        return NULL;
+    }
+    w->cap = 16384;
+    w->buf = malloc(w->cap);
+    if (!w->buf) { close(w->fd); free(w); return NULL; }
+    w->len = 0;
+    return w;
+}
+
+int ipc_watch_fd(IpcWatch *w) { return w ? w->fd : -1; }
+
+void ipc_watch_free(IpcWatch *w) {
+    if (!w) return;
+    if (w->fd >= 0) close(w->fd);
+    free(w->buf);
+    free(w);
+}
+
+/* Extract every complete top-level JSON value from the buffer and hand it to
+ * cb. MangoWM writes one JSON object per event; brace counting also tolerates
+ * whitespace/newline separators and pretty-printed payloads. */
+static void watch_process(IpcWatch *w,
+                          void (*cb)(const char *json, void *ud), void *ud) {
+    size_t i = 0;
+    while (i < w->len) {
+        while (i < w->len && isspace((unsigned char)w->buf[i])) i++;
+        if (i >= w->len) break;
+        char first = w->buf[i];
+        if (first != '{' && first != '[') {
+            /* Unexpected byte: drop it rather than stalling the stream. */
+            i++;
+            continue;
+        }
+        size_t j = i;
+        int depth = 0;
+        bool instr = false, esc = false;
+        for (; j < w->len; j++) {
+            char ch = w->buf[j];
+            if (instr) {
+                if (esc) esc = false;
+                else if (ch == '\\') esc = true;
+                else if (ch == '"') instr = false;
+                continue;
+            }
+            if (ch == '"') instr = true;
+            else if (ch == '{' || ch == '[') depth++;
+            else if (ch == '}' || ch == ']') {
+                depth--;
+                if (depth <= 0) { j++; break; }
+            }
+        }
+        if (j > w->len || (j == w->len && depth > 0)) break; /* incomplete */
+        char *msg = malloc(j - i + 1);
+        if (!msg) break;
+        memcpy(msg, w->buf + i, j - i);
+        msg[j - i] = '\0';
+        cb(msg, ud);
+        free(msg);
+        i = j;
+    }
+    if (i > 0) {
+        memmove(w->buf, w->buf + i, w->len - i);
+        w->len -= i;
+    }
+}
+
+bool ipc_watch_drain(IpcWatch *w,
+                     void (*cb)(const char *json, void *ud), void *ud) {
+    if (!w || w->fd < 0) return false;
+    bool alive = true;
+    for (;;) {
+        char tmp[8192];
+        ssize_t n = recv(w->fd, tmp, sizeof(tmp), 0);
+        if (n > 0) {
+            if (w->len + (size_t)n + 1 > w->cap) {
+                size_t cap = w->cap;
+                while (cap < w->len + (size_t)n + 1) cap *= 2;
+                char *nb = realloc(w->buf, cap);
+                if (!nb) return false;
+                w->buf = nb;
+                w->cap = cap;
+            }
+            memcpy(w->buf + w->len, tmp, (size_t)n);
+            w->len += (size_t)n;
+            continue;
+        }
+        if (n == 0) { alive = false; break; }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        alive = false;
+        break;
+    }
+    if (w->len > 0) watch_process(w, cb, ud);
+    if (w->len > (size_t)8 * 1024 * 1024) w->len = 0; /* runaway guard */
+    return alive;
 }
 
 /* ------------------------------------------------------------------ */

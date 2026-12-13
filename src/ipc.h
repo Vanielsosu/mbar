@@ -67,9 +67,24 @@ bool ipc_query(Ipc *ipc, const char *cmd, char **out);
 bool ipc_dispatch(Ipc *ipc, const char *func_and_args);
 
 /* Start watching a stream (e.g. "watch all-tags"). The callback is invoked
- * for each JSON line received. Returns true on success. */
+ * for each JSON message received. Blocks; kept for compatibility. */
 bool ipc_watch(Ipc *ipc, const char *stream,
                void (*cb)(const char *json, void *userdata), void *userdata);
+
+/* Non-blocking watch stream: create once, poll() ipc_watch_fd(), then call
+ * ipc_watch_drain() which invokes cb for every complete JSON message that
+ * arrived. Returns false when the stream hung up (caller may reconnect). */
+typedef struct IpcWatch IpcWatch;
+IpcWatch *ipc_watch_new(const char *stream);
+int ipc_watch_fd(IpcWatch *w);
+bool ipc_watch_drain(IpcWatch *w,
+                     void (*cb)(const char *json, void *userdata),
+                     void *userdata);
+void ipc_watch_free(IpcWatch *w);
+
+/* Path of the compositor IPC socket (env MANGO_INSTANCE_SIGNATURE, or the
+ * newest $XDG_RUNTIME_DIR/mango-*.sock). */
+const char *ipc_socket_path(void);
 
 /* Parse helpers: extract monitors/clients/tags from JSON strings.
  * These use a minimal JSON walker (no external dep). */

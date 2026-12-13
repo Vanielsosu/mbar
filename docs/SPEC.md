@@ -411,3 +411,44 @@ Deviations from the plan:
 - **Dependencies** for 0.2: `wayland-client`, `cairo`, `pango`(`cairo`), `gdk-pixbuf-2.0`,
   `dbus-1`; `lua53` is no longer needed. `curl` is an optional runtime dependency for the
   weather widget; `librsvg` (gdk-pixbuf SVG loader) is an optional dep for SVG icons.
+
+## 12. Follow-up changes (0.2.1)
+
+Implemented on top of 0.2.0:
+
+- **Instant state updates** — instead of polling `get all-monitors` /
+  `get all-clients` every `refresh_interval_ms`, the panel opens mango's watch
+  streams (`watch all-monitors`, `watch all-clients`) via the new non-blocking
+  `IpcWatch` API in `src/ipc.c` (bracket-counting JSON framer, EAGAIN-safe
+  drain). Only changed state marks bars dirty (`bar_apply_state`, memcmp-style),
+  so tag lists and the taskbar react immediately and idle CPU stays low.
+  Polling remains as a fallback when a watch stream cannot be opened and is
+  retried every 2 s.
+- **No-op configure guard** — `layer_configure` ignores repeated configures with
+  an unchanged size; mango re-sends a configure for every commit, which used to
+  feed an endless configure/commit loop.
+- **Taglist** — new `[widget.taglist] tags` option: `""` (all), `"1,2,5"`
+  (subset, rendered/clicked/wheeled in that order), or a bare number `"5"`
+  (first five tags). Fixed urgent-flag off-by-one (`tags[].index` is 1-based),
+  occupancy now only counts clients of the bar's monitor, right click sends
+  `toggleview`, wheel cycles the displayed subset.
+- **Taskbar** — new `[widget.taskbar] clients = "monitor" | "all"`; with `"all"`
+  windows of every output are shown and clicking one first dispatches
+  `focusmon,<monitor>` so the compositor focuses the right output.
+- **SYSmon** — new `[widget.sysmon] dd_columns` (0 = automatic: 1 column for
+  <=16 threads, 2 for <=32, 3 above; explicit 1..4). The drop-down draws
+  per-core rows in columns, so 32 threads no longer produce a 700 px popup.
+- **Date** — clicking the date opens the same drop-down calendar as the clock
+  (local copy of the calendar rendering in `src/widgets/date.c`).
+- **Notification popups** — `Notification` gained transient popup state
+  (`popup`, `popup_until`) separate from history: `notify_tick` no longer
+  removes expired notifications from history, it only hides their popup (and
+  emits `NotificationClosed(1)` once). New APIs `notify_popup_list()` and
+  `notify_popup_hide()`. `src/toast.c` renders up to 4 popups on overlay layer
+  surfaces anchored top-right (urgency accent stripe, app/summary/body); left
+  click dismisses the notification, right click hides the popup but keeps the
+  history entry. Popups appear on the compositor's default output.
+- **Wallpaper folder paths** — `~` / `$HOME` are expanded for `[wallpaper]
+  folder` and per-monitor overrides.
+- **`make pkg`** — dist tarball + `makepkg` run isolated in `.package/`; version
+  bumped to 0.2.1.

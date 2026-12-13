@@ -16,6 +16,7 @@ typedef struct {
     int spacing;
     int radius;
     int icon_size;
+    int all_monitors; /* 0: clients of this bar's monitor, 1: all monitors */
     char bg[32], active_bg[32], fg[32], active_fg[32];
 } TaskbarData;
 
@@ -23,9 +24,22 @@ static const char *client_title(const IpcClient *c) {
     return (c->title[0] != '\0') ? c->title : c->appid;
 }
 
-static bool visible_here(Bar *bar, const IpcClient *c) {
+/* Case-insensitive string equality (keeps the header set unchanged). */
+static bool str_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+        if (ca != cb) return false;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static bool visible_here(TaskbarData *d, Bar *bar, const IpcClient *c) {
     const BarState *st = bar_state(bar);
     if (!c->is_visible) return false;
+    if (d->all_monitors) return true;
     if (c->monitor[0] && strcmp(c->monitor, st->monitor_name) != 0) return false;
     return true;
 }
@@ -79,7 +93,7 @@ static int tb_measure(Widget *w, int h) {
     int total = 0;
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
-        if (!visible_here(bar, c)) continue;
+        if (!visible_here(d, bar, c)) continue;
         total += button_width(d, w, c) + d->spacing;
     }
     return total ? total - d->spacing : 0;
@@ -96,7 +110,7 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
 
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
-        if (!visible_here(bar, c)) continue;
+        if (!visible_here(d, bar, c)) continue;
         int bw = button_width(d, w, c);
         int by = y + (h - rect_h) / 2;
         double r, g, b, a;
@@ -139,10 +153,17 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
     int bx = 0;
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
-        if (!visible_here(bar, c)) continue;
+        if (!visible_here(d, bar, c)) continue;
         int bw = button_width(d, w, c);
         if (x >= bx && x < bx + bw) {
-            char cmd[64];
+            char cmd[80];
+            /* If the client lives on another monitor, focus that output
+             * first so the compositor focuses the right screen. Failure is
+             * ignored: focusid below still tries. */
+            if (c->monitor[0] && strcmp(c->monitor, st->monitor_name) != 0) {
+                snprintf(cmd, sizeof(cmd), "focusmon,%s", c->monitor);
+                ipc_dispatch(bar_ipc(bar), cmd);
+            }
             /* mango's focusid takes the target client through the dispatch
              * "client,<id>" suffix: "focusid client,<id>". */
             snprintf(cmd, sizeof(cmd), "focusid client,%d", c->id);
@@ -169,6 +190,8 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     if (!strcmp(show, "icon") || !strcmp(show, "icons")) d->show = 1;
     else if (!strcmp(show, "text")) d->show = 2;
     else d->show = 0;
+    const char *clients = widget_opt_str(cfg, "taskbar", "clients", "monitor");
+    d->all_monitors = str_ieq(clients, "all") ? 1 : 0;
     d->max_width = widget_opt_int(cfg, "taskbar", "max_width", 220);
     d->padding = widget_opt_int(cfg, "taskbar", "padding", 6);
     d->spacing = widget_opt_int(cfg, "taskbar", "spacing", 4);

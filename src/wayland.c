@@ -347,11 +347,20 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
                             uint32_t serial, uint32_t width, uint32_t height) {
     WlSurface *s = data;
     zwlr_layer_surface_v1_ack_configure(ls, serial);
+    bool same = s->configured &&
+                s->width == (int32_t)width && s->height == (int32_t)height;
+    if (s->wl->debug)
+        fprintf(stderr, "wl: configure %s %dx%d%s\n", s->cfg.ns, width, height,
+                same ? " (unchanged)" : "");
     s->width = (int32_t)width;
     s->height = (int32_t)height;
     s->configured = true;
-    if (s->wl->debug)
-        fprintf(stderr, "wl: configure %s %dx%d\n", s->cfg.ns, width, height);
+    /* Compositors may re-send a configure for every commit; recreating the
+     * cairo surface and redrawing on an unchanged size would feed an endless
+     * configure/commit loop (high CPU, sluggish redraws). */
+    if (same) {
+        return;
+    }
     if (s->cb.configure) s->cb.configure(s, s->width, s->height, s->cb.ud);
 }
 

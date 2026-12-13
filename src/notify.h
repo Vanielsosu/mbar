@@ -18,7 +18,9 @@ typedef struct {
     char icon[256];
     int urgency; /* 0 low, 1 normal, 2 critical */
     long long time_ms;
-    long long expire_at; /* 0 = never */
+    long long expire_at; /* 0 = never (kept for compatibility) */
+    bool popup;          /* a toast should currently be shown */
+    long long popup_until; /* absolute monotonic ms to hide toast; 0 = never */
     int icon_w, icon_h;
     unsigned char *icon_data; /* cairo ARGB32, owned */
 } Notification;
@@ -44,6 +46,13 @@ void notify_dismiss(Notify *n, int id);
 void notify_clear(Notify *n);
 int notify_unread(Notify *n);
 int notify_popup_count(Notify *n);
+
+/* Fills out with pointers to currently-popupped notifications, newest first.
+ * Returns the number written (bounded by max). */
+int notify_popup_list(Notify *n, const Notification **out, int max);
+
+/* Hides the toast for id (keeps it in history); no NotificationClosed. */
+void notify_popup_hide(Notify *n, int id);
 
 /* Icon for a notification (cached surface) or NULL. */
 cairo_surface_t *notify_notification_icon(Notify *n, const Notification *nt);

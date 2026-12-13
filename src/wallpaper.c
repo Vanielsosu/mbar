@@ -296,6 +296,29 @@ static void start_cycle(WpMonitor *m, long long now_ms) {
 static void wp_enter(WlSurface *s, void *ud) { (void)s; (void)ud; }
 static void wp_leave(WlSurface *s, void *ud) { (void)s; (void)ud; }
 
+static void expand_home(const char *in, char *out, size_t outlen) {
+    const char *home = getenv("HOME");
+    const char *rest = NULL;
+    if (home && home[0]) {
+        if (in[0] == '~' && (in[1] == '/' || in[1] == '\0')) rest = in + 1;
+        else if (strncmp(in, "$HOME", 5) == 0 && (in[5] == '/' || in[5] == '\0')) rest = in + 5;
+    }
+    if (rest) {
+        size_t hl = strlen(home);
+        if (hl >= outlen) hl = outlen - 1;
+        memcpy(out, home, hl);
+        size_t rl = strlen(rest);
+        if (hl + rl >= outlen) rl = outlen - hl - 1;
+        memcpy(out + hl, rest, rl);
+        out[hl + rl] = '\0';
+        return;
+    }
+    size_t n = strlen(in);
+    if (n >= outlen) n = outlen - 1;
+    memcpy(out, in, n);
+    out[n] = '\0';
+}
+
 static void resolve_monitor_cfg(const Config *cfg, const char *name,
                                 WallpaperMonitorCfg *out) {
     *out = (WallpaperMonitorCfg){0};
@@ -324,6 +347,9 @@ static void resolve_monitor_cfg(const Config *cfg, const char *name,
         if (mc->interval_sec_set) out->interval_sec = mc->interval_sec;
         break;
     }
+    char expanded[256];
+    expand_home(out->folder, expanded, sizeof(expanded));
+    snprintf(out->folder, sizeof(out->folder), "%s", expanded);
 }
 
 Wallpaper *wallpaper_init(const Config *cfg, Wl *wl, char *err, size_t errlen) {

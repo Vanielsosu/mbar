@@ -14,28 +14,33 @@ surfaces, so it needs no toolkit or runtime beyond cairo/pango/gdk-pixbuf/dbus.
   position, height, layer, colours and widget set (`output = ""` / `"all"` means
   every monitor)
 - **Tag list** — reads tag count, active/urgent state and client counts from the
-  compositor (`get tags <monitor>`, `get all-monitors`), so no `count` setting is
-  needed. Left click switches a tag (`view,<mask>`), right click toggles its
+  compositor (`get all-monitors` plus live watch streams), so no `count` setting
+  is needed. Left click switches a tag (`view,<mask>`), right click toggles its
   visibility (`toggleview,<mask>`), mouse wheel cycles to the previous/next tag.
-  `index` and `dot` display modes, optional client-count badges.
-- **Taskbar** — windows of the current monitor's active tags; icon + text, icons
-  only or text only; click a button to focus the window (focuses the monitor and
-  switches tag first when needed); focused/urgent highlighting; automatic
-  `application-x-executable` fallback icon.
+  `index` and `dot` display modes, optional client-count badges, and an optional
+  subset of tags (`tags = "1,2,5"`) when only a few are wanted.
+- **Taskbar** — windows of the current monitor (or every monitor with
+  `clients = "all"`); icon + text, icons only or text only; click a button to
+  focus the window (focuses the monitor first when the window lives on another
+  output); focused/urgent highlighting; automatic `application-x-executable`
+  fallback icon.
 - **Clock** — configurable `strftime` format; click opens a month calendar
   drop-down.
-- **Date** — `strftime` format.
+- **Date** — `strftime` format; click opens the same month calendar as the clock.
 - **Weather** — temperature + conditions from `wttr.in` (or any compatible JSON
   endpoint) fetched in the background, refreshed at an interval.
 - **SYSmon** — CPU load, RAM usage, GPU load, VRAM usage and temperature
-  (hwmon/amdgpu/k10temp). Click opens a drop-down with per-core CPU load.
+  (hwmon/amdgpu/k10temp). Click opens a drop-down with per-core CPU load, laid
+  out in multiple columns for CPUs with many threads (`dd_columns`, automatic
+  by default).
 - **System tray** — StatusNotifierItem host (implements
   `org.kde.StatusNotifierWatcher`, or observes an existing watcher); left click
   activates the item, right click opens its menu.
 - **Notifications** — implements `org.freedesktop.Notifications` itself
-  (optional — disable it if you use dunst/mako/swaync) and shows a bell with the
-  unread count; the drop-down lists the history, click an entry to dismiss it,
-  "Clear all" empties it.
+  (optional — disable it if you use dunst/mako/swaync): new notifications are
+  shown as transient popups in the top-right corner (left click dismisses,
+  right click hides the popup only), and the bell widget keeps the history in a
+  drop-down; click an entry to dismiss it, "Clear all" empties it.
 - **Wallpaper engine** — cycles a folder of images on full-screen background
   layer surfaces, animated (fade/slide/wipe) in sync with the compositor's frame
   callbacks, per-monitor configuration. A folder with a single image is shown
@@ -43,6 +48,9 @@ surfaces, so it needs no toolkit or runtime beyond cairo/pango/gdk-pixbuf/dbus.
 - **Auto-hide** — per bar; hides after `hide_delay_ms` without pointer activity,
   releases its exclusive zone and reveals again when the pointer reaches the
   bar edge.
+- **Instant updates** — the panel subscribes to mango's `watch all-monitors` /
+  `watch all-clients` IPC streams and only redraws when state actually changes,
+  which keeps CPU use low and makes tags/taskbar react immediately.
 
 ## Building
 
@@ -117,6 +125,7 @@ share them:
 ```toml
 [widget.taglist]
 mode = "index"              # index | dot
+tags = ""                   # "" = all tags; "1,2,5" = only these; "5" = first 5
 show_count = true
 tag_width = 26
 spacing = 2
@@ -128,6 +137,7 @@ empty_bg = "#2a2a2aff"
 urgent_bg = "#ad401fff"
 
 [widget.taskbar]
+clients = "monitor"         # monitor | all = show windows of every output
 show = "both"               # both | icon | text
 icon_size = 16
 max_width = 220
@@ -152,6 +162,7 @@ padding = 10
 
 [widget.sysmon]
 show = "cpu,ram,gpu,vram,temp"
+dd_columns = 0              # 0 = automatic, 1..4 = fixed per-core columns
 padding = 10
 label_cpu = "C"
 label_ram = "M"
@@ -192,7 +203,10 @@ display's refresh rate.
 
 ### Notifications and tray
 
-`[notifications] enabled = false` disables the built-in notification server and
+New notifications appear as transient popups (top-right, overlay layer) for the
+requested timeout and stay in the notification-center history afterwards;
+left-clicking a popup dismisses the notification, right-clicking only hides the
+popup. `[notifications] enabled = false` disables the built-in notification server and
 shows a muted bell and no unread count — use this when another daemon
 (dunst, mako, swaync, ...) owns `org.freedesktop.Notifications`. The system tray
 needs a session bus; when another StatusNotifierWatcher is already running the

@@ -62,6 +62,10 @@ occupied_fg = "#83e0f2"
 # "visible-on-display" (only visible clients on this bar's output).
 clients = "monitor"
 show = "both"               # "both", "icon" or "text"
+# When to open the window preview menu: "click" (right click) or "hover"
+# (pointer rests on a button for preview_delay_ms, no click needed).
+preview = "click"
+preview_delay_ms = 350
 max_width = 220
 padding = 6
 spacing = 4

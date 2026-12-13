@@ -87,7 +87,7 @@ static void dt_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     DateData *d = w->data;
     Bar *bar = w->bar;
     const Config *cfg = bar_config(bar);
-    PangoLayout *layout = bar_layout(bar);
+    PangoLayout *layout = bar_dd_layout(bar);
     double r, g, b, a;
 
     if (parse_color("#201b14f2", &r, &g, &b, &a)) {

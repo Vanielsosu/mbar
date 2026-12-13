@@ -391,7 +391,10 @@ Wallpaper *wallpaper_init(const Config *cfg, Wl *wl, char *err, size_t errlen) {
             .full_width = true,
             .width = 0,
             .height = 0,
-            .exclusive = 0,
+            /* -1: ignore other surfaces' exclusive zones (e.g. the bar's
+             * reserved strip) so the wallpaper never shifts/resizes when a
+             * bar hides or shows itself. */
+            .exclusive = -1,
             .margin_x = 0,
             .margin_y = 0,
             .keyboard = false,

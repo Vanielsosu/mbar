@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.4.1
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -45,5 +45,8 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
-* Sun Dec 13 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.4.1-1
-- Initial package.
+* Sun Dec 13 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.5.0-1
+- Taskbar hover previews and compact menu when no preview is available
+- Application icons via .desktop entries and Steam library artwork
+- Fix clock wall time, wallpaper shift on autohide, drop-down Pango layout
+- Caffeine widget, audio Lua widgets, docs/ARCHITECTURE.md

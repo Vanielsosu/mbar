@@ -30,7 +30,7 @@ makepkg -si
 Or install the release package (`.pkg.tar.zst` from the releases page):
 
 ```sh
-sudo pacman -U mbar-0.4.1-1-x86_64.pkg.tar.zst
+sudo pacman -U mbar-0.5.0-1-x86_64.pkg.tar.zst
 ```
 
 The package installs `/usr/bin/mbar`, `/usr/share/mbar/config.toml`,
@@ -41,7 +41,7 @@ The package installs `/usr/bin/mbar`, `/usr/share/mbar/config.toml`,
 Install the release package:
 
 ```sh
-sudo apt install ./mbar_0.4.1_amd64.deb
+sudo apt install ./mbar_0.5.0_amd64.deb
 ```
 
 Or build from a checkout (the `debian/` directory is standard Debian
@@ -50,20 +50,20 @@ packaging):
 ```sh
 sudo apt build-dep .
 dpkg-buildpackage -b -uc -us
-sudo apt install ../mbar_0.4.1_amd64.deb
+sudo apt install ../mbar_0.5.0_amd64.deb
 ```
 
 ## Fedora / RHEL / openSUSE
 
 ```sh
-sudo dnf install ./mbar-0.4.1-1.x86_64.rpm
+sudo dnf install ./mbar-0.5.0-1.x86_64.rpm
 ```
 
 Or build from a checkout:
 
 ```sh
 sudo dnf builddep rpm/mbar.spec
-make rpm          # produces mbar-0.4.1-1.x86_64.rpm
+make rpm          # produces mbar-0.5.0-1.x86_64.rpm
 ```
 
 ## Manual build (any distribution)

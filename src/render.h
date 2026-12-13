@@ -27,6 +27,7 @@ cairo_surface_t *render_image_load(const char *path, int target_w, int target_h,
 cairo_surface_t *render_pixbuf_surface(void *pixbuf, int w, int h);
 
 long long render_now_ms(void);
+long long render_wall_ms(void);
 void render_sleep_ms(long long ms);
 
 #endif

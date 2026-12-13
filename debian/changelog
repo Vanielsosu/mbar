@@ -1,3 +1,16 @@
+mbar (0.5.0-1) unstable; urgency=medium
+
+  * Taskbar hover previews (`preview = "hover"`), compact menu when no live
+    preview is available.
+  * Application icon resolution through .desktop entries and Steam library
+    artwork (Thunar, osu!, Steam games).
+  * Fix clock using wall-clock time, wallpaper shifting when the bar autohides,
+    and drop-down rendering through a dedicated Pango layout.
+  * New docs/ARCHITECTURE.md modularisation notes; Caffeine widget; audio Lua
+    widgets.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Sun, 13 Dec 2026
+
 mbar (0.4.1-1) unstable; urgency=medium
 
   * Taskbar: four client-filter modes (monitor, all, visible,

@@ -4,7 +4,7 @@
 name: mbar
 arch: amd64
 platform: linux
-version: 0.4.1
+version: 0.5.0
 section: utils
 priority: optional
 maintainer: mbar contributors <vanielsosu@users.noreply.github.com>
@@ -41,10 +41,13 @@ overrides:
         file_info: {mode: 0755}
       - src: ./config/config.toml
         dst: /usr/share/mbar/config.toml
+        file_info: {mode: 0644}
       - src: ./modules
         dst: /usr/share/mbar/modules
+        file_info: {mode: 0644}
       - src: ./LICENSE
         dst: /usr/share/doc/mbar/copyright
+        file_info: {mode: 0644}
   rpm:
     recommends:
       - grim
@@ -61,15 +64,20 @@ overrides:
         file_info: {mode: 0755}
       - src: ./config/config.toml
         dst: /usr/share/mbar/config.toml
+        file_info: {mode: 0644}
       - src: ./modules
         dst: /usr/share/mbar/modules
+        file_info: {mode: 0644}
       - src: ./LICENSE
         dst: /usr/share/licenses/mbar/LICENSE
+        file_info: {mode: 0644}
 contents:
   - src: ./mbar
     dst: /usr/bin/mbar
     file_info: {mode: 0755}
   - src: ./config/config.toml
     dst: /usr/share/mbar/config.toml
+    file_info: {mode: 0644}
   - src: ./modules
     dst: /usr/share/mbar/modules
+    file_info: {mode: 0644}

@@ -15,7 +15,8 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 - **Widgets** — tag list (reads tags from the compositor over IPC, live watch
   streams, optional tag subsets), taskbar (icon / text / both; four client
   filters — `monitor`, `all`, `visible`, `visible-on-display` — click to focus,
-  middle-click to minimise, right-click for a live preview with Close/Hide),
+  middle-click to minimise, right-click for a live preview with Close/Hide —
+  or `preview = "hover"` to open it without clicking),
   clock with calendar drop-down, date, weather,
   system monitor (CPU, RAM, GPU, VRAM, temperatures; per-core drop-down with
   optional columns), system tray with app menus
@@ -34,6 +35,9 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   (`panel.exec`), dispatch compositor commands and build interactive drop-down
   menus with per-item callbacks. Bundled examples include a PulseAudio/PipeWire
   volume widget and a microphone widget.
+- **Proper app icons** — taskbar/notification icons resolve through icon
+  themes, `.desktop` entries and Steam library artwork (Steam games, Thunar,
+  osu! and friends).
 - **TOML configuration**, no rebuild needed to rearrange the bar.
 
 ## Install
@@ -46,19 +50,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.4.1-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.5.0-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.4.1_amd64.deb
+sudo apt install ./mbar_0.5.0_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.4.1-1.x86_64.rpm
+sudo dnf install ./mbar-0.5.0-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 
@@ -87,7 +91,8 @@ config is installed at `/usr/share/mbar/config.toml`.
 Full documentation lives in the **[wiki](https://github.com/Vanielsosu/mbar/wiki)**
 (also as markdown in [docs/guide](docs/guide/README.md)):
 Installation, Configuration, Widgets, Lua widgets, Toasts, Notifications,
-Tray, Wallpaper, Troubleshooting, Development.
+Tray, Wallpaper, Troubleshooting, Development. Internal module layout and
+extraction notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Dependencies
 

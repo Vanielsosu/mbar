@@ -49,6 +49,8 @@ Window buttons from MangoWM's client list.
 | `spacing` | `4` | gap between buttons |
 | `radius` | `4` | corner radius |
 | `icon_size` | `16` | icon edge in pixels |
+| `preview` | `click` | when to open the preview menu: `click` (right click) or `hover` (no click, after `preview_delay_ms`) |
+| `preview_delay_ms` | `350` | hover delay before the preview opens |
 | `bg` / `active_bg` | `#3a3a3aff` / `#4a4a4aff` | normal / focused button |
 | `fg` / `active_fg` | `#ffffff` / `#ffffff` | text colours |
 
@@ -56,9 +58,19 @@ Window buttons from MangoWM's client list.
 monitor and switches to its tag if needed); right click opens a drop-down with
 a live window preview, the window title and two actions — **Close**
 (`killclient`) and **Hide** (`minimized`); middle click minimises the window
-directly. The preview is captured with `grim` (optional dependency, see
-[Dependencies](Installation.md)); without `grim` the app icon is shown instead.
-Icons are resolved from the app id via the icon theme.
+directly. With `preview = "hover"` the same menu opens when the pointer rests
+on a button, and closes when it leaves the bar and the menu.
+
+The preview is captured with `grim` (optional dependency, see
+[Installation](Installation.md)). When a capture is not possible (no `grim`,
+window minimised or on another tag) the preview box is omitted and a compact
+menu with the app icon, title and a hint is shown instead.
+
+Icons are resolved by `icon_lookup_app()`: first the app id and window title as
+icon-theme names, then a matching `.desktop` entry (`StartupWMClass`, file name,
+`Name` or `Exec`; covers apps such as Thunar and osu!), then Steam library
+artwork for `steam_app_<id>` windows or titles matching an installed
+`appmanifest`, and finally the generic executable icon.
 
 ## clock
 
@@ -142,6 +154,8 @@ StatusNotifierItem host — see [Tray](Tray.md).
 | `padding` | `6` | horizontal padding |
 | `spacing` | `8` | gap between icons |
 | `icon_size` | `16` | icon edge in pixels |
+| `preview` | `click` | when to open the preview menu: `click` (right click) or `hover` (no click, after `preview_delay_ms`) |
+| `preview_delay_ms` | `350` | hover delay before the preview opens |
 
 **Actions:** left click activates the item (`Activate`); right click opens its
 context menu — a native `ContextMenu` when the item implements it, otherwise a
@@ -157,3 +171,5 @@ Bell with an unread counter; opens a notification-centre drop-down. See
 |---|---|---|
 | `padding` | `6` | horizontal padding |
 | `icon_size` | `16` | icon edge in pixels |
+| `preview` | `click` | when to open the preview menu: `click` (right click) or `hover` (no click, after `preview_delay_ms`) |
+| `preview_delay_ms` | `350` | hover delay before the preview opens |

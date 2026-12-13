@@ -58,6 +58,7 @@ Wl *bar_wl(Bar *bar);
 WlSurface *bar_surface(Bar *bar);
 cairo_t *bar_cairo(Bar *bar);
 PangoLayout *bar_layout(Bar *bar);
+PangoLayout *bar_dd_layout(Bar *bar);
 PangoFontDescription *bar_font(Bar *bar);
 PangoFontDescription *bar_icon_font(Bar *bar);
 struct Widget **bar_widgets(Bar *bar, int *count);
@@ -66,5 +67,9 @@ struct Widget **bar_widgets(Bar *bar, int *count);
 void bar_dropdown_toggle(Bar *bar, Widget *owner);
 void bar_dropdown_close(Bar *bar);
 bool bar_dropdown_is_open(Bar *bar);
+Widget *bar_dropdown_owner(Bar *bar);
+int bar_dropdown_width(Bar *bar);
+int bar_dropdown_height(Bar *bar);
+void bar_dropdown_defer_close(Bar *bar, int delay_ms);
 
 #endif

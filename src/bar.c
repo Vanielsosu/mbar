@@ -33,6 +33,7 @@ struct Bar {
     Widget *widgets[MAX_BAR_WIDGETS];
     int nwidgets;
     int nleft;      /* first nleft entries are the left section */
+    Widget *hover;  /* widget under the pointer, for hover drop-downs */
 
     cairo_surface_t *cs;
     cairo_t *cr;
@@ -72,6 +73,10 @@ Wl *bar_wl(Bar *bar) { return bar->wl; }
 WlSurface *bar_surface(Bar *bar) { return bar->surface; }
 cairo_t *bar_cairo(Bar *bar) { return bar->cr; }
 PangoLayout *bar_layout(Bar *bar) { return bar->layout; }
+PangoLayout *bar_dd_layout(Bar *bar) {
+    if (bar && bar->dd.layout) return bar->dd.layout;
+    return bar ? bar->layout : NULL;
+}
 PangoFontDescription *bar_font(Bar *bar) { return bar->font; }
 PangoFontDescription *bar_icon_font(Bar *bar) { return bar->icon_font; }
 int bar_width(Bar *bar) { return bar->width; }
@@ -81,6 +86,16 @@ void bar_request_redraw(Bar *bar) { if (bar) bar->dirty = true; }
 void bar_redraw(Bar *bar) { if (bar) bar->dirty = true; }
 bool bar_configured(Bar *bar) { return bar && bar->configured; }
 bool bar_dropdown_is_open(Bar *bar) { return bar && bar->dd.open; }
+
+Widget *bar_dropdown_owner(Bar *bar) { return bar ? bar->dd.owner : NULL; }
+int bar_dropdown_width(Bar *bar) { return bar ? bar->dd.w : 0; }
+int bar_dropdown_height(Bar *bar) { return bar ? bar->dd.h : 0; }
+
+void bar_dropdown_defer_close(Bar *bar, int delay_ms) {
+    if (!bar || !bar->dd.open) return;
+    if (delay_ms < 0) delay_ms = 0;
+    bar->dd.close_at = render_now_ms() + delay_ms;
+}
 
 /* ------------------------------------------------------------------ */
 /* Rendering                                                           */
@@ -200,10 +215,15 @@ static void dd_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     bar->dd.h = h;
     if (bar->dd.cs) cairo_surface_destroy(bar->dd.cs);
     if (bar->dd.cr) cairo_destroy(bar->dd.cr);
+    if (bar->dd.layout) g_object_unref(bar->dd.layout);
     bar->dd.cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     bar->dd.cr = cairo_create(bar->dd.cs);
-    if (!bar->dd.layout && bar->cr)
-        bar->dd.layout = pango_cairo_create_layout(bar->dd.cr);
+    /* A PangoLayout is bound to the cairo context it was created with, so a
+     * fresh menu surface needs a fresh layout (widgets use bar_dd_layout()
+     * while drawing a drop-down). */
+    bar->dd.layout = pango_cairo_create_layout(bar->dd.cr);
+    if (bar->dd.layout && bar->font)
+        pango_layout_set_font_description(bar->dd.layout, bar->font);
     bar_dd_draw(bar);
 }
 
@@ -274,6 +294,7 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
     owner->ops->dropdown_size(owner, &w, &h);
     if (w <= 0 || h <= 0) return;
     if (w > bar->width) w = bar->width;
+    if (w <= 0 || h <= 0) return;
 
     bar->dd.owner = owner;
     bar->dd.w = w;
@@ -323,6 +344,8 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
 
 void bar_dropdown_close(Bar *bar) {
     if (!bar || !bar->dd.open) return;
+    if (bar->dd.owner && bar->dd.owner->ops->dropdown_close)
+        bar->dd.owner->ops->dropdown_close(bar->dd.owner);
     bar->dd.open = false;
     bar->dd.owner = NULL;
     bar->dd.close_at = 0;
@@ -384,9 +407,22 @@ static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
 }
 
 static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
-    (void)s; (void)x; (void)y;
+    (void)s;
     Bar *bar = ud;
     bar->last_inside = render_now_ms();
+    /* Track which widget the pointer is over and notify widgets on changes,
+     * so a widget can open its drop-down on hover (taskbar preview). */
+    Widget *hit = NULL;
+    for (int i = 0; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (x >= w->x && x < w->x + w->width) { hit = w; break; }
+    }
+    if (hit == bar->hover) return;
+    if (bar->hover && bar->hover->ops->hover_leave)
+        bar->hover->ops->hover_leave(bar->hover);
+    bar->hover = hit;
+    if (hit && hit->ops->hover_enter)
+        hit->ops->hover_enter(hit, x - hit->x, y);
 }
 
 static void bar_axis(WlSurface *s, int32_t axis, int32_t value, void *ud) {
@@ -417,6 +453,10 @@ static void bar_enter(WlSurface *s, void *ud) {
 static void bar_leave(WlSurface *s, void *ud) {
     (void)s;
     Bar *bar = ud;
+    if (bar->hover) {
+        if (bar->hover->ops->hover_leave) bar->hover->ops->hover_leave(bar->hover);
+        bar->hover = NULL;
+    }
     if (bar->autohide) {
         bar->hide_at = render_now_ms() + bar->cfg->hide_delay_ms;
     }

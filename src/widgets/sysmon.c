@@ -264,7 +264,7 @@ static void sm_dd_size(Widget *w, int *width, int *height) {
 
 static void sm_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     SysmonData *d = w->data;
-    PangoLayout *layout = bar_layout(w->bar);
+    PangoLayout *layout = bar_dd_layout(w->bar);
     double r, g, b, a;
     if (parse_color("#201b14f2", &r, &g, &b, &a)) {
         cairo_set_source_rgba(cr, r, g, b, a);

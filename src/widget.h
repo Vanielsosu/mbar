@@ -35,6 +35,10 @@ struct WidgetOps {
     void (*dropdown_size)(struct Widget *w, int *width, int *height);
     void (*dropdown_draw)(struct Widget *w, cairo_t *cr, int width, int height);
     bool (*dropdown_click)(struct Widget *w, uint32_t button, int x, int y);
+    void (*dropdown_close)(struct Widget *w);
+    /* Pointer hover inside the widget's own bar area (no button pressed). */
+    void (*hover_enter)(struct Widget *w, int x, int y);
+    void (*hover_leave)(struct Widget *w);
     void (*destroy)(struct Widget *w);
 };
 

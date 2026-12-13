@@ -17,7 +17,9 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
   supports tag subsets, left/right click and scroll.
 - **Taskbar** for the current monitor or all monitors, icons/text/both,
   click to focus the window, right-click for a window preview menu
-  (Close/Hide), middle-click to minimise.
+  (Close/Hide) or `preview = "hover"` to open it on hover, middle-click to
+  minimise. Application icons resolve through icon themes, `.desktop` entries
+  and Steam library artwork.
 - **System tray** (StatusNotifierItem host), with icon and menu activation.
 - **Notifications**: optional built-in notification server, popup toasts and a
   notification-centre drop-down.
@@ -38,6 +40,7 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
 - [Wallpaper](Wallpaper.md)
 - [Troubleshooting](Troubleshooting.md)
 - [Development](Development.md)
+- [Architecture](../ARCHITECTURE.md)
 - [Credits and licenses](Credits.md)
 
 ## Quick start

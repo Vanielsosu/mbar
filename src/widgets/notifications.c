@@ -89,7 +89,7 @@ static void fmt_age(long long time_ms, char *buf, size_t len) {
 
 static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     Notify *n = notify_global();
-    PangoLayout *layout = bar_layout(w->bar);
+    PangoLayout *layout = bar_dd_layout(w->bar);
     double r, g, b, a;
     if (parse_color("#201b14f2", &r, &g, &b, &a)) {
         cairo_set_source_rgba(cr, r, g, b, a);
@@ -145,8 +145,10 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     (void)button;
     Notify *n = notify_global();
     if (!n) return false;
+    int dd_w = bar_dropdown_width(w->bar);
+    if (dd_w <= 0) dd_w = DD_W;
     if (y < DD_HEADER) {
-        if (x > DD_W - 96) notify_clear(n);
+        if (x > dd_w - 96) notify_clear(n);
         bar_redraw(w->bar);
         return true;
     }

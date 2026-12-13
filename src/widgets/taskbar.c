@@ -18,6 +18,9 @@
 #define DD_PREVIEW_W 300
 #define DD_PREVIEW_H 170
 #define DD_BTN_H 34
+/* Compact drop-down: used when no live preview can be captured, so the
+ * preview box is hidden instead of showing an empty/placeholder area. */
+#define DD_H_SMALL 168
 
 /* Which clients the taskbar lists. */
 enum {
@@ -39,6 +42,11 @@ typedef struct {
     /* Drop-down state: cached preview image and target client id. */
     int dd_client_id;
     cairo_surface_t *dd_img;
+    /* Preview-on-hover state (see tb_hover_* / tb_tick). */
+    int preview_hover;   /* 1 = open the preview menu when hovering a button */
+    int preview_delay_ms;
+    int hover_client_id;
+    long long hover_at;
 } TaskbarData;
 
 static const char *client_title(const IpcClient *c) {
@@ -85,11 +93,7 @@ static bool client_matches(TaskbarData *d, Bar *bar, const IpcClient *c) {
 /* Resolve a window icon: try the app id, then the window title, then the
  * stock "application-x-executable" icon from the icon theme. */
 static cairo_surface_t *client_icon(const TaskbarData *d, const IpcClient *c) {
-    cairo_surface_t *icon = NULL;
-    if (c->appid[0]) icon = icon_lookup(c->appid, d->icon_size);
-    if (!icon && c->title[0]) icon = icon_lookup(c->title, d->icon_size);
-    if (!icon) icon = icon_lookup("application-x-executable", d->icon_size);
-    return icon;
+    return icon_lookup_app(c->appid, c->title, d->icon_size);
 }
 
 static int button_width(TaskbarData *d, Widget *w, const IpcClient *c) {
@@ -220,13 +224,20 @@ static const IpcClient *button_at(TaskbarData *d, Widget *w, int x) {
 
 static void tb_dropdown_size(Widget *w, int *width, int *height) {
     TaskbarData *d = w->data;
-    if (!find_client(w->bar, d->dd_client_id)) {
+    const IpcClient *c = find_client(w->bar, d->dd_client_id);
+    if (!c) {
         *width = 0;
         *height = 0;
         return;
     }
     *width = DD_W;
-    *height = DD_H;
+    /* Capture here (before the surface is created) so the drop-down can be
+     * sized for the content it will actually show: no preview -> compact. */
+    bool capturable = c->is_visible && !c->is_minimized && c->width > 0 &&
+                      c->height > 0 && capture_available();
+    if (!d->dd_img && capturable)
+        d->dd_img = capture_region(c->x, c->y, c->width, c->height, 500);
+    *height = d->dd_img ? DD_H : DD_H_SMALL;
 }
 
 /* Draw the preview area: cached screencopy scaled to fit, or the app icon /
@@ -235,7 +246,7 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
     const IpcClient *c = find_client(bar, d->dd_client_id);
-    PangoLayout *layout = bar_layout(bar);
+    PangoLayout *layout = bar_dd_layout(bar);
     double r, g, b, a;
 
     /* Background. */
@@ -247,15 +258,11 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
 
     int px = DD_PAD;
     int py = DD_PAD;
+    bool compact = height < DD_H;
 
-    /* Preview area. */
-    /* Only a visible window has anything on screen to capture; minimized or
-     * hidden (other tag) windows fall back to the app icon. */
-    if (!d->dd_img && c && c->is_visible && !c->is_minimized &&
-        c->width > 0 && c->height > 0 && capture_available())
-        d->dd_img = capture_region(c->x, c->y, c->width, c->height, 500);
-
-    if (d->dd_img) {
+    /* Preview area: only when a live capture was available (captured in
+     * tb_dropdown_size()); otherwise the box is omitted entirely. */
+    if (d->dd_img && !compact) {
         double iw = cairo_image_surface_get_width(d->dd_img);
         double ih = cairo_image_surface_get_height(d->dd_img);
         if (iw > 0 && ih > 0) {
@@ -273,35 +280,29 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
             cairo_paint(cr);
             cairo_restore(cr);
         }
-    } else if (c) {
-        /* Fallback: app icon, else a rounded placeholder with the title. */
+    } else if (c && !compact) {
+        /* Defensive: draw() ran without a cached preview. */
+    }
+
+    int ty;
+    if (compact && c) {
+        /* No preview available: a small app icon + title block. */
         cairo_surface_t *icon = client_icon(d, c);
         double iw = icon ? cairo_image_surface_get_width(icon) : 0;
         double ih = icon ? cairo_image_surface_get_height(icon) : 0;
         if (icon && iw > 0 && ih > 0) {
-            int isz = 48;
+            int isz = 32;
             cairo_save(cr);
-            cairo_translate(cr, px + (DD_PREVIEW_W - isz) / 2.0,
-                            py + (DD_PREVIEW_H - isz) / 2.0);
+            cairo_translate(cr, px, py);
             cairo_scale(cr, isz / iw, isz / ih);
             cairo_set_source_surface(cr, icon, 0, 0);
             cairo_paint(cr);
             cairo_restore(cr);
-        } else {
-            if (parse_color("#3a3a3aff", &r, &g, &b, &a)) {
-                cairo_set_source_rgba(cr, r, g, b, a);
-                draw_rounded_rect(cr, px, py, DD_PREVIEW_W, DD_PREVIEW_H, 6);
-                cairo_fill(cr);
-            }
-            draw_text(cr, layout, c->appid[0] ? c->appid : "window",
-                      px, py + DD_PREVIEW_H / 2 - 12, DD_PREVIEW_W, 24,
-                      "#d4d4d4", true);
         }
+        ty = py + 44;
+    } else {
+        ty = py + DD_PREVIEW_H + 8;
     }
-
-    /* Window title below the preview, plus a hint for windows that are not
-     * currently visible (minimized or on another tag). */
-    int ty = py + DD_PREVIEW_H + 8;
     if (c) {
         draw_text(cr, layout, client_title(c), px, ty, width - 2 * DD_PAD, 20,
                   "#e0e0e0", false);
@@ -335,7 +336,9 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
 static bool tb_dropdown_click(Widget *w, uint32_t button, int x, int y) {
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
-    int width = DD_W, height = DD_H;
+    int width = bar_dropdown_width(bar);
+    int height = bar_dropdown_height(bar);
+    if (width <= 0 || height <= 0) { width = DD_W; height = d->dd_img ? DD_H : DD_H_SMALL; }
 
     if (button != BTN_LEFT) {
         if (x >= 0 && x < width && y >= 0 && y < height) return true;
@@ -423,16 +426,63 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
      * the same client again (while its drop-down is open) closes it instead
      * of reopening. Right-clicking another client switches the target. */
     bool was_open = bar_dropdown_is_open(bar);
-    if (d->dd_client_id != c->id) {
-        dd_clear_preview(d);
-        d->dd_client_id = c->id;
-    }
-    if (was_open && d->dd_client_id == c->id) {
+    bool same_target = was_open && bar_dropdown_owner(bar) == w &&
+                       d->dd_client_id == c->id;
+    if (same_target) {
         bar_dropdown_close(bar);
-    } else {
-        bar_dropdown_toggle(bar, w);
+        return true;
     }
+    dd_clear_preview(d);
+    d->dd_client_id = c->id;
+    bar_dropdown_toggle(bar, w);
     return true;
+}
+
+static void tb_hover_enter(Widget *w, int x, int y) {
+    (void)y;
+    TaskbarData *d = w->data;
+    if (!d->preview_hover) return;
+    const IpcClient *c = button_at(d, w, x);
+    if (!c) return;
+    d->hover_client_id = c->id;
+    d->hover_at = render_now_ms() + d->preview_delay_ms;
+    w->next_tick = d->hover_at;
+}
+
+static void tb_hover_leave(Widget *w) {
+    TaskbarData *d = w->data;
+    d->hover_client_id = 0;
+    d->hover_at = 0;
+    if (!d->preview_hover) return;
+    /* Give the pointer time to travel from the button into the menu. */
+    if (bar_dropdown_is_open(w->bar) && bar_dropdown_owner(w->bar) == w)
+        bar_dropdown_defer_close(w->bar, 300);
+}
+
+static void tb_tick(Widget *w, long long now_ms) {
+    TaskbarData *d = w->data;
+    if (!d->hover_client_id || now_ms < d->hover_at) {
+        w->next_tick = d->hover_client_id ? d->hover_at : 0;
+        return;
+    }
+    int id = d->hover_client_id;
+    d->hover_client_id = 0;
+    d->hover_at = 0;
+    w->next_tick = 0;
+    if (!find_client(w->bar, id)) return;
+    if (bar_dropdown_is_open(w->bar) && bar_dropdown_owner(w->bar) == w &&
+        d->dd_client_id == id)
+        return;
+    if (bar_dropdown_is_open(w->bar)) bar_dropdown_close(w->bar);
+    dd_clear_preview(d);
+    d->dd_client_id = id;
+    bar_dropdown_toggle(w->bar, w);
+}
+
+static void tb_dropdown_close(Widget *w) {
+    TaskbarData *d = w->data;
+    dd_clear_preview(d);
+    d->dd_client_id = 0;
 }
 
 static void tb_destroy(Widget *w) {
@@ -468,6 +518,10 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     d->spacing = widget_opt_int(cfg, "taskbar", "spacing", 4);
     d->radius = widget_opt_int(cfg, "taskbar", "radius", 4);
     d->icon_size = widget_opt_int(cfg, "taskbar", "icon_size", 16);
+    const char *preview = widget_opt_str(cfg, "taskbar", "preview", "click");
+    d->preview_hover = (str_ieq(preview, "hover") || str_ieq(preview, "hover-open"));
+    d->preview_delay_ms = widget_opt_int(cfg, "taskbar", "preview_delay_ms", 350);
+    if (d->preview_delay_ms < 0) d->preview_delay_ms = 0;
     snprintf(d->bg, sizeof(d->bg), "%s",
              widget_opt_str(cfg, "taskbar", "bg", "#3a3a3aff"));
     snprintf(d->active_bg, sizeof(d->active_bg), "%s",
@@ -484,6 +538,10 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_size = tb_dropdown_size,
         .dropdown_draw = tb_dropdown_draw,
         .dropdown_click = tb_dropdown_click,
+        .dropdown_close = tb_dropdown_close,
+        .hover_enter = tb_hover_enter,
+        .hover_leave = tb_hover_leave,
+        .tick = tb_tick,
         .destroy = tb_destroy,
     };
     w->ops = &ops;

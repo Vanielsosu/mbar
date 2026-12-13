@@ -20,8 +20,10 @@ typedef struct {
     int view_y, view_m;
 } ClockData;
 
-static void clock_text(ClockData *d, char *buf, size_t len, long long now_ms) {
-    time_t t = (time_t)(now_ms / 1000);
+static void clock_text(ClockData *d, char *buf, size_t len) {
+    /* Wall clock: render_now_ms() is CLOCK_MONOTONIC and is only used for
+     * scheduling timers, never for displaying the time. */
+    time_t t = (time_t)(render_wall_ms() / 1000);
     struct tm tm;
     localtime_r(&t, &tm);
     strftime(buf, len, d->format, &tm);
@@ -39,7 +41,7 @@ static int cl_measure(Widget *w, int h) {
     pango_layout_set_font_description(layout, bar_font(w->bar));
     pango_layout_set_width(layout, -1);
     char buf[64];
-    clock_text(d, buf, sizeof(buf), render_now_ms());
+    clock_text(d, buf, sizeof(buf));
     pango_layout_set_text(layout, buf, -1);
     int pw = 0, ph = 0;
     pango_layout_get_pixel_size(layout, &pw, &ph);
@@ -50,7 +52,7 @@ static void cl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     ClockData *d = w->data;
     PangoLayout *layout = bar_layout(w->bar);
     char buf[64];
-    clock_text(d, buf, sizeof(buf), render_now_ms());
+    clock_text(d, buf, sizeof(buf));
     draw_text(cr, layout, buf, x, y, w->width, h, d->fg, true);
 }
 
@@ -84,7 +86,7 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     ClockData *d = w->data;
     Bar *bar = w->bar;
     const Config *cfg = bar_config(bar);
-    PangoLayout *layout = bar_layout(bar);
+    PangoLayout *layout = bar_dd_layout(bar);
     double r, g, b, a;
 
     if (parse_color("#201b14f2", &r, &g, &b, &a)) {
@@ -93,7 +95,7 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
         cairo_fill(cr);
     }
 
-    time_t t = time(NULL);
+    time_t t = (time_t)(render_wall_ms() / 1000);
     struct tm tm;
     localtime_r(&t, &tm);
 
@@ -189,7 +191,7 @@ Widget *clock_widget_create(Bar *bar, const Config *cfg) {
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, "clock", "fg", "#d4d4d4"));
 
-    time_t t = time(NULL);
+    time_t t = (time_t)(render_wall_ms() / 1000);
     struct tm tm;
     localtime_r(&t, &tm);
     d->view_y = tm.tm_year;

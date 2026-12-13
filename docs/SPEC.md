@@ -700,7 +700,7 @@ D-Bus AFL-2.1/GPL-2+, Lua MIT) and why they are compatible with
 GPL-3.0-or-later. `debian/copyright` now carries the corresponding MIT
 `Files:`/`License:` paragraphs.
 
-### 12.8 Taskbar client modes (0.4.1)
+### 12.8 Taskbar client modes (0.5.0)
 
 The taskbar `clients` option now accepts four values. The filter is
 implemented in `src/widgets/taskbar.c` (`client_matches()`), and is used by
@@ -719,3 +719,29 @@ switches the monitor to that tag through `focusid`. The preview drop-down only
 captures a live screenshot for windows that are actually on screen; minimized
 or hidden windows show the app icon plus a hint (`minimized — click to
 restore` / `hidden on another tag`).
+
+### 12.9 Hover previews, application icons and 0.5.0 fixes
+
+- Taskbar `preview = "click" | "hover"` and `preview_delay_ms` (default 350).
+  Hover opening is driven by the generic widget hooks `hover_enter` /
+  `hover_leave` / `dropdown_close` in `src/widget.h`; `bar_motion()` routes the
+  pointer to the widget under it, and leaving the bar defers the menu close by
+  300 ms so the pointer can travel into the menu.
+- Drop-downs draw with a dedicated `PangoLayout` per popup
+  (`bar_dd_layout()`), created in `dd_configure()`; widget menus no longer draw
+  a bar layout through the popup cairo context.
+- When no live preview can be captured (`grim` missing, window minimised or on
+  another tag) the preview area is omitted: the menu is 168 px tall with the
+  app icon, title, hint and the Close/Hide buttons.
+- Application icons: `icon_lookup_app()` in `src/icon.c` resolves in this
+  order: app id as theme icon, title as theme icon, matching `.desktop`
+  entry's `Icon=` (`StartupWMClass` / file name / `Name` / `Exec`), Steam
+  library artwork (`appcache/librarycache/<appid>/`, selected from
+  `appmanifest_*.acf` name→appid mapping and the icon jpg/logo), then
+  `application-x-executable`.
+- The notification toast icon uses the same resolver, so notification icons of
+  apps with their own icon names/desktop entries are found too.
+- `docs/ARCHITECTURE.md` describes what is already modular (render, theme,
+  icon, capture, dbusmenu, idle-inhibit, notify server, toast) and how a future
+  split into `libmbar-render`, `libmbar-wayland`, `libmbar-tray` and
+  `libmbar-notify` would look.

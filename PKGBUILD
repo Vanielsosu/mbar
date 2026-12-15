@@ -13,7 +13,7 @@ options=(!debug)
 # Working on a checkout instead? Use `make pkg`, which builds the tarball
 # locally (it is reproducible, so the checksum below matches).
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Vanielsosu/mbar/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('5635bf9f790f762b6e10e6c769c1f4c11d1f10f921e098bb3fb7eadd58888aff')
+sha256sums=('0a09face7cadee9635b81707c77cc222fd23b1b726b096e6f0a247e0f74c9971')
 
 build() {
     cd "$pkgname-$pkgver"

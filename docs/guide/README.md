@@ -26,6 +26,10 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
   notification-centre drop-down.
 - **Wallpaper engine** with per-monitor folders and frame-synced transitions.
 - **Autohide** per bar.
+- **Custom icon files**: `[general] icons-path` points at a folder of PNG/SVG
+  icons; every widget icon (`caffeine`, `keyboard`, `notifications`, taskbar
+  fallback, ...) and Lua `M.icon()` can use `icon = "name"` from it. A default
+  icon set ships in `icons/` and `/usr/share/mbar/icons/`.
 - **Lua widgets** for anything else — text, `panel.exec` shell calls and
   interactive drop-down menus with per-item callbacks (bundled examples cover
   audio and NetworkManager control).

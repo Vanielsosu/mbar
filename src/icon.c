@@ -15,6 +15,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,7 @@ typedef struct {
     char key[256];
     int size;
     cairo_surface_t *surface;
+    bool mono;           /* monochrome icon: tint with the bar fg colour */
 } IconEntry;
 
 static IconEntry cache[MAX_ICONS];
@@ -283,16 +285,21 @@ static cairo_surface_t *load_uncached(const char *name, int size) {
     return NULL;
 }
 
-static cairo_surface_t *cache_put(const char *key, int size,
-                                  cairo_surface_t *sur) {
-    if (!sur) return NULL;
+static cairo_surface_t *cache_put_ex(const char *key, int size,
+                                     cairo_surface_t *sur, bool mono) {
     if (ncache < MAX_ICONS) {
         snprintf(cache[ncache].key, sizeof(cache[ncache].key), "%s", key);
         cache[ncache].size = size;
         cache[ncache].surface = sur;
+        cache[ncache].mono = mono;
         ncache++;
     }
     return sur;
+}
+
+static cairo_surface_t *cache_put(const char *key, int size,
+                                  cairo_surface_t *sur) {
+    return cache_put_ex(key, size, sur, false);
 }
 
 cairo_surface_t *icon_lookup(const char *name, int size) {
@@ -309,6 +316,199 @@ cairo_surface_t *icon_lookup(const char *name, int size) {
 
 int icon_available(const char *name, int size) {
     return icon_lookup(name, size) != NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Named icon files (icons-path and bundled default icons)            */
+/* ------------------------------------------------------------------ */
+
+static char g_icons_dir[512];
+
+static void expand_home_path(const char *in, char *out, size_t outlen) {
+    out[0] = '\0';
+    if (!in || !in[0]) return;
+    if (in[0] == '~' && (in[1] == '/' || in[1] == '\0')) {
+        const char *home = getenv("HOME");
+        if (home && home[0]) {
+            str_copy(out, outlen, home);
+            if (in[1] == '/') {
+                char *p = out + strlen(out);
+                char *end = out + outlen - 1;
+                str_append(&p, end, in + 1);
+                *p = '\0';
+            }
+            return;
+        }
+    }
+    str_copy(out, outlen, in);
+}
+
+void icon_set_path(const char *dir) {
+    g_icons_dir[0] = '\0';
+    if (!dir || !dir[0]) return;
+    expand_home_path(dir, g_icons_dir, sizeof(g_icons_dir));
+}
+
+/* Candidate directories for named icons, most specific first. */
+static int named_dirs(char dirs[][1024], int max) {
+    int n = 0;
+    char buf[1024];
+
+    if (g_icons_dir[0] && n < max) {
+        str_copy(dirs[n++], 1024, g_icons_dir);
+    }
+
+    const char *home = getenv("HOME");
+    const char *xdg_data = getenv("XDG_DATA_HOME");
+    if (xdg_data && xdg_data[0]) {
+        path_join(buf, sizeof(buf), xdg_data, "mbar/icons");
+        if (n < max) str_copy(dirs[n++], 1024, buf);
+    } else if (home && home[0]) {
+        path_join3(buf, sizeof(buf), home, ".local/share", "mbar/icons");
+        if (n < max) str_copy(dirs[n++], 1024, buf);
+    }
+    if (home && home[0]) {
+        path_join3(buf, sizeof(buf), home, ".config", "mbar/icons");
+        if (n < max) str_copy(dirs[n++], 1024, buf);
+    }
+    if (n < max) str_copy(dirs[n++], 1024, "/usr/local/share/mbar/icons");
+    if (n < max) str_copy(dirs[n++], 1024, "/usr/share/mbar/icons");
+
+    /* Icons next to the executable: keeps a source-tree build working
+     * without installing (./mbar finds ./icons). */
+    char exe[1024];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (len > 0) {
+        exe[len] = '\0';
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = '\0';
+            path_join(buf, sizeof(buf), exe, "icons");
+            if (n < max) str_copy(dirs[n++], 1024, buf);
+        }
+    }
+    return n;
+}
+
+static cairo_surface_t *load_named_uncached(const char *name, int size) {
+    if (!name || !name[0] || size <= 0) return NULL;
+    if (strchr(name, '/')) return NULL; /* names only, never paths */
+
+    char dirs[12][1024];
+    int nd = named_dirs(dirs, 12);
+    static const char *exts[] = { ".png", ".svg", ".webp", ".jpg" };
+    bool dotted = strchr(name, '.') != NULL;
+
+    for (int d = 0; d < nd; d++) {
+        char cand[1200];
+        if (dotted) {
+            path_join(cand, sizeof(cand), dirs[d], name);
+            if (file_exists(cand)) {
+                cairo_surface_t *s =
+                    render_image_load(cand, size, size, RENDER_MODE_FIT);
+                if (s) return s;
+            }
+        }
+        for (size_t e = 0; e < sizeof(exts) / sizeof(exts[0]); e++) {
+            char fn[256];
+            char *fp = fn;
+            char *fend = fn + sizeof(fn) - 1;
+            str_append(&fp, fend, name);
+            str_append(&fp, fend, exts[e]);
+            *fp = '\0';
+            path_join(cand, sizeof(cand), dirs[d], fn);
+            if (!file_exists(cand)) continue;
+            cairo_surface_t *s =
+                render_image_load(cand, size, size, RENDER_MODE_FIT);
+            if (s) return s;
+        }
+    }
+    return NULL;
+}
+
+/* True when every opaque pixel is (near) grayscale: white/black artwork that
+ * should be tinted with the bar foreground colour instead of painted as-is. */
+static bool surface_is_mono(cairo_surface_t *sur) {
+    if (!sur || cairo_surface_get_type(sur) != CAIRO_SURFACE_TYPE_IMAGE)
+        return false;
+    int w = cairo_image_surface_get_width(sur);
+    int h = cairo_image_surface_get_height(sur);
+    if (w <= 0 || h <= 0) return false;
+    if (cairo_image_surface_get_format(sur) != CAIRO_FORMAT_ARGB32)
+        return false;
+    cairo_surface_flush(sur);
+    unsigned char *data = cairo_image_surface_get_data(sur);
+    if (!data) return false;
+    int stride = cairo_image_surface_get_stride(sur);
+    int opaque = 0, colored = 0;
+    for (int y = 0; y < h; y++) {
+        const uint32_t *row =
+            (const uint32_t *)(data + (size_t)y * (size_t)stride);
+        for (int x = 0; x < w; x++) {
+            uint32_t px = row[x];
+            unsigned a = px >> 24;
+            if (a < 32) continue;
+            unsigned r = (px >> 16) & 255u;
+            unsigned g = (px >> 8) & 255u;
+            unsigned b = px & 255u;
+            opaque++;
+            unsigned mx = r > g ? r : g;
+            if (b > mx) mx = b;
+            unsigned mn = r < g ? r : g;
+            if (b < mn) mn = b;
+            if (mx - mn > 28u) colored++;
+        }
+    }
+    return opaque > 0 && colored * 20 < opaque;
+}
+
+static void named_key(char *key, size_t keylen, const char *name) {
+    char *p = key;
+    char *end = key + keylen - 1;
+    str_append(&p, end, "named:");
+    str_append(&p, end, name);
+    *p = '\0';
+}
+
+cairo_surface_t *icon_named(const char *name, int size) {
+    if (!name || !*name || size <= 0) return NULL;
+    char key[256];
+    named_key(key, sizeof(key), name);
+    for (int i = 0; i < ncache; i++)
+        if (cache[i].size == size && strcmp(cache[i].key, key) == 0)
+            return cache[i].surface;
+    cairo_surface_t *sur = load_named_uncached(name, size);
+    return cache_put_ex(key, size, sur, surface_is_mono(sur));
+}
+
+bool icon_named_is_mono(const char *name, int size) {
+    if (!icon_named(name, size)) return false;
+    char key[256];
+    named_key(key, sizeof(key), name);
+    for (int i = 0; i < ncache; i++)
+        if (cache[i].size == size && strcmp(cache[i].key, key) == 0)
+            return cache[i].mono;
+    return false;
+}
+
+bool icon_draw(cairo_t *cr, const char *name, int size, int x, int y,
+               const char *color) {
+    cairo_surface_t *sur = icon_named(name, size);
+    if (!sur) return false;
+    if (icon_named_is_mono(name, size)) {
+        double r = 0.85, g = 0.85, b = 0.85, a = 1.0;
+        if (color && color[0]) parse_color(color, &r, &g, &b, &a);
+        cairo_save(cr);
+        cairo_set_source_rgba(cr, r, g, b, a);
+        cairo_mask_surface(cr, sur, x, y);
+        cairo_restore(cr);
+    } else {
+        cairo_save(cr);
+        cairo_set_source_surface(cr, sur, x, y);
+        cairo_paint(cr);
+        cairo_restore(cr);
+    }
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -606,7 +806,7 @@ static int steam_appid_for(const char *appid, const char *title) {
 /* ------------------------------------------------------------------ */
 
 cairo_surface_t *icon_lookup_app(const char *appid, const char *title,
-                                 int size) {
+                                 int size, const char *fallback_icon) {
     if (size <= 0) return NULL;
     char key[256];
     snprintf(key, sizeof(key), "app:%s|%s", appid ? appid : "",
@@ -638,7 +838,10 @@ cairo_surface_t *icon_lookup_app(const char *appid, const char *title,
         }
     }
 
-    /* 5. Generic executable icon. */
+    /* 5. Configured fallback icon name (e.g. the bundled "app" icon), then
+     *    the generic executable icon from the theme. */
+    if (!sur && fallback_icon && fallback_icon[0])
+        sur = icon_named(fallback_icon, size);
     if (!sur) sur = icon_lookup("application-x-executable", size);
 
     return cache_put(key, size, sur);

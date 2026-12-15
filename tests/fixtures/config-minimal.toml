@@ -5,6 +5,7 @@
 [general]
 font = "sans 10"
 font_icon = "sans 10"
+icons-path = "icons"
 theme = "none"
 refresh_interval_ms = 1000
 

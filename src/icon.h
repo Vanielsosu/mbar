@@ -2,6 +2,8 @@
 #ifndef MP_ICON_H
 #define MP_ICON_H
 
+#include <stdbool.h>
+
 #include <cairo/cairo.h>
 
 /* Look up `name` (theme icon name, absolute path or app id) at `size` px.
@@ -16,6 +18,26 @@ int icon_available(const char *name, int size);
  * artwork, and finally the generic application icon. Returns a cached
  * surface owned by the icon cache (do not destroy). */
 cairo_surface_t *icon_lookup_app(const char *appid, const char *title,
-                                 int size);
+                                 int size, const char *fallback_icon);
+
+/* Set the folder searched first for named icons ([general] icons-path).
+ * NULL or "" disables the user folder; bundled defaults are still used.
+ * Accepts a leading "~" (expanded with $HOME). */
+void icon_set_path(const char *dir);
+
+/* Look up a named icon file (e.g. "wifi" or "wifi.png") in the icons-path
+ * folder, then in the bundled default folders. Returns a cached surface
+ * (never destroy) or NULL when no file matches. */
+cairo_surface_t *icon_named(const char *name, int size);
+
+/* True when the named icon exists and is monochrome (grayscale/white), so it
+ * should be tinted with the bar foreground colour when drawn. */
+bool icon_named_is_mono(const char *name, int size);
+
+/* Draw the named icon at x,y at size x size. Monochrome icons are tinted
+ * with `color`; coloured icons are painted as-is. Returns false when the
+ * icon is missing (caller can fall back to a glyph). */
+bool icon_draw(cairo_t *cr, const char *name, int size, int x, int y,
+               const char *color);
 
 #endif

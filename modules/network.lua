@@ -6,8 +6,9 @@
 -- nearby wifi networks (in-use one marked with "*"), a Wi-Fi radio
 -- toggle and an "Open network settings" row.
 -- Requires: nmcli (NetworkManager).
--- Icons: show_icon=true draws a Nerd Font glyph handled by the bar font;
--- override with icon_wifi / icon_ethernet / icon_offline.
+-- Icons: show_icon=true draws a named icon file ("wifi" / "ethernet" /
+-- "offline") via M.icon (icons-path or bundled icons); override with
+-- icon_wifi / icon_ethernet / icon_offline (or a single `icon`).
 
 local M = {}
 
@@ -197,13 +198,11 @@ function M.text(opts)
         return opts.label or "no nmcli"
     end
 
-    local icon, body
+    local body
     local d = primary_device(devices)
     if d == nil then
-        icon = opts.icon_offline or "\xEF\x80\x8D" -- U+F00D
         body = "offline"
     elseif d.type == "wifi" then
-        icon = opts.icon_wifi or "\xEF\x87\xAB"    -- U+F1EB
         local net = in_use_network(devices)
         if net then
             body = net.ssid
@@ -213,14 +212,22 @@ function M.text(opts)
             body = d.connection ~= "" and d.connection or d.device
         end
     else
-        icon = opts.icon_ethernet or "\xF3\xB0\x88\x80" -- U+F0200
         body = d.connection ~= "" and d.connection or d.device
     end
 
     local max = tonumber(opts.max_chars) or 24
-    local shown = truncate(body, max)
-    if opts.show_icon then return icon .. " " .. shown end
-    return shown
+    return truncate(body, max)
+end
+
+function M.icon(opts)
+    opts = opts or {}
+    if not opts.show_icon then return nil end
+    local devices = device_list()
+    if #devices == 0 then return nil end
+    local d = primary_device(devices)
+    if d == nil then return opts.icon_offline or opts.icon or "offline" end
+    if d.type == "wifi" then return opts.icon_wifi or opts.icon or "wifi" end
+    return opts.icon_ethernet or opts.icon or "ethernet"
 end
 
 function M.tick_ms()

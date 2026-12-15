@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "icon.h"
 #include "notify.h"
 #include "render.h"
 #include "widget_int.h"
@@ -17,24 +18,70 @@
 typedef struct {
     int padding;
     int icon_size;
+    int spacing;
+    char icon[64];
+    char fg[32];
+    char muted_fg[32];
+    char badge_fg[32];
 } NotifWidgetData;
+
+static int nw_unread(void) {
+    Notify *n = notify_global();
+    return n ? notify_unread(n) : 0;
+}
+
+static void nw_count_text(int unread, char *buf, size_t len) {
+    snprintf(buf, len, "%d", unread > 99 ? 99 : unread);
+}
 
 static int nw_measure(Widget *w, int h) {
     (void)h;
     NotifWidgetData *d = w->data;
     int sz = d->icon_size < 16 ? 16 : d->icon_size;
+    if (icon_named(d->icon, sz)) {
+        int unread = nw_unread();
+        int total = sz;
+        if (unread > 0) {
+            char buf[16];
+            nw_count_text(unread, buf, sizeof(buf));
+            PangoLayout *layout = bar_layout(w->bar);
+            pango_layout_set_font_description(layout, bar_font(w->bar));
+            pango_layout_set_width(layout, -1);
+            pango_layout_set_text(layout, buf, -1);
+            int tw = 0;
+            pango_layout_get_pixel_size(layout, &tw, NULL);
+            total += d->spacing + tw;
+        }
+        return total + d->padding * 2;
+    }
     return sz + d->padding * 2;
 }
 
 static void nw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     NotifWidgetData *d = w->data;
-    (void)d;
-    Notify *n = notify_global();
-    int unread = n ? notify_unread(n) : 0;
+    int unread = nw_unread();
     int sz = d->icon_size < 16 ? 16 : d->icon_size;
     int cx = x + d->padding;
     int cy = y + (h - sz) / 2;
     double r, g, b, a;
+
+    if (icon_named(d->icon, sz)) {
+        const char *fg = unread > 0 ? d->fg : d->muted_fg;
+        icon_draw(cr, d->icon, sz, cx, cy, fg);
+        if (unread > 0) {
+            char buf[16];
+            nw_count_text(unread, buf, sizeof(buf));
+            PangoLayout *layout = bar_layout(w->bar);
+            pango_layout_set_font_description(layout, bar_font(w->bar));
+            pango_layout_set_width(layout, -1);
+            pango_layout_set_text(layout, buf, -1);
+            int tw = 0;
+            pango_layout_get_pixel_size(layout, &tw, NULL);
+            draw_text(cr, layout, buf, cx + sz + d->spacing, y,
+                      tw + 8, h, d->badge_fg, false);
+        }
+        return;
+    }
 
     if (unread > 0) {
         if (parse_color("#e06c75", &r, &g, &b, &a)) {
@@ -173,6 +220,19 @@ Widget *notifications_widget_create(Bar *bar, const Config *cfg) {
     w->data = d;
     d->padding = widget_opt_int(cfg, "notifications", "padding", 6);
     d->icon_size = widget_opt_int(cfg, "notifications", "icon_size", 16);
+    if (d->icon_size < 8) d->icon_size = 8;
+    if (d->icon_size > 64) d->icon_size = 64;
+    d->spacing = widget_opt_int(cfg, "notifications", "spacing", 3);
+    const char *icon = widget_opt_str(cfg, "notifications", "icon", NULL);
+    if (!icon || !icon[0])
+        icon = cfg->notifications.icon[0] ? cfg->notifications.icon : "bell";
+    snprintf(d->icon, sizeof(d->icon), "%s", icon);
+    snprintf(d->fg, sizeof(d->fg), "%s",
+             widget_opt_str(cfg, "notifications", "fg", "#ffffff"));
+    snprintf(d->muted_fg, sizeof(d->muted_fg), "%s",
+             widget_opt_str(cfg, "notifications", "muted_fg", "#a0a0a0"));
+    snprintf(d->badge_fg, sizeof(d->badge_fg), "%s",
+             widget_opt_str(cfg, "notifications", "badge_fg", "#e06c75"));
     w->next_tick = render_now_ms() + 30000;
     static const struct WidgetOps ops = {
         .measure = nw_measure,

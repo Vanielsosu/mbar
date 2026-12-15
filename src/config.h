@@ -1,6 +1,7 @@
 /* config.h — mbar 0.2 configuration (TOML subset).
  *
- * [general]              font, font_icon, refresh_interval_ms, autohide, hide_delay_ms
+ * [general]              font, font_icon, icons-path, refresh_interval_ms,
+ *                        autohide, hide_delay_ms, theme
  * [bar-1] ... [bar-8]    output, position, height, layer, left/center/right,
  *                        background, padding, spacing, exclusive, autohide
  * [widget.NAME]          free-form per-widget options
@@ -99,6 +100,7 @@ typedef struct {
 typedef struct {
     char font[96];                  /* e.g. "JetBrainsMono Nerd Font 12" */
     char font_icon[96];
+    char icons_path[512];           /* folder with named icon files; "" = defaults */
     char theme[16];                 /* "none", "auto", "gtk" or "qt" */
     int  refresh_interval_ms;
     bool autohide;

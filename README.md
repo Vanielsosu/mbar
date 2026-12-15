@@ -39,6 +39,11 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 - **Proper app icons** — taskbar/notification icons resolve through icon
   themes, `.desktop` entries and Steam library artwork (Steam games, Thunar,
   osu! and friends).
+- **Custom icon files** — point `[general] icons-path` at a folder of PNG/SVG
+  icons and pick them per element with `icon = "name"` (caffeine, keyboard,
+  notifications, network, audio, taskbar fallback, ...). The bundled default set
+  in [icons/](icons/) covers caffeine, keyboard, wifi, ethernet, offline, bell,
+  volume, mute, mic, mic_mute and a generic app fallback.
 - **TOML configuration**, no rebuild needed to rearrange the bar.
 
 ## Install
@@ -51,19 +56,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.5.1-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.5.2-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.5.1_amd64.deb
+sudo apt install ./mbar_0.5.2_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.5.1-1.x86_64.rpm
+sudo dnf install ./mbar-0.5.2-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 
@@ -123,6 +128,9 @@ mbar would not exist without these projects — see
   for the original status bar.
 - **Wayland, cairo, pango, gdk-pixbuf, D-Bus and Lua** — the libraries that do
   the actual drawing, IPC and scripting.
+- **Default icon set** — the PNG icons in [icons/](icons/) were generated
+  locally with Qwen-Image-2.1 as original work for this project; no third-party
+  icon assets are bundled.
 
 ## License
 

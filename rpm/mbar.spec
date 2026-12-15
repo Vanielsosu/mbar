@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.5.1
+Version:        0.5.2
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -46,6 +46,15 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Tue Dec 15 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.5.2-1
+- Custom icon files: `[general] icons-path` and `icon = "name"` per widget.
+- Default icon set (caffeine, keyboard, wifi, ethernet, offline, bell, volume,
+  mute, mic, mic_mute, app) installed to /usr/share/mbar/icons.
+- Lua widgets can return an icon file name via M.icon(); audio and network
+  examples use the default icons.
+- Notifications widget renders the bell icon file with an unread counter.
+- Tests cover named icons, icons-path parsing and module icon names.
+
 * Sun Dec 13 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.5.1-1
 - Keyboard layout indicator widget.
 - NetworkManager Lua module (network.lua) with connection drop-down.

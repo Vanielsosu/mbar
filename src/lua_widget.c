@@ -11,6 +11,8 @@
  *   local M = {}
  *   function M.init(opts) end               -- optional; once per widget
  *   function M.text(opts) return "..." end  -- REQUIRED; bar text
+ *   function M.icon(opts) return nil | "name" end -- optional; named icon file
+ *                                           -- from icons-path/bundled icons
  *   function M.tick_ms() return 1000 end    -- optional; default 1000, 100..60000
  *   function M.click(button, x, y, opts) end -- optional; true = changed
  *   function M.scroll(delta, opts) end      -- optional (delta only)
@@ -54,6 +56,7 @@
 #include <pango/pangocairo.h>
 
 #include "bar.h"
+#include "icon.h"
 #include "ipc.h"
 #include "render.h"
 #include "widget.h"
@@ -84,6 +87,9 @@ typedef struct {
     int tick_ms;
     char fg[32];
     int padding;
+    int icon_size;      /* M.icon() icon size (default 16) */
+    int spacing;        /* gap between icon and text (default 4) */
+    char icon[64];      /* cached M.icon() result (icon file name), "" = none */
     char text[256];     /* cached M.text() result */
     bool broken;        /* module errored: empty text, no more Lua calls */
     /* dropdown (filled from M.dropdown()) */
@@ -293,6 +299,8 @@ static void push_opts(lua_State *ls, const LuaWidgetData *d) {
     }
 }
 
+static void refresh_icon(LuaWidgetData *d);
+
 /* Call M.text(opts); cache the result in d->text. */
 static void refresh_text(LuaWidgetData *d) {
     if (d->broken) { d->text[0] = '\0'; return; }
@@ -324,6 +332,39 @@ static void refresh_text(LuaWidgetData *d) {
         d->text[0] = '\0';
     }
     lua_pop(ls, 2); /* result + module table */
+    refresh_icon(d);
+}
+
+/* Call M.icon(opts); cache the icon file name in d->icon. */
+static void refresh_icon(LuaWidgetData *d) {
+    d->icon[0] = '\0';
+    if (d->broken) return;
+    lua_State *ls = L;
+    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
+    lua_getfield(ls, -1, "icon");
+    if (!lua_isfunction(ls, -1)) {
+        lua_pop(ls, 2);
+        return;
+    }
+    push_opts(ls, d);
+    if (lua_pcall(ls, 1, 1, 0) != LUA_OK) {
+        const char *err = lua_tostring(ls, -1);
+        lua_pop(ls, 2);
+        lw_log(d, "icon", err);
+        return;
+    }
+    if (lua_isstring(ls, -1)) {
+        const char *s = lua_tostring(ls, -1);
+        if (s && s[0]) snprintf(d->icon, sizeof(d->icon), "%s", s);
+    }
+    lua_pop(ls, 2); /* result + module table */
+}
+
+static int lw_icon_width(LuaWidgetData *d) {
+    if (!d->icon[0]) return 0;
+    int isz = d->icon_size > 0 ? d->icon_size : 16;
+    if (!icon_named(d->icon, isz)) return 0;
+    return isz + (d->text[0] ? d->spacing : 0);
 }
 
 /* Release every cached dropdown item callback reference. */
@@ -449,7 +490,7 @@ static int lw_measure_op(struct Widget *w, int h) {
     pango_layout_set_text(layout, d->text, -1);
     int pw = 0, ph = 0;
     pango_layout_get_pixel_size(layout, &pw, &ph);
-    return pw + d->padding * 2;
+    return lw_icon_width(d) + pw + d->padding * 2;
 }
 
 static void lw_draw(struct Widget *w, cairo_t *cr, int x, int y, int h) {
@@ -457,8 +498,15 @@ static void lw_draw(struct Widget *w, cairo_t *cr, int x, int y, int h) {
     if (!d->text[0]) refresh_text(d);
     PangoLayout *layout = bar_layout(w->bar);
     pango_layout_set_font_description(layout, bar_font(w->bar));
-    draw_text(cr, layout, d->text, x + d->padding, y,
-              w->width - d->padding * 2, h, d->fg, false);
+    int iw = lw_icon_width(d);
+    int tx = x + d->padding;
+    if (iw > 0) {
+        int isz = d->icon_size > 0 ? d->icon_size : 16;
+        icon_draw(cr, d->icon, isz, tx, y + (h - isz) / 2, d->fg);
+        tx += iw;
+    }
+    draw_text(cr, layout, d->text, tx, y, w->width - d->padding * 2 - iw, h,
+              d->fg, false);
 }
 
 static bool lw_click(struct Widget *w, uint32_t button, int x, int y) {
@@ -677,6 +725,11 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, d->opt_type, "fg", "#d4d4d4"));
     d->padding = widget_opt_int(cfg, d->opt_type, "padding", 10);
+    d->icon_size = widget_opt_int(cfg, d->opt_type, "icon_size", 16);
+    if (d->icon_size < 8) d->icon_size = 8;
+    if (d->icon_size > 64) d->icon_size = 64;
+    d->spacing = widget_opt_int(cfg, d->opt_type, "spacing", 4);
+    if (d->spacing < 0) d->spacing = 0;
 
     char err[256] = "";
     if (!load_module(d, err, sizeof(err))) {

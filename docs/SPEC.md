@@ -769,3 +769,39 @@ restore` / `hidden on another tag`).
   and the wall/monotonic clock helpers; `tests/lua/test_modules.lua` exercises
   every bundled Lua module offline with a stubbed `panel` and canned shell
   output. `make test` runs both and fails on the first non-zero exit.
+
+### 12.11 Custom icon files and default icon set (0.5.2)
+
+- Icon files: new named-icon layer in `src/icon.c` (`icon_set_path`,
+  `icon_named`, `icon_named_is_mono`, `icon_draw`) backed by
+  `[general] icons-path` (also accepted as `icons_path`). Search order is
+  `icons-path`, `~/.local/share/mbar/icons`, `~/.config/mbar/icons`,
+  `/usr/local/share/mbar/icons`, `/usr/share/mbar/icons`, then `icons/` next to
+  the binary; names must not contain `/`; `.png`/`.svg`/`.webp`/`.jpg` are
+  tried (a dotted name is tried literally first). Monochrome surfaces (opaque
+  pixels are all grey/white) are alpha-masked with the widget foreground colour;
+  coloured artwork is painted unchanged. `icon_lookup_app()` takes a final
+  fallback icon name (default `app`) used when no theme/desktop/Steam artwork
+  matches, so every taskbar button gets a recognisable icon.
+- Built-in widgets: `caffeine`, `keyboard`, `notifications` and `taskbar` draw
+  icon files through `icon_draw()` (`icon`, `icon_size`, colours; the old Nerd
+  Font glyphs stay as `glyph` fallbacks). `[widget.notifications]` gained
+  `icon`/`fg`/`muted_fg`/`badge_fg`/`spacing` and renders the bell plus an unread
+  counter instead of the old circle.
+- Lua widgets: optional `M.icon(opts)` returns an icon name; `src/lua_widget.c`
+  draws it before the text at `icon_size` (default 16, clamped 8..64) with the
+  widget `fg`. Bundled `audio.lua` / `audio_mic.lua` return `volume`/`mute` and
+  `mic`/`mic_mute`, `network.lua` returns `wifi`/`ethernet`/`offline` when
+  `show_icon = true`; `M.text` no longer embeds a glyph.
+- Default icon set (`icons/`): 11 PNG files generated locally with
+  Qwen-Image-2.1 — caffeine, keyboard, wifi, ethernet, offline, bell, volume,
+  mute, mic, mic_mute, app — normalised to 256x256 white artwork with a 26 px
+  margin, installed to `/usr/share/mbar/icons/` and included in the source
+  tarball, the Arch package, the `.deb` and the `.rpm`.
+- Tests: C unit tests cover `icons-path` parsing, named-icon lookup, monochrome
+  detection, path-traversal rejection and tilde expansion; Lua tests check every
+  module's `M.icon()` name and that each returned name has a matching file in
+  `icons/`. `config/config.toml` documents `icons-path`, the widget `icon`
+  options and the Lua icon options.
+- Credits: `docs/guide/Credits.md` records the generated default icon set as
+  original GPL-3.0-or-later artwork.

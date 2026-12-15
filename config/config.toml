@@ -7,6 +7,10 @@ font_icon = "Symbols Nerd Font 12"
 # The palette also maps the built-in default colours, so an empty config
 # follows the desktop theme when set to "auto".
 theme = "none"
+# Folder with named icon files (PNG/SVG) for widgets that have an `icon`
+# option. Empty = bundled icons only (/usr/share/mbar/icons, plus
+# $XDG_DATA_HOME/mbar/icons and ~/.config/mbar/icons when present).
+# icons-path = "~/.config/mbar/icons"
 refresh_interval_ms = 1000
 autohide = false            # hidden bar is fully transparent; move the pointer to the screen edge to reveal it
 hide_delay_ms = 600
@@ -72,6 +76,7 @@ padding = 6
 spacing = 4
 radius = 4
 icon_size = 16
+# icon = "app"              # fallback icon file for windows without an app icon
 bg = "#3a3a3aff"
 active_bg = "#4a4a4aff"
 fg = "#ffffff"
@@ -84,6 +89,9 @@ active_fg = "#ffffff"
 # radius = 4
 # show_text = false
 # text = "caffeine"
+# icon = "caffeine"         # icon file name (icons-path/bundled "caffeine")
+# glyph = ""                # fallback Nerd Font glyph when no icon file exists
+# icon_size = 16
 # active_fg = "#83e0f2"
 
 [widget.tray]
@@ -123,6 +131,11 @@ label_temp = "T"
 [widget.notifications]
 padding = 6
 icon_size = 16
+# icon = "bell"             # defaults to [notifications] icon
+# fg = "#ffffff"            # icon colour when unread notifications exist
+# muted_fg = "#a0a0a0"      # icon colour when everything is read
+# badge_fg = "#e06c75"      # unread count colour
+# spacing = 3               # gap between icon and count
 
 # Keyboard layout indicator (compositor "get keyboardlayout" IPC command).
 # format = "short" (default) shows a short tag ("English (US)" -> "US",
@@ -135,7 +148,8 @@ icon_size = 16
 # icon_size = 16
 # fg = "#ffffff"
 # bg = ""                 # empty = transparent
-# icon = ""               # default: Nerd Font keyboard glyph (U+F11C)
+# icon = "keyboard"       # icon file name (icons-path/bundled "keyboard")
+# glyph = ""              # fallback Nerd Font keyboard glyph (U+F11C)
 # unknown = "--"          # text before the first successful query
 # show_icon = false
 # show_text = true
@@ -151,6 +165,23 @@ icon_size = 16
 # device selection through pactl; interactive drop-down menus), network.lua
 # (NetworkManager status + connection picker; requires nmcli), cpu_temp.lua,
 # clock_extra.lua, pomodoro.lua, quickmenu.lua, hello.lua.
+# Modules can also show a named icon file via M.icon(opts): set show_icon
+# and optionally override the icon names. Example audio/network options:
+# [widget.lua.audio]
+# show_icon = true
+# icon = "volume"          # single override for every state
+# icon_mute = "mute"       # muted state (defaults: "volume" / "mute")
+# icon_size = 16
+# spacing = 4
+# [widget.lua.audio_mic]
+# show_icon = true
+# icon = "mic"             # muted default: "mic_mute"
+# [widget.lua.network]
+# show_icon = true
+# icon_wifi = "wifi"       # defaults: "wifi" / "ethernet" / "offline"
+# icon_ethernet = "ethernet"
+# icon_offline = "offline"
+# icon = ""                # optional single override for all states
 # Example options for the bundled modules/cpu_temp.lua widget:
 # [widget.lua.cpu_temp]
 # padding = 10
@@ -178,7 +209,7 @@ mode = "fill"               # fill | fit | stretch
 enabled = true
 history = 100
 max_items = 10
-icon = "bell"
+icon = "bell"               # bell icon file name for the notifications widget
 
 [toast]
 # Transient popup shown when a notification arrives (the notification is

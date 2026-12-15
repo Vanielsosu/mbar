@@ -49,6 +49,7 @@ Window buttons from MangoWM's client list.
 | `spacing` | `4` | gap between buttons |
 | `radius` | `4` | corner radius |
 | `icon_size` | `16` | icon edge in pixels |
+| `icon` | `app` | fallback icon file name (from `icons-path`) used when no application icon is found |
 | `preview` | `click` | when to open the preview menu: `click` (right click) or `hover` (no click, after `preview_delay_ms`) |
 | `preview_delay_ms` | `350` | hover delay before the preview opens |
 | `bg` / `active_bg` | `#3a3a3aff` / `#4a4a4aff` | normal / focused button |
@@ -70,7 +71,8 @@ Icons are resolved by `icon_lookup_app()`: first the app id and window title as
 icon-theme names, then a matching `.desktop` entry (`StartupWMClass`, file name,
 `Name` or `Exec`; covers apps such as Thunar and osu!), then Steam library
 artwork for `steam_app_<id>` windows or titles matching an installed
-`appmanifest`, and finally the generic executable icon.
+`appmanifest`, and finally the `icon` fallback file (default `app`) — so even
+windows without any theme/desktop icon show a recognisable button.
 
 ## clock
 
@@ -105,10 +107,11 @@ command) and polled in the background.
 | `padding` | `6` | horizontal padding |
 | `spacing` | `4` | gap between the icon and the text |
 | `radius` | `4` | rounded corner radius |
-| `show_icon` | `false` | draw the keyboard glyph |
+| `show_icon` | `false` | draw the keyboard icon |
 | `show_text` | `true` | draw the layout label |
-| `icon` | `` `` (keyboard glyph `U+F11C`) | glyph used when `show_icon = true` |
-| `icon_size` | `16` | glyph size in pixels |
+| `icon` | `keyboard` | icon file name from `icons-path` used when `show_icon = true` |
+| `glyph` | `U+F11C` | Nerd Font glyph fallback if the icon file is missing |
+| `icon_size` | `16` | icon edge in pixels |
 | `fg` | `#ffffff` | text colour |
 | `bg` | `""` (transparent) | background |
 | `interval_ms` | `500` | poll interval in ms (clamped to >= 100) |
@@ -124,10 +127,11 @@ using the compositor's `idle-inhibit-unstable-v1` protocol.
 |---|---|---|
 | `padding` | `6` | horizontal padding |
 | `radius` | `4` | corner radius |
-| `icon` | `` `` (coffee glyph) | Nerd Font glyph shown when disabled |
+| `icon` | `caffeine` | icon file name from `icons-path` (tinted with `fg` / `active_fg`) |
+| `glyph` | `U+F0F4` | Nerd Font glyph fallback if the icon file is missing |
 | `show_text` | `false` | also draw `text` next to the icon |
 | `text` | `caffeine` | label used when `show_text = true` |
-| `icon_size` | `16` | glyph size in pixels |
+| `icon_size` | `16` | icon edge in pixels |
 | `fg` / `active_fg` | `#d4d4d4` / `#83e0f2` | disabled / active colours |
 | `bg` / `active_bg` | `#2a2a2a` / `#3a3a3a` | disabled / active background |
 
@@ -185,12 +189,17 @@ rendered as a drop-down.
 
 ## notifications
 
-Bell with an unread counter; opens a notification-centre drop-down. See
+Bell icon with an unread counter; opens a notification-centre drop-down. See
 [Notifications](Notifications.md).
 
 | Key | Default | Description |
 |---|---|---|
 | `padding` | `6` | horizontal padding |
 | `icon_size` | `16` | icon edge in pixels |
+| `icon` | `[notifications] icon` or `bell` | icon file name from `icons-path` |
+| `fg` | `#ffffff` | bell colour while there are unread notifications |
+| `muted_fg` | `#a0a0a0` | bell colour when everything is read |
+| `badge_fg` | `#e06c75` | unread counter colour |
+| `spacing` | `3` | gap between the bell and the counter |
 | `preview` | `click` | when to open the preview menu: `click` (right click) or `hover` (no click, after `preview_delay_ms`) |
 | `preview_delay_ms` | `350` | hover delay before the preview opens |

@@ -5,15 +5,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "icon.h"
 #include "render.h"
 #include "widget_int.h"
 #include "wayland.h"
 
-/* Nerd Font coffee glyph (nf-fa-coffee, U+F0F4). */
-#define CAFFEINE_DEFAULT_ICON "\xEF\x83\xB4"
+/* Default icon file name (icons-path / bundled icons) and the Nerd Font
+ * coffee glyph (nf-fa-coffee, U+F0F4) used when no icon file is found. */
+#define CAFFEINE_DEFAULT_ICON "caffeine"
+#define CAFFEINE_DEFAULT_GLYPH "\xEF\x83\xB4"
 
 typedef struct {
     char icon[64];
+    char glyph[64];
     char text[32];
     char fg[32];
     char active_fg[32];
@@ -35,9 +39,11 @@ static int cf_measure(Widget *w, int h) {
     PangoLayout *layout = bar_layout(w->bar);
     int pw = 0;
     if (!d->show_text) {
+        int isz = d->icon_size > 0 ? d->icon_size : 16;
+        if (icon_named(d->icon, isz)) return isz + d->padding * 2;
         pango_layout_set_font_description(layout, bar_icon_font(w->bar));
         pango_layout_set_width(layout, -1);
-        pango_layout_set_text(layout, d->icon, -1);
+        pango_layout_set_text(layout, d->glyph, -1);
         pango_layout_get_pixel_size(layout, &pw, NULL);
     } else {
         pango_layout_set_font_description(layout, bar_font(w->bar));
@@ -72,9 +78,13 @@ static void cf_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
 
     PangoLayout *layout = bar_layout(w->bar);
     if (!d->show_text) {
+        int isz = d->icon_size > 0 ? d->icon_size : 16;
+        int ix = x + (w->width - isz) / 2;
+        int iy = y + (h - isz) / 2;
+        if (icon_draw(cr, d->icon, isz, ix, iy, fg)) return;
         pango_layout_set_font_description(layout, bar_icon_font(w->bar));
         pango_layout_set_width(layout, -1);
-        pango_layout_set_text(layout, d->icon, -1);
+        pango_layout_set_text(layout, d->glyph, -1);
         int tw = 0, th = 0;
         pango_layout_get_pixel_size(layout, &tw, &th);
         if (parse_color(fg, &r, &g, &b, &a))
@@ -128,6 +138,8 @@ Widget *caffeine_widget_create(Bar *bar, const Config *cfg) {
     w->data = d;
     snprintf(d->icon, sizeof(d->icon), "%s",
              widget_opt_str(cfg, "caffeine", "icon", CAFFEINE_DEFAULT_ICON));
+    snprintf(d->glyph, sizeof(d->glyph), "%s",
+             widget_opt_str(cfg, "caffeine", "glyph", CAFFEINE_DEFAULT_GLYPH));
     snprintf(d->text, sizeof(d->text), "%s",
              widget_opt_str(cfg, "caffeine", "text", "caffeine"));
     d->show_text = widget_opt_bool(cfg, "caffeine", "show_text", false);
@@ -135,6 +147,8 @@ Widget *caffeine_widget_create(Bar *bar, const Config *cfg) {
     d->spacing = widget_opt_int(cfg, "caffeine", "spacing", 4);
     d->radius = widget_opt_int(cfg, "caffeine", "radius", 4);
     d->icon_size = widget_opt_int(cfg, "caffeine", "icon_size", 16);
+    if (d->icon_size < 8) d->icon_size = 8;
+    if (d->icon_size > 64) d->icon_size = 64;
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, "caffeine", "fg", "#ffffff"));
     snprintf(d->active_fg, sizeof(d->active_fg), "%s",

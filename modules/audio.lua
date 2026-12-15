@@ -1,5 +1,7 @@
 -- audio.lua — default output sink volume/mute/sink picker via pactl.
 -- Bar text: "vol NN%" or "vol NN% muted"; "no pactl" when pactl is missing.
+-- Icon: M.icon returns a named icon file ("volume"/"mute") when show_icon is
+-- set; override with icon / icon_mute (names from icons-path or bundled).
 -- Drop-down: volume +/-5%, mute toggle, then one row per output sink
 -- (default sink marked with "*"); clicking a sink makes it the default.
 -- Requires: pactl (PulseAudio or PipeWire-pulse compatibility).
@@ -80,6 +82,18 @@ function M.text(opts)
     local s = "vol " .. vol
     if muted then s = s .. " muted" end
     return s
+end
+
+function M.icon(opts)
+    opts = opts or {}
+    if not opts.show_icon then return nil end
+    local vol = sink_volume()
+    if vol == nil then return opts.icon or "volume" end
+    if sink_muted() then
+        if opts.icon_mute then return opts.icon_mute end
+        return opts.icon or "mute"
+    end
+    return opts.icon or "volume"
 end
 
 function M.tick_ms()

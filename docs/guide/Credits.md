@@ -52,10 +52,16 @@ that need them simply degrade gracefully (e.g. previews fall back to app icons).
 
 ## Fonts and images
 
-mbar does not bundle fonts or icon themes. It uses whatever font names are
-configured (`JetBrainsMono Nerd Font`, `Symbols Nerd Font`, …) and whatever
-icons are installed in the system icon theme; those keep their own licenses.
-The only bundled image is `docs/screenshot.png`, a screenshot of mbar itself.
+mbar does not bundle fonts or third-party icon themes. It uses whatever font
+names are configured (`JetBrainsMono Nerd Font`, `Symbols Nerd Font`, …) and
+whatever icons are installed in the system icon theme; those keep their own
+licenses.
+
+The default icon files in `icons/` (`caffeine`, `keyboard`, `wifi`, `ethernet`,
+`offline`, `bell`, `volume`, `mute`, `mic`, `mic_mute`, `app`) were generated
+locally with Qwen-Image-2.1 as original artwork for this project and are
+licensed under the same GPL-3.0-or-later as the rest of mbar. `docs/screenshot.png`
+is a screenshot of mbar itself.
 
 ## Why GPL-3.0-or-later
 

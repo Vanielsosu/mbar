@@ -25,6 +25,7 @@ The file has three kinds of sections:
 | `autohide` | `false` | global default used by bars without their own `autohide` |
 | `hide_delay_ms` | `600` | delay before an autohide bar hides |
 | `theme` | `none` | colour palette: `none`, `auto`, `gtk` or `qt` |
+| `icons-path` | `""` | folder with custom icon files (PNG/SVG/WebP/JPEG) used by `icon = "name"` options and Lua `M.icon()`; also accepted as `icons_path` |
 
 ### Colour palettes (`theme`)
 
@@ -56,6 +57,45 @@ background = "@bg"
 [widget.taglist]
 active_bg = "@sel"
 active_fg = "@sel_fg"
+```
+
+### Icon files (`icons-path`)
+
+Built-in and Lua widgets draw their small icons from image files. `icons-path`
+names a folder that is searched first by the `icon = "name"` widget options and
+by Lua `M.icon()`; files may be `.png`, `.svg`, `.webp` or `.jpg` (looked up as
+`<name>.<ext>`, or the literal `name` if it contains a dot). When `icons-path`
+is empty, mbar falls back to `~/.local/share/mbar/icons`,
+`~/.config/mbar/icons`, `/usr/local/share/mbar/icons`, `/usr/share/mbar/icons`
+and finally `icons/` next to the `mbar` binary.
+
+Monochrome files (only opaque greys/whites, such as the bundled default set)
+are tinted with the widget's foreground colour; coloured files are drawn as
+they are. Both are scaled to fit the configured icon size. A missing icon falls
+back to the widget's built-in glyph/behaviour.
+
+The bundled default icons are `caffeine`, `keyboard`, `wifi`, `ethernet`,
+`offline`, `bell`, `volume`, `mute`, `mic`, `mic_mute` and `app` (generic
+application fallback for taskbar buttons); they are installed to
+`/usr/share/mbar/icons/`. Copy them into your own folder to customise:
+
+```sh
+mkdir -p ~/.config/mbar/icons
+cp /usr/share/mbar/icons/*.png ~/.config/mbar/icons/
+```
+
+```toml
+[general]
+icons-path = "~/.config/mbar/icons"
+
+[widget.caffeine]
+icon = "caffeine"
+
+[widget.lua.network]
+show_icon = true
+icon_wifi = "wifi"
+icon_ethernet = "ethernet"
+icon_offline = "offline"
 ```
 
 ## [bar-N]

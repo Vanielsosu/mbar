@@ -5,11 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "icon.h"
 #include "render.h"
 #include "widget_int.h"
 
-/* Nerd Font keyboard glyph (nf-fa-keyboard-o, U+F11C). */
-#define KEYBOARD_DEFAULT_ICON "\xEF\x84\x9C"
+/* Default icon file name (icons-path / bundled icons) and the Nerd Font
+ * keyboard glyph (nf-fa-keyboard-o, U+F11C) used when no icon file exists. */
+#define KEYBOARD_DEFAULT_ICON "keyboard"
+#define KEYBOARD_DEFAULT_GLYPH "\xEF\x84\x9C"
 
 typedef struct {
     Ipc *ipc;
@@ -18,6 +21,7 @@ typedef struct {
     bool have_layout;     /* at least one successful query */
     bool full_format;
     char icon[64];
+    char glyph[64];
     char unknown[32];
     char fg[32];
     char bg[32];
@@ -117,11 +121,18 @@ static void kb_tick(Widget *w, long long now_ms) {
     kb_update(w);
 }
 
+static bool kb_has_img(const KeyboardData *d) {
+    if (!d->show_icon) return false;
+    int isz = d->icon_size > 0 ? d->icon_size : 16;
+    return icon_named(d->icon, isz) != NULL;
+}
+
+/* Text-only fallback path (glyph icon / no icon file available). */
 static void kb_text(KeyboardData *d, char *buf, size_t len) {
     if (d->show_icon && d->show_text)
-        snprintf(buf, len, "%s %s", d->icon, d->display);
+        snprintf(buf, len, "%s %s", d->glyph, d->display);
     else if (d->show_icon)
-        snprintf(buf, len, "%s", d->icon);
+        snprintf(buf, len, "%s", d->glyph);
     else
         snprintf(buf, len, "%s", d->display);
 }
@@ -137,6 +148,16 @@ static void kb_measure_text(Widget *w, const char *text, int *tw) {
 static int kb_measure(Widget *w, int h) {
     (void)h;
     KeyboardData *d = w->data;
+    if (kb_has_img(d)) {
+        int isz = d->icon_size > 0 ? d->icon_size : 16;
+        int total = isz;
+        if (d->show_text && d->display[0]) {
+            int tw = 0;
+            kb_measure_text(w, d->display, &tw);
+            total += d->spacing + tw;
+        }
+        return total + d->padding * 2;
+    }
     char text[160];
     kb_text(d, text, sizeof(text));
     int tw = 0;
@@ -152,6 +173,21 @@ static void kb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, x, y, w->width, h, d->radius);
         cairo_fill(cr);
+    }
+
+    if (kb_has_img(d)) {
+        int isz = d->icon_size > 0 ? d->icon_size : 16;
+        int ix = x + d->padding;
+        int iy = y + (h - isz) / 2;
+        icon_draw(cr, d->icon, isz, ix, iy, d->fg);
+        if (d->show_text && d->display[0]) {
+            PangoLayout *layout = bar_layout(w->bar);
+            pango_layout_set_font_description(layout, bar_font(w->bar));
+            draw_text(cr, layout, d->display, ix + isz + d->spacing, y,
+                      w->width - d->padding * 2 - isz - d->spacing, h, d->fg,
+                      false);
+        }
+        return;
     }
 
     char text[160];
@@ -195,12 +231,16 @@ Widget *keyboard_widget_create(Bar *bar, const Config *cfg) {
     d->spacing = widget_opt_int(cfg, "keyboard", "spacing", 4);
     d->radius = widget_opt_int(cfg, "keyboard", "radius", 4);
     d->icon_size = widget_opt_int(cfg, "keyboard", "icon_size", 16);
+    if (d->icon_size < 8) d->icon_size = 8;
+    if (d->icon_size > 64) d->icon_size = 64;
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, "keyboard", "fg", "#ffffff"));
     snprintf(d->bg, sizeof(d->bg), "%s",
              widget_opt_str(cfg, "keyboard", "bg", ""));
     snprintf(d->icon, sizeof(d->icon), "%s",
              widget_opt_str(cfg, "keyboard", "icon", KEYBOARD_DEFAULT_ICON));
+    snprintf(d->glyph, sizeof(d->glyph), "%s",
+             widget_opt_str(cfg, "keyboard", "glyph", KEYBOARD_DEFAULT_GLYPH));
     snprintf(d->unknown, sizeof(d->unknown), "%s",
              widget_opt_str(cfg, "keyboard", "unknown", "--"));
     d->show_icon = widget_opt_bool(cfg, "keyboard", "show_icon", false);

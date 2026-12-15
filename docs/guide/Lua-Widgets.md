@@ -28,6 +28,7 @@ local M = {}
 
 function M.init(opts) end                 -- optional, once at creation
 function M.text(opts) return "..." end    -- REQUIRED: bar text
+function M.icon(opts) return nil end      -- optional: icon file name from icons-path
 function M.tick_ms() return 1000 end      -- optional: refresh rate, 100..60000
 function M.click(button, x, y, opts) end  -- optional: true = handled/redraw
 function M.scroll(delta, opts) end        -- optional
@@ -36,6 +37,11 @@ return M
 ```
 
 - `text(opts)` is required and is called on every tick (and on creation).
+- `icon(opts)` is optional and refreshed together with the text: return an icon
+  name from `[general] icons-path` (see
+  [Configuration](Configuration.md#icon-files-icons-path)) and it is drawn
+  before the text at `icon_size` (widget option, default 16). Monochrome files
+  are tinted with the widget's `fg` colour; return `nil`/`""` for text only.
 - `tick_ms()` defaults to 1000 ms, clamped to 100..60000.
 - If `click` returns `true`, mbar redraws the widget. If a module defines
   `dropdown()` **and** `click` returns nothing/false, clicking the widget
@@ -111,15 +117,30 @@ end
 
 Note: `pactl` (PulseAudio/PipeWire) must be installed for `audio*` modules; they
 hide their text while no server is reachable. `network.lua` needs `nmcli`
-(NetworkManager) and shows `no nmcli` otherwise. Icons are Nerd Font glyphs
-drawn with the bar's `[general] font`, so use a patched font (or set
-`show_icon = false`, or override `icon_wifi` / `icon_ethernet` / `icon_offline`).
+(NetworkManager) and shows `no nmcli` otherwise. With `show_icon = true` the
+audio modules return `volume` / `mute` and `mic` / `mic_mute`, and `network.lua`
+returns `wifi` / `ethernet` / `offline` from the bundled default icon set.
+Override them with `icon_wifi` / `icon_ethernet` / `icon_offline` (network) or
+`icon` / `icon_mute` (audio), point `[general] icons-path` at your own icons
+folder, or set `show_icon = false` for text only:
+
+```toml
+[general]
+icons-path = "~/.config/mbar/icons"
+
+[widget.lua.network]
+show_icon = true
+
+[widget.lua.audio]
+show_icon = true
+```
 
 Minimal example:
 
 ```lua
 local M = {}
 function M.text(opts) return opts.label or "hello" end
+function M.icon(opts) return "caffeine" end   -- icon file from icons-path
 function M.tick_ms() return 1000 end
 function M.click(button, x, y, opts)
     if button ~= panel.BTN_LEFT then return false end

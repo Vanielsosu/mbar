@@ -38,6 +38,7 @@ typedef struct {
     int radius;
     int icon_size;
     int clients_mode; /* TB_CLIENTS_* */
+    char fallback_icon[64]; /* named icon used when no app icon matches */
     char bg[32], active_bg[32], fg[32], active_fg[32];
     /* Drop-down state: cached preview image and target client id. */
     int dd_client_id;
@@ -91,9 +92,10 @@ static bool client_matches(TaskbarData *d, Bar *bar, const IpcClient *c) {
 }
 
 /* Resolve a window icon: try the app id, then the window title, then the
- * stock "application-x-executable" icon from the icon theme. */
+ * configured fallback icon file ([widget.taskbar] icon, default "app"), then
+ * the stock "application-x-executable" icon from the icon theme. */
 static cairo_surface_t *client_icon(const TaskbarData *d, const IpcClient *c) {
-    return icon_lookup_app(c->appid, c->title, d->icon_size);
+    return icon_lookup_app(c->appid, c->title, d->icon_size, d->fallback_icon);
 }
 
 static int button_width(TaskbarData *d, Widget *w, const IpcClient *c) {
@@ -518,6 +520,8 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     d->spacing = widget_opt_int(cfg, "taskbar", "spacing", 4);
     d->radius = widget_opt_int(cfg, "taskbar", "radius", 4);
     d->icon_size = widget_opt_int(cfg, "taskbar", "icon_size", 16);
+    snprintf(d->fallback_icon, sizeof(d->fallback_icon), "%s",
+             widget_opt_str(cfg, "taskbar", "icon", "app"));
     const char *preview = widget_opt_str(cfg, "taskbar", "preview", "click");
     d->preview_hover = (str_ieq(preview, "hover") || str_ieq(preview, "hover-open"));
     d->preview_delay_ms = widget_opt_int(cfg, "taskbar", "preview_delay_ms", 350);

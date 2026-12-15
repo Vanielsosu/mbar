@@ -204,6 +204,8 @@ static void warn_ignored(const char *section, const char *key) {
 static void general_set(Config *cfg, const char *key, const char *val) {
     if (strcmp(key, "font") == 0) set_str(cfg->font, sizeof(cfg->font), val);
     else if (strcmp(key, "font_icon") == 0) set_str(cfg->font_icon, sizeof(cfg->font_icon), val);
+    else if (strcmp(key, "icons-path") == 0 || strcmp(key, "icons_path") == 0)
+        set_str(cfg->icons_path, sizeof(cfg->icons_path), val);
     else if (strcmp(key, "refresh_interval_ms") == 0) cfg->refresh_interval_ms = parse_int(val);
     else if (strcmp(key, "autohide") == 0) cfg->autohide = parse_bool(val);
     else if (strcmp(key, "hide_delay_ms") == 0) cfg->hide_delay_ms = parse_int(val);

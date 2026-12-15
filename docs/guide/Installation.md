@@ -30,18 +30,19 @@ makepkg -si
 Or install the release package (`.pkg.tar.zst` from the releases page):
 
 ```sh
-sudo pacman -U mbar-0.5.1-1-x86_64.pkg.tar.zst
+sudo pacman -U mbar-0.5.2-1-x86_64.pkg.tar.zst
 ```
 
 The package installs `/usr/bin/mbar`, `/usr/share/mbar/config.toml`,
-`/usr/share/mbar/modules/*.lua` and the license.
+`/usr/share/mbar/modules/*.lua`, `/usr/share/mbar/icons/*.png` (default icon
+set) and the license.
 
 ## Debian / Ubuntu
 
 Install the release package:
 
 ```sh
-sudo apt install ./mbar_0.5.1_amd64.deb
+sudo apt install ./mbar_0.5.2_amd64.deb
 ```
 
 Or build from a checkout (the `debian/` directory is standard Debian
@@ -50,20 +51,20 @@ packaging):
 ```sh
 sudo apt build-dep .
 dpkg-buildpackage -b -uc -us
-sudo apt install ../mbar_0.5.1_amd64.deb
+sudo apt install ../mbar_0.5.2_amd64.deb
 ```
 
 ## Fedora / RHEL / openSUSE
 
 ```sh
-sudo dnf install ./mbar-0.5.1-1.x86_64.rpm
+sudo dnf install ./mbar-0.5.2-1.x86_64.rpm
 ```
 
 Or build from a checkout:
 
 ```sh
 sudo dnf builddep rpm/mbar.spec
-make rpm          # produces mbar-0.5.1-1.x86_64.rpm
+make rpm          # produces mbar-0.5.2-1.x86_64.rpm
 ```
 
 ## Manual build (any distribution)
@@ -73,8 +74,9 @@ make
 sudo make install PREFIX=/usr
 ```
 
-`make install` accepts `PREFIX` (default `/usr/local`) and `DESTDIR`.
-`make uninstall` removes the files again.
+`make install` accepts `PREFIX` (default `/usr/local`) and `DESTDIR` and also
+installs the default icon set to `/usr/share/mbar/icons/`; `make uninstall`
+removes the files again.
 
 ## Building packages
 

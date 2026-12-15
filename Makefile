@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.5.1
+VERSION := 0.5.2
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
@@ -25,7 +25,7 @@ BIN := mbar
 
 # Unit-test binary: plain assert-style tests, no external framework.
 TESTBIN := tests/test_unit
-TEST_SRC := src/config.c src/ipc.c src/render.c src/theme.c
+TEST_SRC := src/config.c src/icon.c src/ipc.c src/render.c src/theme.c
 
 all: $(BIN)
 
@@ -59,11 +59,14 @@ install: $(BIN)
 	install -Dm644 config/config.toml $(DESTDIR)$(PREFIX)/share/mbar/config.toml
 	install -d $(DESTDIR)$(PREFIX)/share/mbar/modules
 	install -m644 modules/*.lua $(DESTDIR)$(PREFIX)/share/mbar/modules/
+	install -d $(DESTDIR)$(PREFIX)/share/mbar/icons
+	install -m644 icons/*.png $(DESTDIR)$(PREFIX)/share/mbar/icons/
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN)
 	rm -f $(DESTDIR)$(PREFIX)/share/mbar/config.toml
 	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/modules
+	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/icons
 
 DISTNAME := $(BIN)-$(VERSION)
 DISTFILE := $(DISTNAME).tar.gz
@@ -73,7 +76,7 @@ DISTFILE := $(DISTNAME).tar.gz
 dist: clean
 	rm -rf $(DISTNAME) $(DISTFILE)
 	mkdir -p $(DISTNAME)
-	cp -a Makefile README.md LICENSE .gitignore config modules protocols src \
+	cp -a Makefile README.md LICENSE .gitignore config icons modules protocols src \
 	      tests docs debian rpm packaging $(DISTNAME)/
 	# Normalise permissions: a git checkout creates 644/755 files, while a
 	# local working tree may be 600/700, and tar records the modes, so the

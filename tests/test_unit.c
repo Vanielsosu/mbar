@@ -2,7 +2,7 @@
  *
  * No external framework: every check prints "PASS:"/"FAIL:" and the
  * process exits non-zero when any check fails. Built by `make test`
- * against src/config.c, src/ipc.c, src/render.c, src/theme.c.
+ * against src/config.c, src/icon.c, src/ipc.c, src/render.c, src/theme.c.
  */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -12,6 +12,7 @@
 #include <time.h>
 
 #include "config.h"
+#include "icon.h"
 #include "ipc.h"
 #include "render.h"
 
@@ -120,6 +121,8 @@ static void test_config(void) {
         }
         CHECK(has_keyboard, "bar-1 lists the keyboard widget");
         CHECK(has_lua_network, "bar-1 lists the lua:network widget");
+        CHECK(strcmp(cfg->icons_path, "icons") == 0,
+              "minimal config parses icons-path (got \"%s\")", cfg->icons_path);
         CHECK(config_validate(cfg, err, sizeof(err)),
               "config_validate(minimal) succeeds (%s)", err);
     }
@@ -277,12 +280,47 @@ static void test_clock(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* named icon files (src/icon.c)                                      */
+/* ------------------------------------------------------------------ */
+
+static void test_icons(void) {
+    /* The repo's bundled icons/ folder is used as icons-path. Tests run
+     * from the repository root (make test). */
+    icon_set_path("icons");
+    cairo_surface_t *s = icon_named("caffeine", 16);
+    CHECK(s != NULL, "icon_named(\"caffeine\", 16) loads from icons-path");
+    CHECK(s && icon_named_is_mono("caffeine", 16),
+          "icon_named_is_mono(\"caffeine\") == true (white alpha artwork)");
+    CHECK(icon_named("nope-missing-icon", 16) == NULL,
+          "icon_named(missing) -> NULL");
+    CHECK(icon_named("keyboard", 32) != NULL,
+          "icon_named scales to 32 px");
+    CHECK(icon_named("app", 16) != NULL, "fallback app icon loads");
+
+    /* Security: a name must never traverse directories. */
+    CHECK(icon_named("../icons/caffeine", 16) == NULL,
+          "icon_named(\"../icons/caffeine\") -> NULL (path rejected)");
+    CHECK(icon_named("/etc/passwd", 16) == NULL,
+          "icon_named(\"/etc/passwd\") -> NULL (path rejected)");
+    CHECK(icon_named("", 16) == NULL, "icon_named(\"\") -> NULL");
+    CHECK(icon_named("caffeine", 0) == NULL, "icon_named(size=0) -> NULL");
+
+    /* Tilde expansion in icon_set_path must not crash; with only "~" as
+     * icons-path an uncached name misses cleanly. */
+    icon_set_path("~");
+    CHECK(icon_named("volume", 24) == NULL,
+          "icon_named with icons-path=\"~\" misses cleanly");
+    icon_set_path("icons");
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void) {
     test_parse_color();
     test_config();
     test_ipc();
     test_clock();
+    test_icons();
 
     printf("RESULT: %d passed, %d failed\n", n_pass, n_fail);
     return n_fail == 0 ? 0 : 1;

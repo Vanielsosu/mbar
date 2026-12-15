@@ -10,6 +10,7 @@
 
 #include "bar.h"
 #include "config.h"
+#include "icon.h"
 #include "ipc.h"
 #include "lua_widget.h"
 #include "notify.h"
@@ -20,7 +21,7 @@
 #include "wallpaper.h"
 #include "wayland.h"
 
-#define VERSION "0.5.1"
+#define VERSION "0.5.2"
 #define MAX_PANEL_BARS 64
 
 static volatile sig_atomic_t running = 1;
@@ -144,6 +145,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     cfg = store.cfg;
+    icon_set_path(cfg.icons_path);
     theme_load(cfg.theme);
     if (check_only) {
         if (!config_validate(&cfg, err, sizeof(err))) {

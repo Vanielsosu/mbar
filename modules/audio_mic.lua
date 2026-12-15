@@ -1,5 +1,7 @@
 -- audio_mic.lua — default microphone (source) volume/mute/picker via pactl.
 -- Bar text: "mic NN%" or "mic NN% muted"; "no pactl" when pactl is missing.
+-- Icon: M.icon returns a named icon file ("mic"/"mic_mute") when show_icon is
+-- set; override with icon / icon_mute (names from icons-path or bundled).
 -- Drop-down: volume +/-5%, mute toggle, then one row per input source
 -- (default source marked with "*"); clicking a source makes it the default.
 -- Monitor sources (names ending in ".monitor") are skipped.
@@ -78,6 +80,18 @@ function M.text(opts)
     local s = "mic " .. vol
     if muted then s = s .. " muted" end
     return s
+end
+
+function M.icon(opts)
+    opts = opts or {}
+    if not opts.show_icon then return nil end
+    local vol = source_volume()
+    if vol == nil then return opts.icon or "mic" end
+    if source_muted() then
+        if opts.icon_mute then return opts.icon_mute end
+        return opts.icon or "mic_mute"
+    end
+    return opts.icon or "mic"
 end
 
 function M.tick_ms()

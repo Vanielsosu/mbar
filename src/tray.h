@@ -18,6 +18,12 @@ void tray_dispatch(void);
 
 void tray_set_callback(void (*cb)(void *ud), void *ud);
 
+/* Preferred tray icon pixel size: when an item offers several IconPixmap
+ * variants, metadata fetch picks the smallest one >= this size (or the
+ * largest available). The tray widget calls this from its create with its
+ * configured icon_size; default is 16 px. */
+void tray_set_icon_size(int size);
+
 int tray_item_count(void);
 const char *tray_item_title(int idx);
 cairo_surface_t *tray_item_icon(int idx, int size);

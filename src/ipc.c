@@ -598,6 +598,24 @@ bool ipc_parse_clients(const char *json, IpcClient *out, int max, int *count) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Parse keyboardlayout ({"layout":"English (US)"})                    */
+/* ------------------------------------------------------------------ */
+
+bool ipc_parse_keyboardlayout(const char *json, char *out, size_t outlen) {
+    if (!out || outlen == 0) return false;
+    out[0] = '\0';
+    if (!json) return false;
+    const char *v = js_get(json, "layout");
+    if (!v) return false;
+    char *s = js_string(&v);
+    if (!s) return false;
+    bool ok = s[0] != '\0';
+    if (ok) snprintf(out, outlen, "%s", s);
+    free(s);
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
 /* Parse tags (all-tags response)                                      */
 /* ------------------------------------------------------------------ */
 

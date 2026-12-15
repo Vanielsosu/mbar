@@ -102,6 +102,8 @@ typedef struct {
     int dd_nlines;
     LuaDDItem dd_item[LUA_DROPDOWN_MAX];
     int dd_nitems;
+    int dd_hover;              /* hovered clickable row, -1 = none */
+    char dd_hover_bg[32];      /* row hover fill ([widget.lua.<name>] hover_bg) */
 } LuaWidgetData;
 
 static lua_State *L = NULL;
@@ -388,6 +390,7 @@ static void refresh_dropdown(LuaWidgetData *d) {
     d->dd_items = false;
     d->dd_nlines = 0;
     d->dd_title[0] = '\0';
+    d->dd_hover = -1; /* rows are rebuilt below; drop any old hover row */
     if (d->broken || d->ref == LUA_NOREF) return;
     lua_State *ls = L;
     lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
@@ -584,6 +587,36 @@ static void lw_dd_size(struct Widget *w, int *width, int *height) {
     *height = d->has_dd ? d->dd_h : 0;
 }
 
+/* Row index under drop-down-local (x, y), or -1 for the title header,
+ * separator rows and coordinates outside the drop-down. Shared by the draw
+ * loop, lw_dd_click and lw_dd_motion so hover and click agree exactly. */
+static int lw_dd_row_at(const LuaWidgetData *d, int x, int y) {
+    if (!d->has_dd || !d->dd_items) return -1;
+    if (x < 0 || x >= d->dd_w || y < 0 || y >= d->dd_h) return -1;
+    int ry = d->dd_title[0] ? LUA_DD_TITLE_H : 0;
+    if (y < ry) return -1;
+    for (int i = 0; i < d->dd_nitems; i++) {
+        int h = d->dd_item[i].sep ? LUA_DD_SEP_H : LUA_DD_ITEM_H;
+        if (y < ry + h) return d->dd_item[i].sep ? -1 : i;
+        ry += h;
+    }
+    return -1;
+}
+
+static void lw_dd_motion(Widget *w, int x, int y) {
+    LuaWidgetData *d = w->data;
+    int row = (x < 0 || y < 0) ? -1 : lw_dd_row_at(d, x, y);
+    /* Only rows with a callback are highlighted/clickable. */
+    if (row >= 0 && (d->dd_item[row].sep || d->dd_item[row].ref == LUA_NOREF))
+        row = -1;
+    d->dd_hover = row;
+}
+
+static void lw_dd_close(Widget *w) {
+    LuaWidgetData *d = w->data;
+    if (d) d->dd_hover = -1;
+}
+
 static void lw_dd_draw(struct Widget *w, cairo_t *cr, int width, int height) {
     LuaWidgetData *d = w->data;
     if (!d->has_dd) return;
@@ -624,6 +657,13 @@ static void lw_dd_draw(struct Widget *w, cairo_t *cr, int width, int height) {
             y += LUA_DD_SEP_H;
             continue;
         }
+        /* Hover highlight behind the clickable row under the pointer. */
+        if (i == d->dd_hover && it->ref != LUA_NOREF && width > 16 &&
+            parse_color(d->dd_hover_bg, &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, 8, y + 1, width - 16, LUA_DD_ITEM_H - 2, 6);
+            cairo_fill(cr);
+        }
         draw_text(cr, layout, it->label, 12, y, width - 24, LUA_DD_ITEM_H,
                   "#d4d4d4", false);
         y += LUA_DD_ITEM_H;
@@ -634,32 +674,25 @@ static bool lw_dd_click(struct Widget *w, uint32_t button, int x, int y) {
     LuaWidgetData *d = w->data;
     (void)button;
     if (!d->has_dd || !d->dd_items) return true; /* legacy rows: informational */
-    if (x < 0 || x >= d->dd_w || y < 0 || y >= d->dd_h) return true;
 
-    /* Map y to the clicked row: title header, then rows/separators. */
-    int ry = d->dd_title[0] ? LUA_DD_TITLE_H : 0;
-    if (y < ry) return true; /* clicked the title header */
-    for (int i = 0; i < d->dd_nitems; i++) {
-        const LuaDDItem *it = &d->dd_item[i];
-        int h = it->sep ? LUA_DD_SEP_H : LUA_DD_ITEM_H;
-        if (y < ry + h) {
-            if (it->sep || it->ref == LUA_NOREF || !L) return true;
-            lua_State *ls = L;
-            lua_rawgeti(ls, LUA_REGISTRYINDEX, it->ref);
-            push_opts(ls, d);
-            if (lua_pcall(ls, 1, 0, 0) != LUA_OK) {
-                const char *err = lua_tostring(ls, -1);
-                lua_pop(ls, 1);
-                lw_log(d, "dropdown callback", err);
-                return true; /* keep the menu alive; just no refresh */
-            }
-            /* Re-fetch the menu so device lists/volume labels refresh live. */
-            refresh_dropdown(d);
-            bar_redraw(w->bar);
-            return true;
-        }
-        ry += h;
+    /* Same geometry as lw_dd_draw / lw_dd_motion: title header, then
+     * rows/separators. */
+    int row = lw_dd_row_at(d, x, y);
+    if (row < 0 || row >= d->dd_nitems) return true;
+    const LuaDDItem *it = &d->dd_item[row];
+    if (it->sep || it->ref == LUA_NOREF || !L) return true;
+    lua_State *ls = L;
+    lua_rawgeti(ls, LUA_REGISTRYINDEX, it->ref);
+    push_opts(ls, d);
+    if (lua_pcall(ls, 1, 0, 0) != LUA_OK) {
+        const char *err = lua_tostring(ls, -1);
+        lua_pop(ls, 1);
+        lw_log(d, "dropdown callback", err);
+        return true; /* keep the menu alive; just no refresh */
     }
+    /* Re-fetch the menu so device lists/volume labels refresh live. */
+    refresh_dropdown(d);
+    bar_redraw(w->bar);
     return true;
 }
 
@@ -730,6 +763,9 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
     if (d->icon_size > 64) d->icon_size = 64;
     d->spacing = widget_opt_int(cfg, d->opt_type, "spacing", 4);
     if (d->spacing < 0) d->spacing = 0;
+    d->dd_hover = -1;
+    snprintf(d->dd_hover_bg, sizeof(d->dd_hover_bg), "%s",
+             widget_opt_str(cfg, d->opt_type, "hover_bg", "#ffffff1a"));
 
     char err[256] = "";
     if (!load_module(d, err, sizeof(err))) {
@@ -786,6 +822,8 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
         .dropdown_size = lw_dd_size,
         .dropdown_draw = lw_dd_draw,
         .dropdown_click = lw_dd_click,
+        .dropdown_motion = lw_dd_motion,
+        .dropdown_close = lw_dd_close,
         .destroy = lw_destroy,
     };
     w->ops = &ops;

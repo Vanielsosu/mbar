@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.5.2
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -46,6 +46,22 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Tue Dec 16 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.6.0-1
+- Taskbar and tray icon sizing/centring fixes; icon files are rendered at the
+  requested size, tray SNI pixmaps are scaled, premultiplied and centred.
+- Event-driven compositor state via mmsg watch streams (all-monitors,
+  all-clients, keyboardlayout); polling stays as a fallback.
+- Bar hover pill (`hover`, `hover_bg`, `hover_radius`) and optional inner edge
+  borders (`border_top`, `border_bottom`, `border_color`, `border_width`).
+- Taglist and taskbar underlines, taglist borders, tray item hover highlight,
+  Lua drop-down row hover (`hover_bg`); scroll goes only to the widget under
+  the pointer; autohide bars stay visible while a drop-down is open; the
+  centered section no longer overlaps the side sections.
+- New Lua modules: mpris.lua (MPRIS media widget), launcher.lua (application
+  launcher), power.lua (session/power menu); four new default icons (play,
+  pause, launcher, power).
+- Keyboard widget updates arrive from the watch stream and the clock ticks on
+  wall-clock minute boundaries.
 * Tue Dec 15 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.5.2-1
 - Custom icon files: `[general] icons-path` and `icon = "name"` per widget.
 - Default icon set (caffeine, keyboard, wifi, ethernet, offline, bell, volume,

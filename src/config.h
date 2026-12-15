@@ -45,6 +45,14 @@ typedef struct {
     bool exclusive;
     bool autohide;
     bool autohide_set;
+    bool hover;                     /* highlight hovered interactive widgets */
+    bool hover_set;
+    char hover_bg[32];              /* highlight colour, default #ffffff12 */
+    int  hover_radius;              /* rounded-rect radius, default 4 */
+    bool border_top;                /* draw an inner edge line along the top */
+    bool border_bottom;             /* draw an inner edge line along the bottom */
+    char border_color[32];          /* edge line colour, default #ffffff20 */
+    int  border_width;              /* edge line thickness in px, 1..8, default 1 */
 } BarCfg;
 
 typedef struct {

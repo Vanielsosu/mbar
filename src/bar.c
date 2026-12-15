@@ -15,6 +15,7 @@
 #include "render.h"
 #include "wayland.h"
 #include "widget.h"
+#include "widgets/keyboard.h"
 #include "widgets/widget_int.h"
 
 #define MAX_BAR_WIDGETS 48
@@ -34,6 +35,8 @@ struct Bar {
     int nwidgets;
     int nleft;      /* first nleft entries are the left section */
     Widget *hover;  /* widget under the pointer, for hover drop-downs */
+    bool ptr_inside;/* pointer is currently over the bar surface */
+    int ptr_x, ptr_y;/* last pointer position in bar coordinates */
 
     cairo_surface_t *cs;
     cairo_t *cr;
@@ -55,6 +58,8 @@ struct Bar {
         bool open;
         bool configured; /* a buffer may only be attached after the first configure */
         long long close_at;
+        int px, py;      /* last pointer position in drop-down-local coords */
+        bool ptr_inside; /* pointer is currently over the drop-down surface */
     } dd;
 
     /* auto-hide */
@@ -88,6 +93,23 @@ void bar_redraw(Bar *bar) { if (bar) bar->dirty = true; }
 bool bar_configured(Bar *bar) { return bar && bar->configured; }
 bool bar_dropdown_is_open(Bar *bar) { return bar && bar->dd.open; }
 
+bool bar_widget_hovered(Bar *bar, Widget *w) { return bar && w && bar->hover == w; }
+
+/* Widget under a bar-local x coordinate, or NULL when in a gap. */
+static Widget *widget_at(Bar *bar, int x) {
+    for (int i = 0; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (x >= w->x && x < w->x + w->width) return w;
+    }
+    return NULL;
+}
+
+void bar_apply_keyboard_layout(Bar *bar, const char *layout) {
+    if (!bar || !layout || !layout[0]) return;
+    for (int i = 0; i < bar->nwidgets; i++)
+        keyboard_widget_apply_layout(bar->widgets[i], layout);
+}
+
 Widget *bar_dropdown_owner(Bar *bar) { return bar ? bar->dd.owner : NULL; }
 int bar_dropdown_width(Bar *bar) { return bar ? bar->dd.w : 0; }
 int bar_dropdown_height(Bar *bar) { return bar ? bar->dd.h : 0; }
@@ -116,7 +138,10 @@ static void bar_compute_layout(Bar *bar) {
         w->x = x;
         x += mw + spacing;
     }
-    /* centre section */
+    /* First x free for the centre section (left section + trailing gap). */
+    int left_end = x;
+
+    /* measure centre section */
     int total = 0;
     for (int i = bar->nleft; i < bar->nwidgets; i++) {
         Widget *w = bar->widgets[i];
@@ -127,13 +152,7 @@ static void bar_compute_layout(Bar *bar) {
         total += mw + spacing;
     }
     if (total > 0) total -= spacing;
-    int cx = (bar->width - total) / 2;
-    for (int i = bar->nleft; i < bar->nwidgets; i++) {
-        Widget *w = bar->widgets[i];
-        if (!w->align_center) continue;
-        w->x = cx;
-        cx += w->width + spacing;
-    }
+
     /* right section */
     x = bar->width - pad;
     for (int i = bar->nwidgets - 1; i >= bar->nleft; i--) {
@@ -145,6 +164,45 @@ static void bar_compute_layout(Bar *bar) {
         x -= mw;
         w->x = x;
         x -= spacing;
+    }
+    /* Last x free for the centre section (right section + leading gap). */
+    int right_start = x;
+
+    /* If the centre section is wider than the free space between the side
+     * sections, shrink its widgets proportionally so the centre never
+     * overlaps them (widget drawing is clipped to the assigned width). */
+    int avail = right_start - left_end;
+    if (avail < 0) avail = 0;
+    if (total > avail && total > 0) {
+        int sum = 0, ncenter = 0;
+        for (int i = bar->nleft; i < bar->nwidgets; i++) {
+            Widget *w = bar->widgets[i];
+            if (!w->align_center) continue;
+            sum += w->width;
+            ncenter++;
+        }
+        int gaps = ncenter > 1 ? spacing * (ncenter - 1) : 0;
+        int usable = avail - gaps;
+        if (usable < 0) usable = 0;
+        int used = 0;
+        for (int i = bar->nleft; i < bar->nwidgets; i++) {
+            Widget *w = bar->widgets[i];
+            if (!w->align_center) continue;
+            w->width = sum > 0 ? usable * w->width / sum : 1;
+            if (w->width < 1) w->width = 1;
+            used += w->width;
+        }
+        total = used + gaps;
+    }
+
+    /* Centre section: centred when there is room, otherwise clamped so it
+     * never overlaps the left/right widgets or leaves the bar. */
+    int cx = bar_center_start(bar->width, total, left_end, right_start);
+    for (int i = bar->nleft; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (!w->align_center) continue;
+        w->x = cx;
+        cx += w->width + spacing;
     }
 }
 
@@ -168,11 +226,57 @@ static void bar_draw_content(Bar *bar) {
     cairo_rectangle(bar->cr, 0, 0, bar->width, bar->height);
     cairo_fill(bar->cr);
 
+    /* Hover highlight: a rounded rect behind the hovered widget. Only
+     * interactive widgets (click/dropdown/scroll) get it, and widget-owned
+     * backgrounds still draw on top. */
+    bool hover_on = bar->bcfg.hover_set ? bar->bcfg.hover : true;
     for (int i = 0; i < bar->nwidgets; i++) {
         Widget *w = bar->widgets[i];
         w->height = bar->height;
-        if (w->ops->draw)
+        bool interactive = w->ops->click || w->ops->dropdown_size ||
+                           w->ops->scroll;
+        if (hover_on && bar->hover == w && interactive) {
+            double hr, hg, hb, ha;
+            if (parse_color(bar->bcfg.hover_bg, &hr, &hg, &hb, &ha)) {
+                cairo_set_source_rgba(bar->cr, hr, hg, hb, ha);
+                int rad = bar->bcfg.hover_radius;
+                if (rad < 0) rad = 0;
+                draw_rounded_rect(bar->cr, w->x, 0, w->width, bar->height,
+                                  rad);
+                cairo_fill(bar->cr);
+            }
+        }
+        if (w->ops->draw) {
+            /* Clip widget output to its assigned width so an oversized
+             * widget (e.g. a taskbar with clients = "all") cannot paint
+             * over its neighbours. */
+            cairo_save(bar->cr);
+            cairo_rectangle(bar->cr, w->x, 0, w->width, bar->height);
+            cairo_clip(bar->cr);
             w->ops->draw(w, bar->cr, w->x, 0, bar->height);
+            cairo_restore(bar->cr);
+        }
+    }
+
+    /* Optional inner edge lines, painted last so they sit on the bar's edge
+     * above the background and widgets. Skipped when the colour is invalid. */
+    BarBorderLayout bl = bar_border_layout(bar->height, bar->bcfg.border_top,
+                                           bar->bcfg.border_bottom,
+                                           bar->bcfg.border_width);
+    if (bl.top || bl.bottom) {
+        double br, bg, bb, ba;
+        if (parse_color(bar->bcfg.border_color, &br, &bg, &bb, &ba)) {
+            cairo_set_source_rgba(bar->cr, br, bg, bb, ba);
+            if (bl.top) {
+                cairo_rectangle(bar->cr, 0, bl.top_y, bar->width, bl.top_h);
+                cairo_fill(bar->cr);
+            }
+            if (bl.bottom) {
+                cairo_rectangle(bar->cr, 0, bl.bottom_y, bar->width,
+                                bl.bottom_h);
+                cairo_fill(bar->cr);
+            }
+        }
     }
 }
 
@@ -243,11 +347,34 @@ static void dd_enter(WlSurface *s, void *ud) {
     (void)s;
     Bar *bar = ud;
     bar->dd.close_at = 0;
+    bar->dd.ptr_inside = true;
+}
+
+/* Pointer motion over the drop-down surface: forward local coordinates to the
+ * owner's row hover handler, then repaint the drop-down so the highlight
+ * follows the pointer. The surface may be unconfigured right after creation;
+ * bar_dd_draw() already guards that case. */
+static void dd_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    bar->dd.px = x;
+    bar->dd.py = y;
+    bar->dd.ptr_inside = true;
+    if (bar->dd.open && bar->dd.owner && bar->dd.owner->ops->dropdown_motion)
+        bar->dd.owner->ops->dropdown_motion(bar->dd.owner, x, y);
+    if (bar->dd.open && bar->dd.configured) bar_dd_draw(bar);
 }
 
 static void dd_leave(WlSurface *s, void *ud) {
     (void)s;
     Bar *bar = ud;
+    bar->dd.ptr_inside = false;
+    bar->dd.px = -1;
+    bar->dd.py = -1;
+    if (bar->dd.open && bar->dd.owner && bar->dd.owner->ops->dropdown_motion) {
+        bar->dd.owner->ops->dropdown_motion(bar->dd.owner, -1, -1);
+        if (bar->dd.open && bar->dd.configured) bar_dd_draw(bar);
+    }
     bar->dd.close_at = render_now_ms() + 300;
 }
 
@@ -309,6 +436,13 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
     bar->dd.h = h;
     bar->dd.open = true;
     bar->dd.close_at = 0;
+    bar->dd.px = -1;
+    bar->dd.py = -1;
+    bar->dd.ptr_inside = false;
+    /* An open drop-down keeps an autohide bar visible: cancel any pending
+     * hide timer. bar_tick()/bar_should_autohide() suppress hiding while the
+     * drop-down stays open. */
+    bar->hide_at = 0;
 
     int px = owner->x;
     if (px + w > bar->width - 4) px = bar->width - w - 4;
@@ -338,6 +472,7 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
         WlCallbacks cb = {
             .configure = dd_configure,
             .button = dd_button,
+            .motion = dd_motion,
             .enter = dd_enter,
             .leave = dd_leave,
             .key = dd_key,
@@ -357,12 +492,17 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
 
 void bar_dropdown_close(Bar *bar) {
     if (!bar || !bar->dd.open) return;
+    if (bar->dd.owner && bar->dd.owner->ops->dropdown_motion)
+        bar->dd.owner->ops->dropdown_motion(bar->dd.owner, -1, -1);
     if (bar->dd.owner && bar->dd.owner->ops->dropdown_close)
         bar->dd.owner->ops->dropdown_close(bar->dd.owner);
     bar->dd.open = false;
     bar->dd.owner = NULL;
     bar->dd.close_at = 0;
     bar->dd.configured = false;
+    bar->dd.px = -1;
+    bar->dd.py = -1;
+    bar->dd.ptr_inside = false;
     if (bar->dd.surface) wayland_surface_destroy(bar->dd.surface);
     bar->dd.surface = NULL;
     /* The cached cairo target belongs to the destroyed surface; leaving it
@@ -374,6 +514,11 @@ void bar_dropdown_close(Bar *bar) {
     bar->dd.cs = NULL;
     bar->dd.cr = NULL;
     bar->dd.layout = NULL;
+    /* Closing the drop-down re-arms auto-hide unless the pointer is already
+     * back on the bar (bar_leave() skipped arming while the pointer was over
+     * the drop-down, and bar_tick() kept clearing hide_at while it was open). */
+    if (bar->autohide && !bar->hidden && !bar->ptr_inside && !bar->hide_at)
+        bar->hide_at = render_now_ms() + bar->cfg->hide_delay_ms;
 }
 
 /* ------------------------------------------------------------------ */
@@ -410,6 +555,12 @@ static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
                        int32_t x, int32_t y, void *ud) {
     (void)s;
     Bar *bar = ud;
+    /* Keep the pointer position fresh even for release events. */
+    bar->ptr_inside = true;
+    bar->ptr_x = x;
+    bar->ptr_y = y;
+    bar->last_inside = render_now_ms();
+    if (bar->autohide) bar->hide_at = 0;
     if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
     /* Clicking the owner widget toggles its drop-down; any other bar click
      * closes an open drop-down first. */
@@ -433,34 +584,46 @@ static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
     (void)s;
     Bar *bar = ud;
     bar->last_inside = render_now_ms();
+    bar->ptr_inside = true;
+    bar->ptr_x = x;
+    bar->ptr_y = y;
+    if (bar->autohide) bar->hide_at = 0;
     /* Track which widget the pointer is over and notify widgets on changes,
-     * so a widget can open its drop-down on hover (taskbar preview). */
-    Widget *hit = NULL;
-    for (int i = 0; i < bar->nwidgets; i++) {
-        Widget *w = bar->widgets[i];
-        if (x >= w->x && x < w->x + w->width) { hit = w; break; }
+     * so a widget can open its drop-down on hover (taskbar preview) and
+     * repaint a hover highlight. */
+    Widget *hit = widget_at(bar, x);
+    if (hit != bar->hover) {
+        if (bar->hover) {
+            bar->hover->hovered = false;
+            if (bar->hover->ops->hover_leave)
+                bar->hover->ops->hover_leave(bar->hover);
+        }
+        bar->hover = hit;
+        if (hit) {
+            hit->hovered = true;
+            if (hit->ops->hover_enter)
+                hit->ops->hover_enter(hit, x - hit->x, y);
+        }
+        bar->dirty = true;
     }
-    if (hit == bar->hover) return;
-    if (bar->hover && bar->hover->ops->hover_leave)
-        bar->hover->ops->hover_leave(bar->hover);
-    bar->hover = hit;
-    if (hit && hit->ops->hover_enter)
-        hit->ops->hover_enter(hit, x - hit->x, y);
+    /* Every motion inside the widget, with widget-local coordinates. */
+    if (hit && hit->ops->motion) hit->ops->motion(hit, x - hit->x, y);
 }
 
 static void bar_axis(WlSurface *s, int32_t axis, int32_t value, void *ud) {
     (void)s;
     Bar *bar = ud;
-    for (int i = 0; i < bar->nwidgets; i++) {
-        Widget *w = bar->widgets[i];
-        if (w->ops->scroll) w->ops->scroll(w, axis, value);
-    }
+    /* Scroll goes only to the widget under the pointer; ignore gaps. */
+    Widget *target = bar->ptr_inside ? widget_at(bar, bar->ptr_x) : bar->hover;
+    if (target && target->ops->scroll) target->ops->scroll(target, axis, value);
 }
 
 static void bar_enter(WlSurface *s, void *ud) {
     (void)s;
     Bar *bar = ud;
     bar->last_inside = render_now_ms();
+    /* The pointer is on the bar again: do not hide underneath it. */
+    if (bar->autohide) bar->hide_at = 0;
     if (bar->hidden) {
         bar->hidden = false;
         bar->hide_at = 0;
@@ -476,11 +639,19 @@ static void bar_enter(WlSurface *s, void *ud) {
 static void bar_leave(WlSurface *s, void *ud) {
     (void)s;
     Bar *bar = ud;
+    bar->ptr_inside = false;
     if (bar->hover) {
+        bar->hover->hovered = false;
         if (bar->hover->ops->hover_leave) bar->hover->ops->hover_leave(bar->hover);
         bar->hover = NULL;
+        bar->dirty = true;
     }
-    if (bar->autohide) {
+    /* Do not arm hiding while the pointer has only moved into this bar's open
+     * drop-down: the drop-down itself keeps the bar visible, and
+     * bar_dropdown_close() re-arms hiding once it closes. */
+    bool ptr_in_dd = bar->dd.open && bar->dd.surface &&
+                     wayland_surface_pointer_inside(bar->dd.surface);
+    if (bar->autohide && !ptr_in_dd) {
         bar->hide_at = render_now_ms() + bar->cfg->hide_delay_ms;
     }
 }
@@ -628,21 +799,38 @@ void bar_refresh(Bar *bar, long long now_ms) {
     bar_apply_state(bar, mon, nmon, cli, ncli, now_ms);
 }
 
+bool bar_should_autohide(const Bar *bar, long long now) {
+    if (!bar || bar->hidden || !bar->autohide || bar->hide_at <= 0 ||
+        now < bar->hide_at)
+        return false;
+    bool ptr_in_dd = bar->dd.ptr_inside ||
+                     (bar->dd.open && bar->dd.surface &&
+                      wayland_surface_pointer_inside(bar->dd.surface));
+    return bar_autohide_allowed(bar->dd.open, ptr_in_dd);
+}
+
 void bar_tick(Bar *bar, long long now_ms) {
     if (!bar) return;
     for (int i = 0; i < bar->nwidgets; i++) {
         Widget *w = bar->widgets[i];
         if (w->next_tick && now_ms >= w->next_tick) {
             w->next_tick = 0;
+            /* Only redraw when the widget's tick actually requests one
+             * (widgets call bar_redraw() when their content changed). */
+            bool prev_dirty = bar->dirty;
+            bar->dirty = false;
             if (w->ops->tick) w->ops->tick(w, now_ms);
-            bar->dirty = true;
+            bool tick_dirty = bar->dirty;
+            bar->dirty = prev_dirty || tick_dirty;
         }
     }
     if (bar->dd.open && bar->dd.close_at && now_ms >= bar->dd.close_at) {
         bar_dropdown_close(bar);
     }
-    if (bar->autohide && !bar->hidden && bar->hide_at && now_ms >= bar->hide_at) {
-        if (bar->dd.open) return; /* don't hide under an open drop-down */
+    /* While a drop-down is open the bar must stay visible: drop any pending
+     * hide timer instead of hiding and losing the popup's anchor. */
+    if (bar->dd.open && bar->hide_at) bar->hide_at = 0;
+    if (bar_should_autohide(bar, now_ms)) {
         bar->hidden = true;
         bar->hide_at = 0;
         wayland_surface_set_exclusive(bar->surface, 0);

@@ -30,8 +30,14 @@ static void clock_text(ClockData *d, char *buf, size_t len) {
 }
 
 static void next_minute(Widget *w) {
+    /* Align to the wall-clock minute boundary (render_wall_ms()), then convert
+     * the remaining delay back into the monotonic clock domain used by the
+     * bar scheduler (widget next_tick deadlines are compared against
+     * render_now_ms()). */
+    long long wall = render_wall_ms();
     long long now = render_now_ms();
-    w->next_tick = now + (60000 - (now % 60000)) + 50;
+    long long until = 60000 - (wall % 60000) + 50;
+    w->next_tick = now + until;
 }
 
 static int cl_measure(Widget *w, int h) {

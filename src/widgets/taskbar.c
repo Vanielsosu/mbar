@@ -40,6 +40,10 @@ typedef struct {
     int clients_mode; /* TB_CLIENTS_* */
     char fallback_icon[64]; /* named icon used when no app icon matches */
     char bg[32], active_bg[32], fg[32], active_fg[32];
+    /* Optional active-window underline (off by default). */
+    bool underline;
+    int underline_height; /* 1..6 */
+    char underline_color[32];
     /* Drop-down state: cached preview image and target client id. */
     int dd_client_id;
     cairo_surface_t *dd_img;
@@ -48,6 +52,7 @@ typedef struct {
     int preview_delay_ms;
     int hover_client_id;
     long long hover_at;
+    int hover_btn;       /* index among matched buttons under the pointer, -1 */
 } TaskbarData;
 
 static const char *client_title(const IpcClient *c) {
@@ -151,6 +156,7 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     int rect_h = h - 8;
     if (rect_h < 8) rect_h = 8;
     int bx = x;
+    int btn_idx = 0; /* index among matched buttons (matches button_index_at) */
 
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
@@ -166,17 +172,36 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
             draw_rounded_rect(cr, bx, by, bw, rect_h, d->radius);
             cairo_fill(cr);
         }
+        /* Hover highlight for a non-focused button (on top of its bg). */
+        if (!c->is_focused && btn_idx == d->hover_btn) {
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.09);
+            draw_rounded_rect(cr, bx, by, bw, rect_h, d->radius);
+            cairo_fill(cr);
+        }
+        /* Optional underline along the bottom of the focused client's button,
+         * inset 6px from each side. */
+        if (c->is_focused && d->underline) {
+            int uw = bw - 12;
+            if (uw > 0 && parse_color(d->underline_color, &r, &g, &b, &a)) {
+                int uh = d->underline_height;
+                int ux = bx + 6;
+                int uy = by + rect_h - uh - 1;
+                if (uy < by) uy = by;
+                cairo_set_source_rgba(cr, r, g, b, a);
+                draw_rounded_rect(cr, ux, uy, uw, uh, uh / 2.0);
+                cairo_fill(cr);
+            }
+        }
 
         int tx = bx + d->padding;
         if (d->show != 2) {
             cairo_surface_t *icon = client_icon(d, c);
             if (icon) {
                 int isz = d->icon_size;
-                cairo_save(cr);
-                cairo_set_source_surface(cr,
-                        icon, tx, by + (rect_h - isz) / 2.0);
-                cairo_paint(cr);
-                cairo_restore(cr);
+                /* Fit and centre the icon in its isz x isz slot: the surface
+                 * is not guaranteed to be exactly isz x isz. */
+                render_icon_fit(cr, icon, tx, by + (rect_h - isz) / 2.0,
+                                isz, isz);
                 if (d->show == 0) tx += isz + 6;
             }
         }
@@ -185,6 +210,7 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
                       d->padding, rect_h, fg, false);
         }
         bx += bw + d->spacing;
+        btn_idx++;
     }
 }
 
@@ -222,6 +248,24 @@ static const IpcClient *button_at(TaskbarData *d, Widget *w, int x) {
         bx += bw + d->spacing;
     }
     return NULL;
+}
+
+/* Map widget-local x to the index of the matched button under it, or -1.
+ * Same geometry/order as tb_draw and button_at; bounds-checks the current
+ * client list on every call. */
+static int button_index_at(TaskbarData *d, Widget *w, int x) {
+    Bar *bar = w->bar;
+    const BarState *st = bar_state(bar);
+    int bx = 0, idx = 0;
+    for (int i = 0; i < st->client_count; i++) {
+        const IpcClient *c = &st->clients[i];
+        if (!client_matches(d, bar, c)) continue;
+        int bw = button_width(d, w, c);
+        if (x >= bx && x < bx + bw) return idx;
+        bx += bw + d->spacing;
+        idx++;
+    }
+    return -1;
 }
 
 static void tb_dropdown_size(Widget *w, int *width, int *height) {
@@ -440,9 +484,19 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
     return true;
 }
 
+static void tb_motion(Widget *w, int x, int y) {
+    (void)y;
+    TaskbarData *d = w->data;
+    int idx = button_index_at(d, w, x);
+    if (idx == d->hover_btn) return;
+    d->hover_btn = idx;
+    bar_redraw(w->bar);
+}
+
 static void tb_hover_enter(Widget *w, int x, int y) {
     (void)y;
     TaskbarData *d = w->data;
+    d->hover_btn = -1; /* tb_motion() follows and sets the real index */
     if (!d->preview_hover) return;
     const IpcClient *c = button_at(d, w, x);
     if (!c) return;
@@ -453,6 +507,10 @@ static void tb_hover_enter(Widget *w, int x, int y) {
 
 static void tb_hover_leave(Widget *w) {
     TaskbarData *d = w->data;
+    if (d->hover_btn != -1) {
+        d->hover_btn = -1;
+        bar_redraw(w->bar);
+    }
     d->hover_client_id = 0;
     d->hover_at = 0;
     if (!d->preview_hover) return;
@@ -500,6 +558,7 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     snprintf(w->name, sizeof(w->name), "taskbar");
     w->bar = bar;
     w->data = d;
+    d->hover_btn = -1;
 
     const char *show = widget_opt_str(cfg, "taskbar", "show", "both");
     if (!strcmp(show, "icon") || !strcmp(show, "icons")) d->show = 1;
@@ -520,6 +579,8 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     d->spacing = widget_opt_int(cfg, "taskbar", "spacing", 4);
     d->radius = widget_opt_int(cfg, "taskbar", "radius", 4);
     d->icon_size = widget_opt_int(cfg, "taskbar", "icon_size", 16);
+    if (d->icon_size < 8) d->icon_size = 8;
+    if (d->icon_size > 64) d->icon_size = 64;
     snprintf(d->fallback_icon, sizeof(d->fallback_icon), "%s",
              widget_opt_str(cfg, "taskbar", "icon", "app"));
     const char *preview = widget_opt_str(cfg, "taskbar", "preview", "click");
@@ -534,6 +595,16 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
              widget_opt_str(cfg, "taskbar", "fg", "#ffffff"));
     snprintf(d->active_fg, sizeof(d->active_fg), "%s",
              widget_opt_str(cfg, "taskbar", "active_fg", "#ffffff"));
+    d->underline = widget_opt_bool(cfg, "taskbar", "underline", false);
+    d->underline_height = widget_opt_int(cfg, "taskbar", "underline_height", 2);
+    if (d->underline_height < 1) d->underline_height = 1;
+    if (d->underline_height > 6) d->underline_height = 6;
+    /* The underline defaults to the configured active_fg when the user set
+     * one explicitly, otherwise the accent colour. */
+    const char *afg_opt = config_widget_opt(cfg, "taskbar", "active_fg");
+    const char *ul_default = (afg_opt && afg_opt[0]) ? afg_opt : "#83e0f2";
+    snprintf(d->underline_color, sizeof(d->underline_color), "%s",
+             widget_opt_str(cfg, "taskbar", "underline_color", ul_default));
 
     static const struct WidgetOps ops = {
         .measure = tb_measure,
@@ -544,6 +615,7 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_click = tb_dropdown_click,
         .dropdown_close = tb_dropdown_close,
         .hover_enter = tb_hover_enter,
+        .motion = tb_motion,
         .hover_leave = tb_hover_leave,
         .tick = tb_tick,
         .destroy = tb_destroy,

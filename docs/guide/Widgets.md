@@ -18,8 +18,8 @@ secondary one, scroll where documented.
 
 ## taglist
 
-Reads tags from MangoWM (`get all-monitors` + live watch stream), so it always
-matches the compositor — no tag count to configure.
+Reads tags from MangoWM (`get all-monitors` + live `watch all-monitors`
+stream), so it always matches the compositor — no tag count to configure.
 
 | Key | Default | Description |
 |---|---|---|
@@ -31,14 +31,21 @@ matches the compositor — no tag count to configure.
 | `inactive_bg` / `inactive_fg` | `#2a2a2a` / `#d4d4d4` | inactive tag |
 | `urgent_bg` / `urgent_fg` | `#e06c75` / `#201b14` | tag with urgent client |
 | `occupied_fg` | `#83e0f2` | colour of the occupation dot |
+| `underline` | `false` | draw a short rounded underline on the active tag |
+| `underline_height` | `2` | underline thickness in pixels (1..6) |
+| `underline_color` | `active_bg` | underline colour |
+| `border` | `false` | draw a 1px rounded outline around the active tag |
+| `border_color` | `#ffffff30` | outline colour |
 
 **Actions:** left click switches to the tag (`view`), right click toggles the
 tag's visibility (`toggleview`), mouse wheel cycles to the previous/next tag
 (wrapping). When a tag has clients a small dot indicates how many are visible.
+The tag under the pointer is highlighted while the pointer is over it.
 
 ## taskbar
 
-Window buttons from MangoWM's client list.
+Window buttons from MangoWM's client list (updated by the live `watch
+all-clients` stream).
 
 | Key | Default | Description |
 |---|---|---|
@@ -48,12 +55,17 @@ Window buttons from MangoWM's client list.
 | `padding` | `6` | inner padding |
 | `spacing` | `4` | gap between buttons |
 | `radius` | `4` | corner radius |
-| `icon_size` | `16` | icon edge in pixels |
+| `icon_size` | `16` | icon edge in pixels, clamped to 8..64; icons are scaled to fit and centred in their box |
 | `icon` | `app` | fallback icon file name (from `icons-path`) used when no application icon is found |
 | `preview` | `click` | when to open the preview menu: `click` (right click) or `hover` (no click, after `preview_delay_ms`) |
 | `preview_delay_ms` | `350` | hover delay before the preview opens |
 | `bg` / `active_bg` | `#3a3a3aff` / `#4a4a4aff` | normal / focused button |
 | `fg` / `active_fg` | `#ffffff` / `#ffffff` | text colours |
+| `underline` | `false` | draw a rounded underline along the bottom of the focused window's button |
+| `underline_height` | `2` | underline thickness in pixels (1..6) |
+| `underline_color` | `active_fg`, else `#83e0f2` | underline colour |
+
+The button under the pointer is highlighted while the pointer is over it.
 
 **Actions:** left click focuses the window (mbar first focuses the window's
 monitor and switches to its tag if needed); right click opens a drop-down with
@@ -84,7 +96,8 @@ windows without any theme/desktop icon show a recognisable button.
 | `monday_first` | `false` | start the week on Monday in the calendar |
 
 **Actions:** click opens a month calendar drop-down; click again to close.
-In the drop-down `<` / `>` switch months.
+In the drop-down `<` / `>` switch months. The clock re-ticks exactly on each
+wall-clock minute boundary, so it never drifts behind the system clock.
 
 ## date
 
@@ -98,8 +111,10 @@ In the drop-down `<` / `>` switch months.
 
 ## keyboard
 
-Current keyboard layout, read from the compositor (`get keyboardlayout` IPC
-command) and polled in the background.
+Current keyboard layout, pushed by the compositor's `watch keyboardlayout`
+mmsg stream and updated immediately when the layout changes. If that stream is
+unavailable the widget falls back to polling `get keyboardlayout` every
+`interval_ms`.
 
 | Key | Default | Description |
 |---|---|---|
@@ -111,12 +126,12 @@ command) and polled in the background.
 | `show_text` | `true` | draw the layout label |
 | `icon` | `keyboard` | icon file name from `icons-path` used when `show_icon = true` |
 | `glyph` | `U+F11C` | Nerd Font glyph fallback if the icon file is missing |
-| `icon_size` | `16` | icon edge in pixels |
+| `icon_size` | `16` | icon edge in pixels, clamped to 8..64 |
 | `fg` | `#ffffff` | text colour |
 | `bg` | `""` (transparent) | background |
-| `interval_ms` | `500` | poll interval in ms (clamped to >= 100) |
+| `interval_ms` | `500` | fallback poll interval in ms (clamped to >= 100), used only while the watch stream is unavailable |
 
-The widget only starts polling once a bar actually uses it.
+The widget only starts querying/polling once a bar actually uses it.
 
 ## caffeine
 
@@ -178,9 +193,11 @@ StatusNotifierItem host — see [Tray](Tray.md).
 |---|---|---|
 | `padding` | `6` | horizontal padding |
 | `spacing` | `8` | gap between icons |
-| `icon_size` | `16` | icon edge in pixels |
+| `icon_size` | `16` | preferred icon edge in pixels (at least 16); icons are scaled, premultiplied and centred in their slot |
 | `preview` | `click` | when to open the preview menu: `click` (right click) or `hover` (no click, after `preview_delay_ms`) |
 | `preview_delay_ms` | `350` | hover delay before the preview opens |
+
+The tray item under the pointer is highlighted while the pointer is over it.
 
 **Actions:** left click activates the item (`Activate`); right click opens its
 context menu — a native `ContextMenu` when the item implements it, otherwise a

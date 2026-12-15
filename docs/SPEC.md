@@ -805,3 +805,119 @@ restore` / `hidden on another tag`).
   options and the Lua icon options.
 - Credits: `docs/guide/Credits.md` records the generated default icon set as
   original GPL-3.0-or-later artwork.
+
+### 12.12 Taskbar/tray icon fixes, event-driven watches and 0.6.0 polish (0.6.0)
+
+- Taskbar/tray icon sizing and centring:
+  - `src/icon.c`: `icon_fit_box()` computes the aspect-preserving size and the
+    centring offsets for a source image in a box; `icon_pick_pixmap_size()`
+    picks the SNI pixmap variant that best fits a requested size (smallest
+    candidate >= wanted, else the largest). `icon_lookup()` uses icon-theme
+    directory sizes only to choose the file (exact size, then smallest larger,
+    then largest smaller, then scalable) and always renders at the requested
+    target size, so every returned surface is exactly `size` x `size`.
+  - Taskbar `icon_size` is clamped to 8..64; the icon is drawn at the
+    configured size and centred vertically in the button (text gap
+    `icon_size + 6`).
+  - Tray: the widget passes its `icon_size` (at least 16 px) to the tray
+    backend with `tray_set_icon_size()`; `get_icon_pixmap()` scans every
+    `IconPixmap` variant; `decode_icon_pixmap()` converts big-endian ARGB to
+    cairo premultiplied ARGB32, scales with `render_icon_fit()` and centres
+    the result in its slot. Tray item hover highlight; clicks in the gaps
+    between icons are ignored.
+- Bar hover pill and inner edge borders (`[bar-N]`, `src/config.c` defaults):
+  `hover` (bool, default true; `hover_set` tracks an explicit value),
+  `hover_bg` (default `#ffffff12`), `hover_radius` (default 4, validated
+  0..64), `border_top` / `border_bottom` (bool, default false), `border_color`
+  (default `#ffffff20`), `border_width` (default 1, clamped to 1..8 at parse
+  time and validated 1..8). `bar_draw_content()` paints a rounded hover pill
+  behind the hovered widget only when it is interactive (`click`,
+  `dropdown_size` or `scroll` handler), before the widget's own draw; edge
+  lines are painted last over the content. `bar_border_layout()` computes the
+  top/bottom strips and is pure/testable; `bar_widget_hovered()` reports the
+  hovered widget to widgets.
+- Input, autohide and centring fixes:
+  - Scroll (`bar_axis()`) is delivered only to the widget under the pointer
+    (`widget_at()`); gaps and widgets without a scroll handler ignore it.
+  - Autohide bars stay visible while a drop-down is open or the pointer is
+    inside the drop-down surface (`bar_should_autohide()`,
+    `bar_autohide_allowed()`, drop-down enter/leave/motion tracking). The hide
+    timer is cleared on pointer motion/enter/button on the bar, and hiding is
+    re-armed by `bar_dropdown_close()` when the pointer is back on the bar.
+  - The centred section uses `bar_center_start()`: centred while it fits
+    between the left and right sections; otherwise clamped so it never starts
+    left of the left section or runs past the right bar edge (the left section
+    wins when both constraints cannot hold).
+- Widget decorations:
+  - `[widget.taglist]`: `underline` (bool, default false),
+    `underline_height` (default 2, clamped 1..6), `underline_color` (default
+    `active_bg`), `border` (bool, default false, 1 px rounded outline around
+    the active tag), `border_color` (default `#ffffff30`); the tag under the
+    pointer is highlighted (`tl_motion`/`tl_hover_leave`).
+  - `[widget.taskbar]`: `underline` (bool, default false), `underline_height`
+    (default 2, clamped 1..6), `underline_color` (default `active_fg` when
+    explicitly set, otherwise `#83e0f2`); drawn along the bottom of the focused
+    window's button; hovered button highlight.
+  - `[widget.lua.<name>]`: `hover_bg` (default `#ffffff1a`) sets the fill of
+    the clickable drop-down row under the pointer (`dropdown_motion` op,
+    `dd_motion`/`dd_leave` in `src/bar.c`); informational rows and separators
+    are not highlighted.
+- New bundled Lua modules:
+  - `modules/mpris.lua`: MPRIS media widget. Text `<title> — <artist>` (or
+    `label`, default `Nothing playing`; truncated to `max_chars`, default 28),
+    icon `play`/`pause` when `show_icon` is set (`icon_play`/`icon_pause`/
+    `icon` overrides). Left click play/pause, scroll up/down next/previous,
+    right click drop-down with Play/Pause, Next, Previous, one `Switch to
+    <player>` row per MPRIS bus name and Stop. Uses `playerctl` when present,
+    otherwise `gdbus` (`ListNames`, `Properties.Get` for PlaybackStatus and
+    Metadata, `PlayPause`/`Next`/`Previous`/`Play`/`Pause`/`Stop`); `player`
+    overrides the bus name/suffix. `tick_ms` 1500.
+  - `modules/launcher.lua`: launcher widget. Text `label` (default `apps`,
+    truncated to 16 chars), icon `launcher` when `show_icon` is set. Left
+    click runs `cmd` (default `rofi -show drun`) detached; the drop-down has
+    "All applications" plus one row per `favorites` entry (comma-separated
+    desktop ids; entries with a space or `/` run as commands, bare names go
+    through `gtk-launch`), title `title` (default `Launcher`). `tick_ms` 1000.
+  - `modules/power.lua`: power/session menu. Text `label` (default `power`) or
+    `<n>%` when `show_battery` is true and `/sys/class/power_supply/BAT*/capacity`
+    is readable, icon `power` when `show_icon` is set. Click opens a drop-down
+    with Lock, Log out, Suspend, Reboot and Shutdown, each running `cmd_lock`
+    (default `loginctl lock-session`), `cmd_logout` (default
+    `loginctl terminate-session "$XDG_SESSION_ID"`), `cmd_suspend` (default
+    `systemctl suspend`), `cmd_reboot` (default `systemctl reboot`),
+    `cmd_shutdown` (default `systemctl poweroff`) detached; title `title`
+    (default `Session`). `tick_ms` 5000.
+- Event-driven mmsg watches (`src/main.c`): after one synchronous snapshot,
+  mbar opens three non-blocking `IpcWatch` streams — `watch all-monitors`,
+  `watch all-clients` and `watch keyboardlayout` — and adds their fds to the
+  main poll loop. Monitor/client pushes update the shared state and call
+  `bar_apply_state()` (marking bars dirty only on real changes); keyboard
+  pushes go through `bar_apply_keyboard_layout()` /
+  `keyboard_widget_apply_layout()`. While the keyboard watch is open,
+  `keyboard_watch_set_active(true)` stops the keyboard widget's
+  `get keyboardlayout` polling; `interval_ms` (default 500, clamped >= 100) is
+  the fallback poll. If a stream is unavailable or drops, mbar falls back to
+  polling `refresh_interval_ms` and retries opening the missing streams every
+  2 s; `polling` stays true while any of the three streams is missing.
+- Clock: `next_minute()` aligns the next tick to the wall-clock minute
+  boundary (`render_wall_ms()`, +50 ms) and converts the delay to the
+  monotonic clock used by the scheduler.
+- Default icons: four new files — `icons/play.png`, `icons/pause.png`,
+  `icons/launcher.png`, `icons/power.png` — generated locally with
+  Qwen-Image-2.1, bringing the bundled set to 15 icons. They are installed to
+  `/usr/share/mbar/icons/` and included in the tarball and packages;
+  `docs/guide/Credits.md` lists them and the optional helper programs used by
+  the new Lua modules.
+- Tests: `tests/test_unit.c` grew to 150 checks (bar hover/border defaults,
+  parsing and clamping, validation of `hover_radius`/`border_width`, centre
+  and autohide helpers, icon fit/pixmap selection); `tests/lua/test_modules.lua`
+  grew to 122 checks covering `mpris.lua`, `launcher.lua`, `power.lua` and
+  icon files (every returned icon name has a matching file in `icons/`).
+  `tests/fixtures/config-hover.toml` exercises the new options.
+- Docs and packaging: `config/config.toml`, `README.md`,
+  `docs/guide/{Configuration,Widgets,Lua-Widgets,Credits,Installation,README}.md`
+  and the corresponding wiki pages document the new options, modules, icons
+  and event-driven behaviour. Version bumped to 0.6.0 in `Makefile`,
+  `PKGBUILD`, `src/main.c`, `src/notify.c`, `packaging/nfpm.yaml`,
+  `rpm/mbar.spec`, `debian/changelog` and the release package names in the
+  docs; `rpm/mbar.spec` and `debian/changelog` gained 0.6.0 entries.

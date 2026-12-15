@@ -94,6 +94,28 @@ void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
 /* Image loading                                                       */
 /* ------------------------------------------------------------------ */
 
+void render_icon_fit(cairo_t *cr, cairo_surface_t *sur, double x, double y,
+                     double w, double h) {
+    if (!cr || !sur || w <= 0 || h <= 0) return;
+    int sw = cairo_image_surface_get_width(sur);
+    int sh = cairo_image_surface_get_height(sur);
+    if (sw <= 0 || sh <= 0) return;
+
+    double scale = fmin(w / sw, h / sh);
+    double dw = sw * scale, dh = sh * scale;
+    double dx = x + (w - dw) / 2.0;
+    double dy = y + (h - dh) / 2.0;
+
+    cairo_save(cr);
+    cairo_rectangle(cr, x, y, w, h);
+    cairo_clip(cr);
+    cairo_translate(cr, dx, dy);
+    cairo_scale(cr, scale, scale);
+    cairo_set_source_surface(cr, sur, 0, 0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+}
+
 /* Draw src (w x h) onto a dest surface of dw x dh in the given mode. */
 static cairo_surface_t *scale_to(const unsigned char *pixels, int sw, int sh,
                                  int dst_w, int dst_h, int mode) {

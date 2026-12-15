@@ -20,6 +20,14 @@ typedef struct {
      * NULL / n_tags == 0 means "all tags 1..tag_num". */
     int *tags;
     int n_tags;
+    int hover_tag; /* tag number under the pointer, -1 = none */
+    /* Optional active-tag indicators (both off by default so the default
+     * look is unchanged). */
+    bool underline;            /* short rounded bar at the bottom of active */
+    int underline_height;      /* bar thickness, 1..6 */
+    char underline_color[32];  /* defaults to active_bg */
+    bool border;               /* 1px rounded outline around the active tag */
+    char border_color[32];
 } TaglistData;
 
 static const IpcMonitor *bar_monitor(Bar *bar) {
@@ -131,6 +139,39 @@ static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
             draw_rounded_rect(cr, bx, by, d->tag_width, rect_h, d->radius);
             cairo_fill(cr);
         }
+        /* Hover highlight on a non-active tag (brighter fill + outline). */
+        if (!active && tag == d->hover_tag) {
+            draw_rounded_rect(cr, bx, by, d->tag_width, rect_h, d->radius);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.28);
+            cairo_set_line_width(cr, 1.0);
+            cairo_stroke(cr);
+        }
+        /* Optional 1px outline around the active tag, stroked after its fill
+         * and hover highlight. */
+        if (active && d->border &&
+            parse_color(d->border_color, &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            cairo_set_line_width(cr, 1.0);
+            draw_rounded_rect(cr, bx + 0.5, by + 0.5, d->tag_width - 1,
+                              rect_h - 1, d->radius);
+            cairo_stroke(cr);
+        }
+        /* Optional rounded underline centred at the bottom of the active
+         * tag's rect (width = tag_width - 8). */
+        if (active && d->underline &&
+            parse_color(d->underline_color, &r, &g, &b, &a)) {
+            int uw = d->tag_width - 8;
+            if (uw < 1) uw = d->tag_width > 1 ? d->tag_width - 1 : d->tag_width;
+            int ux = bx + (d->tag_width - uw) / 2;
+            int uy = h - d->underline_height - 2;
+            if (uy < 0) uy = 0;
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, ux, uy, uw, d->underline_height,
+                              d->underline_height / 2.0);
+            cairo_fill(cr);
+        }
         if (occupied) {
             if (parse_color(d->occupied_fg, &r, &g, &b, &a)) {
                 cairo_set_source_rgba(cr, r, g, b, a);
@@ -161,6 +202,37 @@ static bool tl_click(Widget *w, uint32_t button, int x, int y) {
     ipc_dispatch(bar_ipc(w->bar), cmd);
     bar_redraw(w->bar);
     return true;
+}
+
+/* Tag number under widget-local x, or -1 when over the gap/outside. Mirrors
+ * the slot formula in tl_draw/tl_click: slot i starts at
+ * i * (tag_width + padding) and is tag_width wide. */
+static int tl_tag_at(Widget *w, int x) {
+    TaglistData *d = w->data;
+    int step = d->tag_width + d->padding;
+    if (step <= 0 || x < 0) return -1;
+    int tags[TL_MAX_TAGS];
+    int n = display_tags(w->bar, d, tags, TL_MAX_TAGS);
+    int idx = x / step;
+    if (idx < 0 || idx >= n) return -1;
+    if (x - idx * step >= d->tag_width) return -1; /* gap between tags */
+    return tags[idx];
+}
+
+static void tl_motion(Widget *w, int x, int y) {
+    (void)y;
+    TaglistData *d = w->data;
+    int tag = tl_tag_at(w, x);
+    if (tag == d->hover_tag) return;
+    d->hover_tag = tag;
+    bar_redraw(w->bar);
+}
+
+static void tl_hover_leave(Widget *w) {
+    TaglistData *d = w->data;
+    if (d->hover_tag == -1) return;
+    d->hover_tag = -1;
+    bar_redraw(w->bar);
 }
 
 static void tl_scroll(Widget *w, int axis, int delta) {
@@ -250,6 +322,7 @@ Widget *taglist_widget_create(Bar *bar, const Config *cfg) {
     w->data = d;
     w->width_min = 40;
 
+    d->hover_tag = -1;
     d->tag_width = widget_opt_int(cfg, "taglist", "tag_width", 26);
     d->padding = widget_opt_int(cfg, "taglist", "spacing", 2);
     d->radius = widget_opt_int(cfg, "taglist", "radius", 4);
@@ -268,12 +341,23 @@ Widget *taglist_widget_create(Bar *bar, const Config *cfg) {
              widget_opt_str(cfg, "taglist", "urgent_fg", "#201b14"));
     snprintf(d->occupied_fg, sizeof(d->occupied_fg), "%s",
              widget_opt_str(cfg, "taglist", "occupied_fg", "#83e0f2"));
+    d->underline = widget_opt_bool(cfg, "taglist", "underline", false);
+    d->underline_height = widget_opt_int(cfg, "taglist", "underline_height", 2);
+    if (d->underline_height < 1) d->underline_height = 1;
+    if (d->underline_height > 6) d->underline_height = 6;
+    snprintf(d->underline_color, sizeof(d->underline_color), "%s",
+             widget_opt_str(cfg, "taglist", "underline_color", d->active_bg));
+    d->border = widget_opt_bool(cfg, "taglist", "border", false);
+    snprintf(d->border_color, sizeof(d->border_color), "%s",
+             widget_opt_str(cfg, "taglist", "border_color", "#ffffff30"));
 
     static const struct WidgetOps ops = {
         .measure = tl_measure,
         .draw = tl_draw,
         .click = tl_click,
         .scroll = tl_scroll,
+        .motion = tl_motion,
+        .hover_leave = tl_hover_leave,
         .destroy = tl_destroy,
     };
     w->ops = &ops;

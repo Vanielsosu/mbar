@@ -23,6 +23,12 @@ bool parse_color(const char *str, double *r, double *g, double *b, double *a);
 cairo_surface_t *render_image_load(const char *path, int target_w, int target_h,
                                    int mode);
 
+/* Paint `sur` scaled to fit inside the box (x, y, w, h) preserving its aspect
+ * ratio, centred in the box and clipped to it. Handles surfaces that are
+ * larger or smaller than the slot (e.g. a 256x256 icon in a 16x16 slot). */
+void render_icon_fit(cairo_t *cr, cairo_surface_t *sur, double x, double y,
+                     double w, double h);
+
 /* Convert a GdkPixbuf into a cairo surface (scaled to w x h when > 0). */
 cairo_surface_t *render_pixbuf_surface(void *pixbuf, int w, int h);
 

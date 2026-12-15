@@ -11,6 +11,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "bar.h"
 #include "config.h"
 #include "icon.h"
 #include "ipc.h"
@@ -123,8 +124,92 @@ static void test_config(void) {
         CHECK(has_lua_network, "bar-1 lists the lua:network widget");
         CHECK(strcmp(cfg->icons_path, "icons") == 0,
               "minimal config parses icons-path (got \"%s\")", cfg->icons_path);
+        CHECK(cfg->bars[0].hover && !cfg->bars[0].hover_set,
+              "bar hover highlight defaults to on (hover=%d hover_set=%d)",
+              cfg->bars[0].hover, cfg->bars[0].hover_set);
+        CHECK(strcmp(cfg->bars[0].hover_bg, "#ffffff12") == 0 &&
+              cfg->bars[0].hover_radius == 4,
+              "bar hover defaults: hover_bg=%s hover_radius=%d",
+              cfg->bars[0].hover_bg, cfg->bars[0].hover_radius);
+        CHECK(!cfg->bars[0].border_top && !cfg->bars[0].border_bottom,
+              "bar border defaults off: top=%d bottom=%d",
+              cfg->bars[0].border_top, cfg->bars[0].border_bottom);
+        CHECK(strcmp(cfg->bars[0].border_color, "#ffffff20") == 0 &&
+              cfg->bars[0].border_width == 1,
+              "bar border defaults: color=%s width=%d",
+              cfg->bars[0].border_color, cfg->bars[0].border_width);
+        CHECK(!config_widget_bool(cfg, "taglist", "underline", false),
+              "taglist underline default is off");
+        CHECK(!config_widget_bool(cfg, "taskbar", "underline", false),
+              "taskbar underline default is off");
         CHECK(config_validate(cfg, err, sizeof(err)),
               "config_validate(minimal) succeeds (%s)", err);
+    }
+
+    /* Explicit [bar-N] hover keys: hover, hover_bg, hover_radius. */
+    ConfigStore hov;
+    ok = config_load(&hov, "tests/fixtures/config-hover.toml", err, sizeof(err));
+    CHECK(ok, "config_load(config-hover.toml) succeeds (%s)", err);
+    if (ok) {
+        Config *cfg = &hov.cfg;
+        CHECK(cfg->bars[0].hover && cfg->bars[0].hover_set,
+              "hover = true parsed with hover_set (hover=%d set=%d)",
+              cfg->bars[0].hover, cfg->bars[0].hover_set);
+        CHECK(strcmp(cfg->bars[0].hover_bg, "#ff000080") == 0,
+              "hover_bg parsed (got \"%s\")", cfg->bars[0].hover_bg);
+        CHECK(cfg->bars[0].hover_radius == 7,
+              "hover_radius parsed (got %d)", cfg->bars[0].hover_radius);
+        /* Explicit [bar-N] edge-border keys. */
+        CHECK(cfg->bars[0].border_top && cfg->bars[0].border_bottom,
+              "border_top/border_bottom parsed (top=%d bottom=%d)",
+              cfg->bars[0].border_top, cfg->bars[0].border_bottom);
+        CHECK(strcmp(cfg->bars[0].border_color, "#ff00ff") == 0,
+              "border_color parsed (got \"%s\")", cfg->bars[0].border_color);
+        CHECK(cfg->bars[0].border_width == 3,
+              "border_width parsed (got %d)", cfg->bars[0].border_width);
+        /* border_width clamps to 1..8 at parse time. */
+        CHECK(cfg->nbar == 3, "config-hover has 3 bars (got %d)", cfg->nbar);
+        if (cfg->nbar >= 3) {
+            CHECK(cfg->bars[1].border_width == 1,
+                  "border_width = 0 clamps to 1 (got %d)",
+                  cfg->bars[1].border_width);
+            CHECK(cfg->bars[1].border_top && !cfg->bars[1].border_bottom,
+                  "bar-2 border flags parsed (top=%d bottom=%d)",
+                  cfg->bars[1].border_top, cfg->bars[1].border_bottom);
+            CHECK(cfg->bars[2].border_width == 8,
+                  "border_width = 99 clamps to 8 (got %d)",
+                  cfg->bars[2].border_width);
+            CHECK(!cfg->bars[2].border_top && cfg->bars[2].border_bottom,
+                  "bar-3 border flags parsed (top=%d bottom=%d)",
+                  cfg->bars[2].border_top, cfg->bars[2].border_bottom);
+        }
+        /* Widget-level active-indicator options. */
+        CHECK(config_widget_bool(cfg, "taglist", "underline", false) == true,
+              "taglist underline widget opt parsed");
+        CHECK(config_widget_int(cfg, "taglist", "underline_height", 0) == 4,
+              "taglist underline_height widget opt parsed (got %d)",
+              config_widget_int(cfg, "taglist", "underline_height", 0));
+        CHECK(strcmp(config_widget_str(cfg, "taglist", "underline_color", ""),
+                     "#ff00ff") == 0,
+              "taglist underline_color widget opt parsed");
+        CHECK(config_widget_bool(cfg, "taglist", "border", false) == true,
+              "taglist border widget opt parsed");
+        CHECK(strcmp(config_widget_str(cfg, "taglist", "border_color", ""),
+                     "#00ff00") == 0,
+              "taglist border_color widget opt parsed");
+        CHECK(config_widget_bool(cfg, "taskbar", "underline", false) == true,
+              "taskbar underline widget opt parsed");
+        CHECK(config_widget_int(cfg, "taskbar", "underline_height", 0) == 3,
+              "taskbar underline_height widget opt parsed (got %d)",
+              config_widget_int(cfg, "taskbar", "underline_height", 0));
+        CHECK(strcmp(config_widget_str(cfg, "taskbar", "underline_color", ""),
+                     "#abcdef") == 0,
+              "taskbar underline_color widget opt parsed");
+        CHECK(strcmp(config_widget_str(cfg, "lua.network", "hover_bg", ""),
+                     "#ffffff33") == 0,
+              "lua network hover_bg widget opt parsed");
+        CHECK(config_validate(cfg, err, sizeof(err)),
+              "config_validate(config-hover.toml) succeeds (%s)", err);
     }
 
     /* Invalid fixture: bar height 4 is outside 8..512, so config_load()
@@ -149,6 +234,82 @@ static void test_config(void) {
     ok = config_validate(&cfg2, err, sizeof(err));
     CHECK(!ok, "config_validate(height=4) -> false");
     CHECK(err[0] != '\0', "config_validate error non-empty (\"%s\")", err);
+
+    /* A valid loaded config with an out-of-range border width: validate must
+     * reject it (config_load() clamps at parse time, so only direct
+     * config_validate() callers can reach this). */
+    Config cfg3 = store.cfg;
+    cfg3.bars[0].border_width = 0;
+    err[0] = '\0';
+    ok = config_validate(&cfg3, err, sizeof(err));
+    CHECK(!ok, "config_validate(border_width=0) -> false");
+    CHECK(strstr(err, "border_width") != NULL,
+          "config_validate(border_width=0) names border_width (\"%s\")", err);
+    cfg3.bars[0].border_width = 9;
+    ok = config_validate(&cfg3, err, sizeof(err));
+    CHECK(!ok, "config_validate(border_width=9) -> false");
+    cfg3.bars[0].border_width = 8;
+    cfg3.bars[0].border_color[0] = '\0';
+    err[0] = '\0';
+    CHECK(config_validate(&cfg3, err, sizeof(err)),
+          "config_validate(border_width=8) succeeds (%s)", err);
+}
+
+/* ------------------------------------------------------------------ */
+/* bar border layout / autohide gate (pure helpers in src/bar.h)      */
+/* ------------------------------------------------------------------ */
+
+static void test_bar_border_layout(void) {
+    /* Top only. */
+    BarBorderLayout l = bar_border_layout(32, true, false, 1);
+    CHECK(l.top && !l.bottom && l.top_y == 0 && l.top_h == 1,
+          "border top only: y=%d h=%d (want 0/1)", l.top_y, l.top_h);
+
+    /* Bottom only: starts at bar_h - width. */
+    l = bar_border_layout(32, false, true, 2);
+    CHECK(!l.top && l.bottom && l.bottom_y == 30 && l.bottom_h == 2,
+          "border bottom only: y=%d h=%d (want 30/2)", l.bottom_y, l.bottom_h);
+
+    /* Both edges. */
+    l = bar_border_layout(32, true, true, 3);
+    CHECK(l.top && l.bottom && l.top_y == 0 && l.top_h == 3 &&
+          l.bottom_y == 29 && l.bottom_h == 3,
+          "border both edges: top=%d/%d bottom=%d/%d (want 0/3, 29/3)",
+          l.top_y, l.top_h, l.bottom_y, l.bottom_h);
+
+    /* Neither edge: nothing to paint. */
+    l = bar_border_layout(32, false, false, 4);
+    CHECK(!l.top && !l.bottom, "no border flags -> no strips");
+
+    /* Width clamped to 1..8. */
+    l = bar_border_layout(32, true, false, 0);
+    CHECK(l.top && l.top_h == 1, "border_width=0 clamps to 1 (got %d)",
+          l.top_h);
+    l = bar_border_layout(32, false, true, 99);
+    CHECK(l.bottom && l.bottom_h == 8 && l.bottom_y == 24,
+          "border_width=99 clamps to 8 (y=%d h=%d)", l.bottom_y, l.bottom_h);
+
+    /* Width never exceeds the bar height. */
+    l = bar_border_layout(4, true, true, 8);
+    CHECK(l.top && l.bottom && l.top_h == 4 && l.bottom_h == 4 &&
+          l.bottom_y == 0,
+          "width clamped to bar height (top_h=%d bottom_y=%d bottom_h=%d)",
+          l.top_h, l.bottom_y, l.bottom_h);
+
+    /* Degenerate bar height: no strips. */
+    l = bar_border_layout(0, true, true, 2);
+    CHECK(!l.top && !l.bottom, "bar_h=0 -> no strips");
+}
+
+static void test_bar_autohide_allowed(void) {
+    CHECK(bar_autohide_allowed(false, false),
+          "autohide allowed: no dropdown, pointer not in dropdown");
+    CHECK(!bar_autohide_allowed(true, false),
+          "autohide suppressed while a dropdown is open");
+    CHECK(!bar_autohide_allowed(false, true),
+          "autohide suppressed while pointer is inside the dropdown");
+    CHECK(!bar_autohide_allowed(true, true),
+          "autohide suppressed when dropdown open and pointer inside it");
 }
 
 /* ------------------------------------------------------------------ */
@@ -260,6 +421,44 @@ static void test_ipc(void) {
     CHECK(!ok, "ipc_parse_clients(\"not json\") -> false");
     ok = ipc_parse_monitors("{\"nope\":1}", mons, 4, &count);
     CHECK(!ok, "ipc_parse_monitors(missing key) -> false");
+
+    /* --- keyboardlayout ({"layout":"English (US)"}) --- */
+    char kb[64];
+    bool kbok = ipc_parse_keyboardlayout("{\"layout\":\"English (US)\"}", kb, sizeof(kb));
+    CHECK(kbok && strcmp(kb, "English (US)") == 0,
+          "ipc_parse_keyboardlayout normal JSON (ok=%d got \"%s\")", kbok, kb);
+
+    kbok = ipc_parse_keyboardlayout(" { \"layout\" : \"Russian\" } ", kb, sizeof(kb));
+    CHECK(kbok && strcmp(kb, "Russian") == 0,
+          "ipc_parse_keyboardlayout whitespace (ok=%d got \"%s\")", kbok, kb);
+
+    kbok = ipc_parse_keyboardlayout("{\"layout\":\"A\\\"B\\\\C\"}", kb, sizeof(kb));
+    CHECK(kbok && strcmp(kb, "A\"B\\C") == 0,
+          "ipc_parse_keyboardlayout escaped quote/backslash (ok=%d got \"%s\")",
+          kbok, kb);
+
+    kb[0] = 'x';
+    kbok = ipc_parse_keyboardlayout("{\"other\":\"x\"}", kb, sizeof(kb));
+    CHECK(!kbok && kb[0] == '\0', "ipc_parse_keyboardlayout missing key -> false");
+
+    kb[0] = 'x';
+    kbok = ipc_parse_keyboardlayout("{\"layout\":\"\"}", kb, sizeof(kb));
+    CHECK(!kbok && kb[0] == '\0', "ipc_parse_keyboardlayout empty string -> false");
+
+    kbok = ipc_parse_keyboardlayout("{\"layout\":123}", kb, sizeof(kb));
+    CHECK(!kbok, "ipc_parse_keyboardlayout wrong type (number) -> false");
+    kbok = ipc_parse_keyboardlayout("{\"layout\":true}", kb, sizeof(kb));
+    CHECK(!kbok, "ipc_parse_keyboardlayout wrong type (bool) -> false");
+    kbok = ipc_parse_keyboardlayout("{\"layout\":null}", kb, sizeof(kb));
+    CHECK(!kbok, "ipc_parse_keyboardlayout wrong type (null) -> false");
+
+    kb[0] = 'x';
+    kbok = ipc_parse_keyboardlayout(NULL, kb, sizeof(kb));
+    CHECK(!kbok && kb[0] == '\0', "ipc_parse_keyboardlayout(NULL) -> false");
+    kbok = ipc_parse_keyboardlayout("{\"layout\":\"X\"}", NULL, sizeof(kb));
+    CHECK(!kbok, "ipc_parse_keyboardlayout(NULL out) -> false");
+    kbok = ipc_parse_keyboardlayout("{\"layout\":\"X\"}", kb, 0);
+    CHECK(!kbok, "ipc_parse_keyboardlayout(outlen=0) -> false");
 }
 
 /* ------------------------------------------------------------------ */
@@ -306,11 +505,289 @@ static void test_icons(void) {
     CHECK(icon_named("caffeine", 0) == NULL, "icon_named(size=0) -> NULL");
 
     /* Tilde expansion in icon_set_path must not crash; with only "~" as
-     * icons-path an uncached name misses cleanly. */
+     * icons-path an uncached name misses cleanly. Use a name that does not
+     * exist in any bundled/installed mbar icons folder, otherwise the result
+     * depends on whether mbar is installed on the host. */
     icon_set_path("~");
-    CHECK(icon_named("volume", 24) == NULL,
+    CHECK(icon_named("mbar-no-such-icon-xyz", 24) == NULL,
           "icon_named with icons-path=\"~\" misses cleanly");
     icon_set_path("icons");
+}
+
+/* ------------------------------------------------------------------ */
+/* icon_fit_box (src/icon.c)                                          */
+/* ------------------------------------------------------------------ */
+
+static void test_icon_fit_box(void) {
+    int dw = -1, dh = -1, dx = -1, dy = -1;
+
+    /* Square source into square box: fills the box. */
+    icon_fit_box(256, 256, 16, 16, &dw, &dh, &dx, &dy);
+    CHECK(dw == 16 && dh == 16 && dx == 0 && dy == 0,
+          "icon_fit_box(256x256 -> 16x16) = 16x16 at 0,0 (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+
+    /* Wide source into square box: width fills, height letterboxed/centred. */
+    icon_fit_box(64, 32, 16, 16, &dw, &dh, &dx, &dy);
+    CHECK(dw == 16 && dh == 8 && dx == 0 && dy == 4,
+          "icon_fit_box(64x32 -> 16x16) = 16x8 at 0,4 (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+
+    /* Tall source into square box: height fills, width pillarboxed/centred. */
+    icon_fit_box(32, 64, 16, 16, &dw, &dh, &dx, &dy);
+    CHECK(dw == 8 && dh == 16 && dx == 4 && dy == 0,
+          "icon_fit_box(32x64 -> 16x16) = 8x16 at 4,0 (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+
+    /* 16:9 source: odd vertical offset is deterministic (floor). */
+    icon_fit_box(16, 9, 16, 16, &dw, &dh, &dx, &dy);
+    CHECK(dw == 16 && dh == 9 && dx == 0 && dy == 3,
+          "icon_fit_box(16x9 -> 16x16) = 16x9 at 0,3 (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+
+    /* Shrinking: 48x48 -> 32x32; 100x50 -> 40x20 centred at y=10. */
+    icon_fit_box(48, 48, 32, 32, &dw, &dh, &dx, &dy);
+    CHECK(dw == 32 && dh == 32 && dx == 0 && dy == 0,
+          "icon_fit_box(48x48 -> 32x32) shrink (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+    icon_fit_box(100, 50, 40, 40, &dw, &dh, &dx, &dy);
+    CHECK(dw == 40 && dh == 20 && dx == 0 && dy == 10,
+          "icon_fit_box(100x50 -> 40x40) = 40x20 at 0,10 (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+
+    /* Upscaling: 8x8 -> 32x32. */
+    icon_fit_box(8, 8, 32, 32, &dw, &dh, &dx, &dy);
+    CHECK(dw == 32 && dh == 32 && dx == 0 && dy == 0,
+          "icon_fit_box(8x8 -> 32x32) upscale (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+
+    /* Non-square box: 50x50 into 100x20 -> 20x20 centred at x=40. */
+    icon_fit_box(50, 50, 100, 20, &dw, &dh, &dx, &dy);
+    CHECK(dw == 20 && dh == 20 && dx == 40 && dy == 0,
+          "icon_fit_box(50x50 -> 100x20) = 20x20 at 40,0 (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+
+    /* Degenerate inputs yield zeros (never negative or a divide by zero). */
+    icon_fit_box(0, 10, 16, 16, &dw, &dh, &dx, &dy);
+    CHECK(dw == 0 && dh == 0 && dx == 0 && dy == 0,
+          "icon_fit_box(0x10) -> zeros (got %dx%d at %d,%d)", dw, dh, dx, dy);
+    icon_fit_box(10, 10, 0, 16, &dw, &dh, &dx, &dy);
+    CHECK(dw == 0 && dh == 0 && dx == 0 && dy == 0,
+          "icon_fit_box(box 0x16) -> zeros (got %dx%d at %d,%d)", dw, dh, dx, dy);
+    icon_fit_box(10, 10, -4, -4, &dw, &dh, &dx, &dy);
+    CHECK(dw == 0 && dh == 0 && dx == 0 && dy == 0,
+          "icon_fit_box(negative box) -> zeros (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+
+    /* Extreme aspect ratio: at least 1 px is kept in each dimension. */
+    icon_fit_box(1, 100, 16, 16, &dw, &dh, &dx, &dy);
+    CHECK(dw >= 1 && dh == 16 && dx >= 0 && dy == 0,
+          "icon_fit_box(1x100 -> 16x16) keeps >=1px width (got %dx%d at %d,%d)",
+          dw, dh, dx, dy);
+}
+
+/* ------------------------------------------------------------------ */
+/* icon_pick_pixmap_size (src/icon.c)                                 */
+/* ------------------------------------------------------------------ */
+
+static void test_icon_pick_pixmap_size(void) {
+    const int ws[] = { 16, 32, 48 };
+    const int hs[] = { 16, 32, 48 };
+
+    CHECK(icon_pick_pixmap_size(ws, hs, 3, 16) == 0,
+          "icon_pick_pixmap_size(exact 16) -> index 0");
+    CHECK(icon_pick_pixmap_size(ws, hs, 3, 20) == 1,
+          "icon_pick_pixmap_size(20 -> smallest >= 20 is 32) -> index 1");
+    CHECK(icon_pick_pixmap_size(ws, hs, 3, 32) == 1,
+          "icon_pick_pixmap_size(exact 32) -> index 1");
+    CHECK(icon_pick_pixmap_size(ws, hs, 3, 48) == 2,
+          "icon_pick_pixmap_size(exact 48) -> index 2");
+    CHECK(icon_pick_pixmap_size(ws, hs, 3, 64) == 2,
+          "icon_pick_pixmap_size(64, all smaller -> largest 48) -> index 2");
+    CHECK(icon_pick_pixmap_size(ws, hs, 3, 1) == 0,
+          "icon_pick_pixmap_size(1 -> smallest 16) -> index 0");
+
+    /* Unsorted list: selection is by size, not by position. */
+    const int us[] = { 48, 16, 32 };
+    const int uh[] = { 48, 16, 32 };
+    CHECK(icon_pick_pixmap_size(us, uh, 3, 20) == 2,
+          "icon_pick_pixmap_size(unsorted, 20) -> index 2 (32 px)");
+    CHECK(icon_pick_pixmap_size(us, uh, 3, 100) == 0,
+          "icon_pick_pixmap_size(unsorted, 100) -> index 0 (largest 48 px)");
+
+    /* Non-square pixmaps are ranked by their larger side. */
+    const int nw[] = { 32, 16, 12 };
+    const int nh[] = { 16, 32, 24 };
+    CHECK(icon_pick_pixmap_size(nw, nh, 3, 24) == 2,
+          "icon_pick_pixmap_size(non-square, 24) -> exact larger side idx 2");
+    CHECK(icon_pick_pixmap_size(nw, nh, 3, 30) == 0,
+          "icon_pick_pixmap_size(non-square, 30) -> first 32 px idx 0");
+    CHECK(icon_pick_pixmap_size(nw, nh, 3, 40) == 0,
+          "icon_pick_pixmap_size(non-square, 40, all smaller) -> largest idx 0");
+
+    /* Invalid entries are skipped; degenerate lists return -1. */
+    const int iw[] = { 0, 24 };
+    const int ih[] = { 32, 24 };
+    CHECK(icon_pick_pixmap_size(iw, ih, 2, 16) == 1,
+          "icon_pick_pixmap_size skips zero-dimension entry -> index 1");
+    CHECK(icon_pick_pixmap_size(ws, hs, 0, 16) == -1,
+          "icon_pick_pixmap_size(count=0) -> -1");
+    CHECK(icon_pick_pixmap_size(NULL, NULL, 3, 16) == -1,
+          "icon_pick_pixmap_size(NULL) -> -1");
+}
+
+/* ------------------------------------------------------------------ */
+/* bar centre-section clamping (src/bar.h)                            */
+/* ------------------------------------------------------------------ */
+
+static void test_bar_center_start(void) {
+    /* Plenty of room: centre section is centred. */
+    CHECK(bar_center_start(1000, 200, 100, 900) == 400,
+          "bar_center_start(1000, 200, 100, 900) = 400 (got %d)",
+          bar_center_start(1000, 200, 100, 900));
+
+    /* Would overlap the left section: clamped to left_end. */
+    CHECK(bar_center_start(500, 100, 300, 450) == 300,
+          "bar_center_start(500, 100, 300, 450) = 300 (got %d)",
+          bar_center_start(500, 100, 300, 450));
+
+    /* Would overlap the right section: clamped to right_start - total. */
+    CHECK(bar_center_start(500, 100, 0, 200) == 100,
+          "bar_center_start(500, 100, 0, 200) = 100 (got %d)",
+          bar_center_start(500, 100, 0, 200));
+
+    /* Exact fit in the gap. */
+    CHECK(bar_center_start(500, 200, 150, 350) == 150,
+          "bar_center_start(500, 200, 150, 350) = 150 (exact fit, got %d)",
+          bar_center_start(500, 200, 150, 350));
+
+    /* Not enough room: fallback keeps it at left_end (after the left
+     * widgets) rather than overlapping them or going negative. */
+    int cx = bar_center_start(500, 300, 300, 500);
+    CHECK(cx == 300, "bar_center_start(500, 300, 300, 500) = 300 (got %d)", cx);
+
+    /* No left/right widgets: plain centring without negative start. */
+    CHECK(bar_center_start(800, 200, 0, 800) == 300,
+          "bar_center_start(800, 200, 0, 800) = 300 (got %d)",
+          bar_center_start(800, 200, 0, 800));
+    CHECK(bar_center_start(400, 600, 10, 500) >= 10,
+          "bar_center_start(overwide centre) never starts left of left_end");
+
+    /* No centre widgets: returns the bar midpoint. */
+    CHECK(bar_center_start(1000, 0, 100, 900) == 500,
+          "bar_center_start(1000, 0, ...) = 500 (got %d)",
+          bar_center_start(1000, 0, 100, 900));
+}
+
+/* ------------------------------------------------------------------ */
+/* render_icon_fit (src/render.c)                                     */
+/* ------------------------------------------------------------------ */
+
+static unsigned int pixel_at(cairo_surface_t *s, int x, int y) {
+    cairo_surface_flush(s);
+    unsigned char *data = cairo_image_surface_get_data(s);
+    int stride = cairo_image_surface_get_stride(s);
+    return *(const unsigned int *)(data + (size_t)y * (size_t)stride +
+                                   (size_t)x * 4);
+}
+
+static void test_render_icon_fit(void) {
+    cairo_surface_t *src = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 4, 2);
+    cairo_t *c = cairo_create(src);
+    cairo_set_source_rgba(c, 1.0, 0.0, 0.0, 1.0);
+    cairo_paint(c);
+    cairo_destroy(c);
+    cairo_surface_flush(src);
+
+    cairo_surface_t *dst = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
+    cairo_t *d = cairo_create(dst);
+    cairo_set_operator(d, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(d, 0, 0, 0, 0);
+    cairo_paint(d);
+    cairo_set_operator(d, CAIRO_OPERATOR_OVER);
+    /* 4x2 image into a 4x4 box at (2,2): drawn 4x2 centred at y=3..4. */
+    render_icon_fit(d, src, 2, 2, 4, 4);
+    cairo_destroy(d);
+    cairo_surface_flush(dst);
+
+    unsigned int top = pixel_at(dst, 3, 2);
+    unsigned int mid = pixel_at(dst, 3, 3);
+    unsigned int mid2 = pixel_at(dst, 3, 4);
+    unsigned int low = pixel_at(dst, 3, 5);
+    unsigned int outside = pixel_at(dst, 0, 0);
+
+    CHECK((top >> 24) == 0 && (low >> 24) == 0,
+          "render_icon_fit letterboxes a 4x2 image in a 4x4 box (top a=%u low a=%u)",
+          top >> 24, low >> 24);
+    CHECK((mid >> 24) == 255 && (mid2 >> 24) == 255 &&
+          ((mid >> 16) & 0xff) > 200,
+          "render_icon_fit paints the scaled image centred (mid=0x%08x)", mid);
+    CHECK((outside >> 24) == 0,
+          "render_icon_fit clips to the box (outside a=%u)", outside >> 24);
+
+    cairo_surface_destroy(src);
+    cairo_surface_destroy(dst);
+}
+
+/* ------------------------------------------------------------------ */
+/* icon theme lookup sizes (src/icon.c)                               */
+/* ------------------------------------------------------------------ */
+
+static int surface_w(cairo_surface_t *s) {
+    return s ? cairo_image_surface_get_width(s) : 0;
+}
+static int surface_h(cairo_surface_t *s) {
+    return s ? cairo_image_surface_get_height(s) : 0;
+}
+
+static void test_icon_lookup_sizes(void) {
+    /* Fixture theme: tests/fixtures/icons/hicolor with mbar-fit-icon at
+     * 48x48 and 256x256 (no 16/40/64/300 dir), plus a scalable SVG. */
+    const char *old_xdg = getenv("XDG_DATA_DIRS");
+    char saved[1024] = "";
+    if (old_xdg) snprintf(saved, sizeof(saved), "%s", old_xdg);
+    setenv("XDG_DATA_DIRS", "tests/fixtures", 1);
+
+    cairo_surface_t *s16 = icon_lookup("mbar-fit-icon", 16);
+    CHECK(s16 && surface_w(s16) == 16 && surface_h(s16) == 16,
+          "icon_lookup(mbar-fit-icon, 16) is exactly 16x16 (got %dx%d)",
+          surface_w(s16), surface_h(s16));
+
+    cairo_surface_t *s48 = icon_lookup("mbar-fit-icon", 48);
+    CHECK(s48 && surface_w(s48) == 48 && surface_h(s48) == 48,
+          "icon_lookup(mbar-fit-icon, 48) is exactly 48x48 (got %dx%d)",
+          surface_w(s48), surface_h(s48));
+
+    /* No 40 px dir: smallest larger dir (48) must be rendered at 40x40, not
+     * at its directory size. */
+    cairo_surface_t *s40 = icon_lookup("mbar-fit-icon", 40);
+    CHECK(s40 && surface_w(s40) == 40 && surface_h(s40) == 40,
+          "icon_lookup(mbar-fit-icon, 40) is exactly 40x40 (got %dx%d)",
+          surface_w(s40), surface_h(s40));
+
+    /* No 64 px dir: 256 px dir must be rendered at 64x64, not 256x256. */
+    cairo_surface_t *s64 = icon_lookup("mbar-fit-icon", 64);
+    CHECK(s64 && surface_w(s64) == 64 && surface_h(s64) == 64,
+          "icon_lookup(mbar-fit-icon, 64) is exactly 64x64 (got %dx%d)",
+          surface_w(s64), surface_h(s64));
+
+    /* Larger than every dir: falls back to the largest dir (256) and
+     * upscales to the requested 300x300. */
+    cairo_surface_t *s300 = icon_lookup("mbar-fit-icon", 300);
+    CHECK(s300 && surface_w(s300) == 300 && surface_h(s300) == 300,
+          "icon_lookup(mbar-fit-icon, 300) is exactly 300x300 (got %dx%d)",
+          surface_w(s300), surface_h(s300));
+
+    /* Scalable SVG fallback renders at the requested size (0 would fail). */
+    cairo_surface_t *svg = icon_lookup("mbar-fit-svg", 20);
+    CHECK(svg && surface_w(svg) == 20 && surface_h(svg) == 20,
+          "icon_lookup(mbar-fit-svg, 20) scalable renders 20x20 (got %dx%d)",
+          surface_w(svg), surface_h(svg));
+
+    if (old_xdg)
+        setenv("XDG_DATA_DIRS", saved, 1);
+    else
+        unsetenv("XDG_DATA_DIRS");
 }
 
 /* ------------------------------------------------------------------ */
@@ -321,6 +798,13 @@ int main(void) {
     test_ipc();
     test_clock();
     test_icons();
+    test_icon_fit_box();
+    test_icon_pick_pixmap_size();
+    test_bar_center_start();
+    test_bar_border_layout();
+    test_bar_autohide_allowed();
+    test_render_icon_fit();
+    test_icon_lookup_sizes();
 
     printf("RESULT: %d passed, %d failed\n", n_pass, n_fail);
     return n_fail == 0 ? 0 : 1;

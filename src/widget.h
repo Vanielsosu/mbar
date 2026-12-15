@@ -21,6 +21,7 @@ struct Widget {
     int width_min;
     int height;
     bool align_center;
+    bool hovered;          /* pointer is currently over this widget */
     long long next_tick;   /* 0 = no timer */
 };
 
@@ -35,9 +36,16 @@ struct WidgetOps {
     void (*dropdown_size)(struct Widget *w, int *width, int *height);
     void (*dropdown_draw)(struct Widget *w, cairo_t *cr, int width, int height);
     bool (*dropdown_click)(struct Widget *w, uint32_t button, int x, int y);
+    /* Pointer motion inside the drop-down surface (drop-down-local coords;
+     * x = y = -1 when the pointer leaves). Widgets update their hovered row
+     * here; bar.c repaints the drop-down if it is still open. */
+    void (*dropdown_motion)(struct Widget *w, int x, int y);
     void (*dropdown_close)(struct Widget *w);
     /* Pointer hover inside the widget's own bar area (no button pressed). */
     void (*hover_enter)(struct Widget *w, int x, int y);
+    /* Called for every pointer motion while inside the widget, with
+     * coordinates local to the widget (x - w->x). */
+    void (*motion)(struct Widget *w, int x, int y);
     void (*hover_leave)(struct Widget *w);
     void (*destroy)(struct Widget *w);
 };

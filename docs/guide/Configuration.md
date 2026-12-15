@@ -21,7 +21,7 @@ The file has three kinds of sections:
 |---|---|---|
 | `font` | `JetBrainsMono Nerd Font 12` | Pango font for text |
 | `font_icon` | `Symbols Nerd Font 12` | font for icon glyphs |
-| `refresh_interval_ms` | `1000` | fallback polling interval (mbar also consumes live watch streams) |
+| `refresh_interval_ms` | `1000` | fallback polling interval, used only while an mmsg watch stream (`all-monitors`, `all-clients`, `keyboardlayout`) is unavailable; with the streams open, state changes arrive as events |
 | `autohide` | `false` | global default used by bars without their own `autohide` |
 | `hide_delay_ms` | `600` | delay before an autohide bar hides |
 | `theme` | `none` | colour palette: `none`, `auto`, `gtk` or `qt` |
@@ -71,13 +71,15 @@ and finally `icons/` next to the `mbar` binary.
 
 Monochrome files (only opaque greys/whites, such as the bundled default set)
 are tinted with the widget's foreground colour; coloured files are drawn as
-they are. Both are scaled to fit the configured icon size. A missing icon falls
-back to the widget's built-in glyph/behaviour.
+they are. Both are scaled to fit the configured icon size and centred in their
+box. A missing icon falls back to the widget's built-in glyph/behaviour.
 
 The bundled default icons are `caffeine`, `keyboard`, `wifi`, `ethernet`,
-`offline`, `bell`, `volume`, `mute`, `mic`, `mic_mute` and `app` (generic
-application fallback for taskbar buttons); they are installed to
-`/usr/share/mbar/icons/`. Copy them into your own folder to customise:
+`offline`, `bell`, `volume`, `mute`, `mic`, `mic_mute`, `app` (generic
+application fallback for taskbar buttons), `play`, `pause` (MPRIS media
+widget), `launcher` (application launcher) and `power` (power/session menu);
+they are installed to `/usr/share/mbar/icons/`. Copy them into your own folder
+to customise:
 
 ```sh
 mkdir -p ~/.config/mbar/icons
@@ -114,9 +116,51 @@ icon_offline = "offline"
 | `spacing` | `6` | gap between widgets |
 | `exclusive` | `true` | reserve space (exclusive zone) so windows do not overlap the bar |
 | `autohide` | inherits `[general]` | fully hide when the pointer is away; reveals when the pointer touches the screen edge |
+| `hover` | `true` | draw a highlight pill behind the hovered interactive widget |
+| `hover_bg` | `"#ffffff12"` | colour of the hover pill |
+| `hover_radius` | `4` | corner radius of the hover pill (0..64) |
+| `border_top` | `false` | draw an inner edge line along the top of the bar |
+| `border_bottom` | `false` | draw an inner edge line along the bottom of the bar |
+| `border_color` | `"#ffffff20"` | colour of the edge lines |
+| `border_width` | `1` | edge-line thickness in pixels (1..8; values outside the range are clamped) |
 
 Widget list entries are widget type names: `taglist`, `taskbar`, `tray`,
-`clock`, `date`, `weather`, `sysmon`, `notifications`, or `lua:<name>`.
+`clock`, `date`, `weather`, `sysmon`, `caffeine`, `notifications`, `keyboard`,
+or `lua:<name>`.
+
+### Hover highlight and edge borders
+
+With `hover = true` (the default) mbar paints a rounded pill behind the widget
+under the pointer when that widget is interactive (it handles clicks, a
+drop-down or scroll). `hover_bg` sets the pill colour and `hover_radius` its
+corner radius; `hover = false` disables the pill. Widgets that draw their own
+background still paint over the pill.
+
+`border_top` / `border_bottom` add full-width inner edge lines along the top
+and/or bottom of the bar, in `border_color`, `border_width` pixels thick. They
+are painted above the widgets. On a bar shorter than the requested lines the
+strips overlap and the bottom line is painted last.
+
+```toml
+[bar-1]
+hover = true
+hover_bg = "#ffffff12"
+hover_radius = 4
+border_bottom = true
+border_color = "@border"
+border_width = 1
+```
+
+### Input and autohide
+
+Mouse-wheel scroll is delivered only to the widget under the pointer; gaps
+between widgets and widgets without scroll handling ignore it. The center
+section is centred in the bar while it fits between the left and right
+sections; when the bar is crowded it is clamped so it never starts left of the
+left section or runs past the bar's right edge (the left section wins when both
+constraints cannot hold). An autohide bar stays visible while a drop-down is
+open or the pointer is inside the drop-down, and hiding is re-armed once the
+drop-down closes.
 
 ```toml
 [bar-1]

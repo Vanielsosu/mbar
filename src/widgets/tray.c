@@ -38,6 +38,8 @@ typedef struct {
     int nrows;
     TrayMenuRow rows[DD_MAX_ROWS];
     int width;
+    int hover_idx;             /* tray slot under the pointer, -1 = none */
+    int dd_hover;              /* dbusmenu row under the pointer, -1 = none */
 } TrayWidgetData;
 
 static int tw_measure(Widget *w, int h) {
@@ -83,13 +85,21 @@ static void tw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     int n = tray_item_count();
     if (n <= 0) return;
     int sz = d->icon_size < 16 ? 16 : d->icon_size;
+    if (d->hover_idx >= n) d->hover_idx = -1;
     int cx = x + d->padding;
     int cy = y + (h - sz) / 2;
     for (int i = 0; i < n; i++) {
+        /* Subtle hover background behind the slot's icon. */
+        if (i == d->hover_idx) {
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.09);
+            draw_rounded_rect(cr, cx, cy, sz, sz, 4);
+            cairo_fill(cr);
+        }
         cairo_surface_t *icon = tray_item_icon(i, sz);
         if (icon) {
-            cairo_set_source_surface(cr, icon, cx, cy);
-            cairo_paint(cr);
+            /* Fit and centre the icon in its sz x sz slot: the surface may not
+             * be exactly sz x sz. */
+            render_icon_fit(cr, icon, cx, cy, sz, sz);
         } else {
             draw_fallback(cr, cx, cy, sz, tray_item_title(i));
         }
@@ -97,13 +107,37 @@ static void tw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     }
 }
 
+/* Hit-test one tray slot. The clickable area of item i is exactly
+ * [padding + i*(sz+spacing), padding + i*(sz+spacing) + sz]; clicks in the
+ * gaps between icons (or outside the widget) return -1. */
 static int tw_item_at(TrayWidgetData *d, int x) {
     int n = tray_item_count();
     if (n <= 0) return -1;
     int sz = d->icon_size < 16 ? 16 : d->icon_size;
-    int idx = (x - d->padding) / (sz + d->spacing);
+    int stride = sz + d->spacing;
+    if (stride <= 0) return -1;
+    if (x < d->padding) return -1;
+    int rel = x - d->padding;
+    int idx = rel / stride;
     if (idx < 0 || idx >= n) return -1;
+    if (rel - idx * stride >= sz) return -1; /* gap between icons */
     return idx;
+}
+
+static void tw_motion(Widget *w, int x, int y) {
+    (void)y;
+    TrayWidgetData *d = w->data;
+    int idx = tw_item_at(d, x);
+    if (idx == d->hover_idx) return;
+    d->hover_idx = idx;
+    bar_redraw(w->bar);
+}
+
+static void tw_hover_leave(Widget *w) {
+    TrayWidgetData *d = w->data;
+    if (d->hover_idx == -1) return;
+    d->hover_idx = -1;
+    bar_redraw(w->bar);
 }
 
 /* Load the dbusmenu rows for `parent_id` (0 = root) of tray item `idx`. */
@@ -113,6 +147,7 @@ static bool load_menu(TrayWidgetData *d, int idx, int parent_id) {
     if (n < 0) return false;
     d->nrows = n;
     d->owner = idx;
+    d->dd_hover = -1; /* rows changed: forget the old hover row */
     d->width = 200;
     /* Width follows the longest label, clamped. */
     for (int i = 0; i < n; i++) {
@@ -145,6 +180,7 @@ static void close_menu(Widget *w) {
     d->dd_open = false;
     d->nrows = 0;
     d->depth = 0;
+    d->dd_hover = -1;
     bar_dropdown_close(w->bar);
 }
 
@@ -179,6 +215,17 @@ static void dd_size(Widget *w, int *width, int *height) {
     *width = d->width > 0 ? d->width : 200;
     *height = DD_HEADER + d->nrows * DD_ROW_H + 8;
     if (*height < DD_HEADER + DD_ROW_H) *height = DD_HEADER + DD_ROW_H;
+}
+
+/* Menu row index under drop-down-local y, or -1 for the header / outside the
+ * rows. Mirrors the row geometry used by dd_draw() (rows start at
+ * DD_HEADER + 2, each DD_ROW_H tall) and is shared with dd_click and
+ * dd_motion. */
+static int dd_row_at(TrayWidgetData *d, int y) {
+    if (!d->dd_open || y < DD_HEADER) return -1;
+    int k = (y - DD_HEADER - 2) / DD_ROW_H;
+    if (k < 0 || k >= d->nrows) return -1;
+    return k;
 }
 
 static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
@@ -218,6 +265,12 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
             y += DD_ROW_H;
             continue;
         }
+        if (i == d->dd_hover && row->enabled && width > 16 &&
+            parse_color("#ffffff1a", &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, 6, y + 1, width - 12, DD_ROW_H - 2, 6);
+            cairo_fill(cr);
+        }
         const char *color = row->enabled ? "#e0e0e0" : "#6a6a6a";
         draw_text(cr, layout, row->label, 14, y, width - 44, DD_ROW_H - 2,
                   color, false);
@@ -235,6 +288,7 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     if (!d->dd_open) return false;
     if (y < DD_HEADER) {
         /* Header: back out of a submenu, or close the menu. */
+        d->dd_hover = -1;
         if (d->depth > 0) {
             d->depth--;
             load_menu(d, d->owner, d->parent_ids[d->depth]);
@@ -244,7 +298,7 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
         }
         return true;
     }
-    int k = (y - DD_HEADER - 2) / DD_ROW_H;
+    int k = dd_row_at(d, y);
     if (k < 0 || k >= d->nrows) return true;
     TrayMenuRow *row = &d->rows[k];
     if (row->separator || !row->enabled) return true;
@@ -253,6 +307,7 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
             d->parent_ids[d->depth + 1] = row->id;
             d->depth++;
             if (!load_menu(d, d->owner, row->id)) d->depth--;
+            d->dd_hover = -1;
             bar_redraw(w->bar);
         }
         return true;
@@ -260,6 +315,17 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     tray_menu_activate(d->owner, row->id);
     close_menu(w);
     return true;
+}
+
+static void dd_motion(Widget *w, int x, int y) {
+    (void)x;
+    TrayWidgetData *d = w->data;
+    int row = -1;
+    if (d->dd_open && y >= 0) {
+        int k = dd_row_at(d, y);
+        if (k >= 0 && !d->rows[k].separator && d->rows[k].enabled) row = k;
+    }
+    d->dd_hover = row;
 }
 
 static void tw_destroy(Widget *w) { free(w->data); }
@@ -274,14 +340,22 @@ Widget *tray_widget_create(Bar *bar, const Config *cfg) {
     d->padding = widget_opt_int(cfg, "tray", "padding", 6);
     d->spacing = widget_opt_int(cfg, "tray", "spacing", 8);
     d->icon_size = widget_opt_int(cfg, "tray", "icon_size", 16);
+    /* Tell the tray backend which pixmap size to prefer when an item offers
+     * several IconPixmap variants. */
+    tray_set_icon_size(d->icon_size < 16 ? 16 : d->icon_size);
     d->owner = -1;
+    d->hover_idx = -1;
+    d->dd_hover = -1;
     static const struct WidgetOps ops = {
         .measure = tw_measure,
         .draw = tw_draw,
         .click = tw_click,
+        .motion = tw_motion,
+        .hover_leave = tw_hover_leave,
         .dropdown_size = dd_size,
         .dropdown_draw = dd_draw,
         .dropdown_click = dd_click,
+        .dropdown_motion = dd_motion,
         .destroy = tw_destroy,
     };
     w->ops = &ops;

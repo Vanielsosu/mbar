@@ -20,8 +20,9 @@
 #include "tray.h"
 #include "wallpaper.h"
 #include "wayland.h"
+#include "widgets/keyboard.h"
 
-#define VERSION "0.5.2"
+#define VERSION "0.6.0"
 #define MAX_PANEL_BARS 64
 
 static volatile sig_atomic_t running = 1;
@@ -70,6 +71,16 @@ static void apply_state(struct Ctx *ctx, long long now) {
     for (int i = 0; i < ctx->nbars; i++)
         bar_apply_state(ctx->bars[i], g_monitors, g_monitor_count, g_clients,
                         g_client_count, now);
+}
+
+/* "watch keyboardlayout" push: {"layout":"English (US)"}. Pushed to every
+ * bar's keyboard widget immediately, without waiting for interval_ms. */
+static void on_keyboardlayout(const char *json, void *ud) {
+    struct Ctx *ctx = ud;
+    char layout[64];
+    if (!ipc_parse_keyboardlayout(json, layout, sizeof(layout))) return;
+    for (int i = 0; i < ctx->nbars; i++)
+        bar_apply_keyboard_layout(ctx->bars[i], layout);
 }
 
 /* Toasts follow the configured [toast] monitor when set; otherwise they
@@ -232,8 +243,11 @@ int main(int argc, char **argv) {
 
     IpcWatch *watch_mon = ipc ? watch_open("watch all-monitors") : NULL;
     IpcWatch *watch_cli = ipc ? watch_open("watch all-clients") : NULL;
+    IpcWatch *watch_kb = ipc ? watch_open("watch keyboardlayout") : NULL;
+    /* The keyboard widget polls only while its watch stream is unavailable. */
+    keyboard_watch_set_active(watch_kb != NULL);
     long long watch_retry_at = 0;
-    bool polling = (watch_mon == NULL || watch_cli == NULL);
+    bool polling = (watch_mon == NULL || watch_cli == NULL || watch_kb == NULL);
     long long next_refresh = now + cfg.refresh_interval_ms;
 
     int wl_fd = wayland_fd(wl);
@@ -267,7 +281,7 @@ int main(int argc, char **argv) {
             if (ms < timeout) timeout = (int)ms;
         }
 
-        struct pollfd fds[5];
+        struct pollfd fds[6];
         int nfds = 0;
         int i_wl = nfds;
         fds[nfds].fd = wl_fd;
@@ -287,7 +301,7 @@ int main(int argc, char **argv) {
             nfds++;
         }
 
-        int i_wmon = -1, i_wcli = -1;
+        int i_wmon = -1, i_wcli = -1, i_wkb = -1;
         if (watch_mon) {
             i_wmon = nfds;
             fds[nfds].fd = ipc_watch_fd(watch_mon);
@@ -298,6 +312,13 @@ int main(int argc, char **argv) {
         if (watch_cli) {
             i_wcli = nfds;
             fds[nfds].fd = ipc_watch_fd(watch_cli);
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
+        }
+        if (watch_kb) {
+            i_wkb = nfds;
+            fds[nfds].fd = ipc_watch_fd(watch_kb);
             fds[nfds].events = POLLIN;
             fds[nfds].revents = 0;
             nfds++;
@@ -343,6 +364,16 @@ int main(int argc, char **argv) {
                 watch_retry_at = render_now_ms() + 2000;
             }
         }
+        if (i_wkb >= 0 && (fds[i_wkb].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (!ipc_watch_drain(watch_kb, on_keyboardlayout, &ctx) ||
+                (fds[i_wkb].revents & (POLLHUP | POLLERR))) {
+                ipc_watch_free(watch_kb);
+                watch_kb = NULL;
+                keyboard_watch_set_active(false);
+                polling = true;
+                watch_retry_at = render_now_ms() + 2000;
+            }
+        }
 
         /* Pump the D-Bus connections on every iteration, not only when
          * poll() reported POLLIN: a message can be read from the socket
@@ -360,11 +391,13 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < ctx.nbars; i++) bar_refresh(ctx.bars[i], now);
                 next_refresh = now + cfg.refresh_interval_ms;
             }
-            if ((!watch_mon || !watch_cli) && now >= watch_retry_at) {
+            if ((!watch_mon || !watch_cli || !watch_kb) && now >= watch_retry_at) {
                 if (!watch_mon) watch_mon = ipc ? watch_open("watch all-monitors") : NULL;
                 if (!watch_cli) watch_cli = ipc ? watch_open("watch all-clients") : NULL;
+                if (!watch_kb) watch_kb = ipc ? watch_open("watch keyboardlayout") : NULL;
+                keyboard_watch_set_active(watch_kb != NULL);
                 watch_retry_at = now + 2000;
-                polling = (watch_mon == NULL || watch_cli == NULL);
+                polling = (watch_mon == NULL || watch_cli == NULL || watch_kb == NULL);
             }
         }
         apply_state(&ctx, now);
@@ -382,6 +415,7 @@ int main(int argc, char **argv) {
 
     ipc_watch_free(watch_mon);
     ipc_watch_free(watch_cli);
+    ipc_watch_free(watch_kb);
     for (int i = 0; i < ctx.nbars; i++) bar_destroy(ctx.bars[i]);
     wallpaper_destroy(wp);
     toast_destroy(toast);

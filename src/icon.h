@@ -40,4 +40,19 @@ bool icon_named_is_mono(const char *name, int size);
 bool icon_draw(cairo_t *cr, const char *name, int size, int x, int y,
                const char *color);
 
+/* Fit a sw x sh image into a box_w x box_h box while preserving its aspect
+ * ratio. Writes the drawn size (dw, dh) and the centred top-left offset
+ * (dx, dy) inside the box. Degenerate inputs (non-positive dimensions) or
+ * NULL outputs are handled gracefully; dw/dh are clamped to >= 1 for valid
+ * inputs. Pure helper used by the tray pixmap decoder and unit tests. */
+void icon_fit_box(int sw, int sh, int box_w, int box_h, int *dw, int *dh,
+                  int *dx, int *dy);
+
+/* Choose the best pixmap from a StatusNotifierItem IconPixmap list (ws[i] x
+ * hs[i]) for a `want` px target: the index of the smallest pixmap whose
+ * larger side is >= want, otherwise the index of the largest pixmap,
+ * otherwise -1 (count <= 0, NULL arrays or no valid entry). Entries with
+ * non-positive dimensions are ignored. Pure helper used by tray.c. */
+int icon_pick_pixmap_size(const int *ws, const int *hs, int count, int want);
+
 #endif

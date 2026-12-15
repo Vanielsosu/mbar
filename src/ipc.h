@@ -93,4 +93,11 @@ bool ipc_parse_monitors(const char *json, IpcMonitor *out, int max, int *count);
 bool ipc_parse_clients(const char *json, IpcClient *out, int max, int *count);
 bool ipc_parse_tags(const char *json, IpcMonitor *out, int max, int *count);
 
+/* Extract the string value of the top-level "layout" key from a
+ * "get keyboardlayout" / "watch keyboardlayout" JSON object, e.g.
+ * {"layout":"English (US)"}. Handles whitespace and JSON string escapes.
+ * Returns false (and leaves out empty) for NULL/malformed input, a missing
+ * key, a non-string value or an empty string. */
+bool ipc_parse_keyboardlayout(const char *json, char *out, size_t outlen);
+
 #endif /* MP_IPC_H */

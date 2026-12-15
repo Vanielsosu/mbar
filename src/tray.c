@@ -75,7 +75,15 @@ static struct {
     long long next_liveness_at; /* monotonic ms deadline for liveness sweep */
     bool want_host;      /* watcher name became free: try to claim it */
     bool want_observer;  /* someone else took the watcher name: observe it */
+    int icon_want;       /* preferred tray icon size (0 -> 16 px default) */
 } T;
+
+/* Preferred tray icon size used when selecting among IconPixmap variants. */
+static int tray_icon_want(void) {
+    return T.icon_want > 0 ? T.icon_want : 16;
+}
+
+void tray_set_icon_size(int size) { T.icon_want = size; }
 
 static long long now_ms(void) {
     return render_now_ms();
@@ -239,10 +247,14 @@ static bool probe_id(const char *service, const char *path) {
 }
 
 /* Fetch the IconPixmap property (variant of array of (iiay): width, height,
- * ARGB big-endian bytes). Returns a malloc'd copy of the first pixmap's
- * pixel data, or NULL. */
+ * ARGB big-endian bytes). Scans ALL pixmaps offered by the item and copies
+ * the pixel data of the one that best fits `want` (smallest >= want, else the
+ * largest, see icon_pick_pixmap_size()). Returns a malloc'd copy of that
+ * pixmap's pixel data, or NULL. */
+#define TRAY_MAX_PIXMAPS 64
 static unsigned char *get_icon_pixmap(const char *service, const char *path,
-                                      size_t *out_len, int *out_w, int *out_h) {
+                                      int want, size_t *out_len, int *out_w,
+                                      int *out_h) {
     if (!T.conn || !out_len || !out_w || !out_h) return NULL;
     *out_len = 0;
     *out_w = 0;
@@ -261,7 +273,11 @@ static unsigned char *get_icon_pixmap(const char *service, const char *path,
     dbus_message_unref(msg);
     if (!reply) { dbus_error_free(&err); return NULL; }
 
-    unsigned char *data = NULL;
+    int ws[TRAY_MAX_PIXMAPS], hs[TRAY_MAX_PIXMAPS];
+    size_t lens[TRAY_MAX_PIXMAPS];
+    const unsigned char *bufs[TRAY_MAX_PIXMAPS];
+    int npix = 0;
+
     DBusMessageIter it, var, arr, ent, dat;
     if (dbus_message_iter_init(reply, &it) &&
         dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
@@ -272,6 +288,8 @@ static unsigned char *get_icon_pixmap(const char *service, const char *path,
                 dbus_message_iter_recurse(&arr, &ent);
                 int w = 0, h = 0;
                 dbus_int32_t v32 = 0;
+                const unsigned char *buf = NULL;
+                size_t len = 0;
                 if (dbus_message_iter_get_arg_type(&ent) == DBUS_TYPE_INT32) {
                     dbus_message_iter_get_basic(&ent, &v32);
                     w = v32;
@@ -285,25 +303,41 @@ static unsigned char *get_icon_pixmap(const char *service, const char *path,
                 if (dbus_message_iter_get_arg_type(&ent) == DBUS_TYPE_ARRAY) {
                     dbus_message_iter_recurse(&ent, &dat);
                     if (dbus_message_iter_get_arg_type(&dat) == DBUS_TYPE_BYTE) {
-                        void *buf = NULL;
+                        void *raw = NULL;
                         int n = 0;
-                        dbus_message_iter_get_fixed_array(&dat, &buf, &n);
-                        long len = (long)n;
-                        if (w > 0 && h > 0 && len > 0 && buf) {
-                            size_t need = (size_t)len;
-                            unsigned char *copy = malloc(need);
-                            if (copy) {
-                                memcpy(copy, buf, need);
-                                data = copy;
-                                *out_len = need;
-                                *out_w = w;
-                                *out_h = h;
-                                break;
-                            }
+                        dbus_message_iter_get_fixed_array(&dat, &raw, &n);
+                        if (n > 0 && raw) {
+                            buf = raw;
+                            len = (size_t)n;
                         }
                     }
                 }
+                /* Keep only plausible, fully-present pixmaps (4 bytes/px). */
+                if (w > 0 && h > 0 && w <= 8192 && h <= 8192 && buf &&
+                    len >= (size_t)w * (size_t)h * 4 && npix < TRAY_MAX_PIXMAPS) {
+                    ws[npix] = w;
+                    hs[npix] = h;
+                    lens[npix] = len;
+                    bufs[npix] = buf;
+                    npix++;
+                }
                 dbus_message_iter_next(&arr);
+            }
+        }
+    }
+
+    unsigned char *data = NULL;
+    int best = icon_pick_pixmap_size(ws, hs, npix, want);
+    if (best >= 0 && bufs[best]) {
+        size_t need = (size_t)ws[best] * (size_t)hs[best] * 4;
+        if (lens[best] >= need) {
+            unsigned char *copy = malloc(need);
+            if (copy) {
+                memcpy(copy, bufs[best], need);
+                data = copy;
+                *out_len = need;
+                *out_w = ws[best];
+                *out_h = hs[best];
             }
         }
     }
@@ -311,36 +345,70 @@ static unsigned char *get_icon_pixmap(const char *service, const char *path,
     return data;
 }
 
-/* Decode cached IconPixmap wire data into a cairo surface. Wire format is
- * ARGB big-endian bytes; cairo wants native ARGB32 (same byte-swap pattern
- * as notify.c convert_icon_data). Caller owns the returned surface. */
-static cairo_surface_t *decode_icon_pixmap(const TrayItem *it) {
-    if (!it->pixbuf || it->pixbuf_w <= 0 || it->pixbuf_h <= 0) return NULL;
+/* Decode cached IconPixmap wire data into a cairo surface of exactly
+ * size x size. Wire format is ARGB big-endian bytes; cairo wants native
+ * premultiplied ARGB32 (same byte-swap pattern as notify.c convert_icon_
+ * data), so the colour channels are premultiplied by alpha. The decoded
+ * pixmap is then scaled to fit `size` x `size` preserving its aspect ratio
+ * and centred on a transparent background. Caller owns the surface. */
+static cairo_surface_t *decode_icon_pixmap(const TrayItem *it, int size) {
+    if (!it->pixbuf || it->pixbuf_w <= 0 || it->pixbuf_h <= 0 || size <= 0)
+        return NULL;
     size_t need = (size_t)it->pixbuf_w * (size_t)it->pixbuf_h * 4;
     if (it->pixbuf_len < need) return NULL;
-    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+    cairo_surface_t *src = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
             it->pixbuf_w, it->pixbuf_h);
-    if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) {
-        cairo_surface_destroy(s);
+    if (cairo_surface_status(src) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(src);
         return NULL;
     }
-    unsigned char *dst = cairo_image_surface_get_data(s);
-    int stride = cairo_image_surface_get_stride(s);
-    const unsigned char *src = it->pixbuf;
+    unsigned char *dst = cairo_image_surface_get_data(src);
+    int stride = cairo_image_surface_get_stride(src);
+    const unsigned char *px = it->pixbuf;
     for (int y = 0; y < it->pixbuf_h; y++) {
         for (int x = 0; x < it->pixbuf_w; x++) {
             /* wire format: ARGB big-endian bytes */
-            unsigned char a = src[((size_t)y * it->pixbuf_w + x) * 4 + 0];
-            unsigned char r = src[((size_t)y * it->pixbuf_w + x) * 4 + 1];
-            unsigned char g = src[((size_t)y * it->pixbuf_w + x) * 4 + 2];
-            unsigned char b = src[((size_t)y * it->pixbuf_w + x) * 4 + 3];
+            unsigned char a = px[((size_t)y * it->pixbuf_w + x) * 4 + 0];
+            unsigned char r = px[((size_t)y * it->pixbuf_w + x) * 4 + 1];
+            unsigned char g = px[((size_t)y * it->pixbuf_w + x) * 4 + 2];
+            unsigned char b = px[((size_t)y * it->pixbuf_w + x) * 4 + 3];
+            /* cairo ARGB32 is premultiplied. */
+            r = (unsigned char)(((unsigned)r * a + 127u) / 255u);
+            g = (unsigned char)(((unsigned)g * a + 127u) / 255u);
+            b = (unsigned char)(((unsigned)b * a + 127u) / 255u);
             uint32_t *p = (uint32_t *)(dst + (size_t)y * stride + (size_t)x * 4);
             *p = ((uint32_t)a << 24) | ((uint32_t)r << 16) |
                  ((uint32_t)g << 8) | (uint32_t)b;
         }
     }
-    cairo_surface_mark_dirty(s);
-    return s;
+    cairo_surface_mark_dirty(src);
+
+    cairo_surface_t *out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+            size, size);
+    if (cairo_surface_status(out) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(out);
+        cairo_surface_destroy(src);
+        return NULL;
+    }
+    int dw = 0, dh = 0, dx = 0, dy = 0;
+    icon_fit_box(it->pixbuf_w, it->pixbuf_h, size, size, &dw, &dh, &dx, &dy);
+    cairo_t *cr = cairo_create(out);
+    /* Start from a fully transparent background, then draw the fitted image. */
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    if (dw > 0 && dh > 0) {
+        cairo_translate(cr, dx, dy);
+        cairo_scale(cr, (double)dw / (double)it->pixbuf_w,
+                    (double)dh / (double)it->pixbuf_h);
+        cairo_set_source_surface(cr, src, 0, 0);
+        cairo_paint(cr);
+    }
+    cairo_destroy(cr);
+    cairo_surface_flush(out);
+    cairo_surface_destroy(src);
+    return out;
 }
 
 static void item_invalidate_icon(TrayItem *it) {
@@ -369,7 +437,7 @@ static void item_free(TrayItem *it) {
  * item's currently-selected object path (it->path). Returns true when at
  * least one metadata field could be read. The Id probe doubles as a
  * liveness/timeout check performed by the caller (resolve_item). */
-static bool fetch_item_meta(TrayItem *it) {
+static bool fetch_item_meta(TrayItem *it, int icon_want) {
     bool got_any = false;
 
     char *title = get_string_prop(it->service, it->path,
@@ -400,7 +468,8 @@ static bool fetch_item_meta(TrayItem *it) {
     }
     size_t plen = 0;
     int pw = 0, ph = 0;
-    unsigned char *pix = get_icon_pixmap(it->service, it->path, &plen, &pw, &ph);
+    unsigned char *pix = get_icon_pixmap(it->service, it->path, icon_want,
+                                        &plen, &pw, &ph);
     if (pix) {
         item_free_pixbuf(it);
         it->pixbuf = pix;
@@ -444,7 +513,7 @@ static bool resolve_item(TrayItem *it) {
             it->resolve_attempts = 0;
             it->meta_pending = false;
             it->meta_retry_at = 0;
-            fetch_item_meta(it);
+            fetch_item_meta(it, tray_icon_want());
             detect_item_caps(it);
             tray_dbg("resolved %s%s (activate=%d context=%d dbusmenu=%d)",
                      it->service, it->path, it->has_activate,
@@ -783,7 +852,7 @@ static void retry_pending_meta(void) {
              * On failure back off so a dead service is not polled in a
              * tight loop on every dispatch. */
             if (it->meta_pending) {
-                if (fetch_item_meta(it)) {
+                if (fetch_item_meta(it, tray_icon_want())) {
                     it->meta_pending = false;
                     it->meta_retry_at = 0;
                 } else {
@@ -1109,7 +1178,7 @@ cairo_surface_t *tray_item_icon(int idx, int size) {
         }
     }
     if (!it->icon && it->pixbuf) {
-        it->icon = decode_icon_pixmap(it);
+        it->icon = decode_icon_pixmap(it, size);
         it->icon_owned = it->icon != NULL;
     }
     it->icon_size = size;

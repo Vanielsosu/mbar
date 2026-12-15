@@ -77,6 +77,7 @@ panel = {
 local modules = {
     "hello", "clock_extra", "cpu_temp", "pomodoro",
     "quickmenu", "audio", "audio_mic", "network",
+    "mpris", "launcher", "power",
 }
 
 -- Find the repo root: the test lives in tests/lua/, modules in modules/.
@@ -392,6 +393,263 @@ if net then
     check(net.text({}) == "offline",
           "network (offline): M.text == 'offline' (got: %s)",
           tostring(net.text({})))
+end
+
+-- --------------------------------------------------------------------
+-- mpris: canned playerctl / gdbus output.
+-- --------------------------------------------------------------------
+
+-- The stub matches by substring, so patterns must not collide with the
+-- playerctl commands the module issues.
+do
+    local mpris = loaded["mpris"]
+    if mpris then
+        -- Nothing playing, no players on the bus.
+        set_canned("playerctl status", "")
+        set_canned("ListNames", "")
+        check(mpris.text({}) == "Nothing playing",
+              "mpris (empty): M.text == 'Nothing playing' (got: %s)",
+              tostring(mpris.text({})))
+
+        -- playerctl path: Playing + metadata.
+        set_canned("playerctl status", "Playing\n")
+        set_canned("playerctl metadata", "Song Title|Some Artist\n")
+        local ok, s = pcall(mpris.text, {})
+        check(ok and s:find("Song Title", 1, true) ~= nil
+              and s:find("Some Artist", 1, true) ~= nil,
+              "mpris (playerctl): M.text contains title and artist (got: %s)",
+              ok and tostring(s) or "<error>")
+        check(ok and #s <= 28,
+              "mpris (playerctl): M.text truncated to max_chars 28 (len: %d)",
+              ok and #s or -1)
+
+        -- Left click toggles play/pause.
+        local before = #exec_calls
+        mpris.click(0x110, 0, 0, {})
+        local saw_toggle = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("playerctl play%-pause", 1, false) then
+                saw_toggle = true
+                break
+            end
+        end
+        check(saw_toggle,
+              "mpris (click): left click issues 'playerctl play-pause'")
+
+        -- Scroll up -> next.
+        before = #exec_calls
+        mpris.scroll(1, {})
+        local saw_next = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("playerctl next", 1, true) then
+                saw_next = true
+                break
+            end
+        end
+        check(saw_next, "mpris (scroll): delta>0 issues 'playerctl next'")
+
+        -- gdbus fallback: no playerctl, one MPRIS player, Paused.
+        set_canned("playerctl status", "")
+        set_canned("ListNames",
+            "(['org.freedesktop.DBus', 'org.mpris.MediaPlayer2.vlc'])\n")
+        set_canned("PlaybackStatus", "('Paused',)\n")
+        set_canned("Metadata",
+            "{'xesam:title': <'Gdbus Song'>, 'xesam:artist': <['Gdbus Artist', 'Other']>}\n")
+        ok, s = pcall(mpris.text, {})
+        check(ok and s:find("Gdbus Song", 1, true) ~= nil,
+              "mpris (gdbus): M.text contains gdbus title (got: %s)",
+              ok and tostring(s) or "<error>")
+        check(mpris.icon({ show_icon = true }) == "pause",
+              "mpris (gdbus): M.icon == 'pause' when Paused (got: %s)",
+              tostring(mpris.icon({ show_icon = true })))
+
+        -- Dropdown: well-formed rows, callbacks run without error.
+        local ok2, dd = pcall(mpris.dropdown, {})
+        check(ok2 and type(dd) == "table" and type(dd.items) == "table"
+              and #dd.items >= 5,
+              "mpris: dropdown has control/player/stop rows")
+        if ok2 and type(dd) == "table" and type(dd.items) == "table" then
+            local has_player = false
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and type(row.label) == "string"
+                   and row.label:find("Switch to vlc", 1, true) then
+                    has_player = true
+                end
+            end
+            check(has_player, "mpris: dropdown lists detected player 'vlc'")
+        end
+
+        -- No players at all -> placeholder row.
+        set_canned("ListNames", "")
+        ok2, dd = pcall(mpris.dropdown, {})
+        local has_placeholder = false
+        if ok2 and type(dd) == "table" and type(dd.items) == "table" then
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and row.label == "No media player running" then
+                    has_placeholder = true
+                end
+            end
+        end
+        check(ok2 and has_placeholder,
+              "mpris (no players): dropdown shows 'No media player running'")
+
+        -- Restore empty state for later generic checks.
+        set_canned("playerctl status", "")
+        set_canned("ListNames", "")
+        set_canned("PlaybackStatus", "")
+        set_canned("Metadata", "")
+    end
+end
+
+-- --------------------------------------------------------------------
+-- launcher: rofi command + favorites.
+-- --------------------------------------------------------------------
+
+do
+    local launcher = loaded["launcher"]
+    if launcher then
+        check(launcher.text({}) == "apps",
+              "launcher: M.text({}) == 'apps' (got: %s)",
+              tostring(launcher.text({})))
+        check(launcher.text({ label = "Start" }) == "Start",
+              "launcher: M.text honours opts.label")
+        check(launcher.icon({}) == nil,
+              "launcher: M.icon({}) == nil (hidden by default)")
+        check(launcher.icon({ show_icon = true }) == "launcher",
+              "launcher: M.icon({show_icon=true}) == 'launcher' (got: %s)",
+              tostring(launcher.icon({ show_icon = true })))
+
+        -- Left click runs the default command detached.
+        local before = #exec_calls
+        local ret = launcher.click(0x110, 0, 0, {})
+        local saw_rofi = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("rofi %-show drun", 1, false) then
+                saw_rofi = true
+                break
+            end
+        end
+        check(ret == true and saw_rofi,
+              "launcher (click): left click runs 'rofi -show drun' detached")
+        check(launcher.click(0x111, 0, 0, {}) == false,
+              "launcher (click): right click returns false")
+
+        -- Favorites dropdown: rows for each favorite, raw vs gtk-launch.
+        local ok, dd = pcall(launcher.dropdown,
+                             { favorites = "firefox,kitty,code /usr/bin/code" })
+        check(ok and type(dd) == "table" and type(dd.items) == "table"
+              and #dd.items >= 5,
+              "launcher: dropdown has all-apps/sep/favorite rows")
+        if ok and type(dd) == "table" and type(dd.items) == "table" then
+            local labels = {}
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and type(row.label) == "string" then
+                    labels[row.label] = true
+                end
+            end
+            check(labels["firefox"] and labels["kitty"]
+                  and labels["code /usr/bin/code"],
+                  "launcher: dropdown lists each favorite")
+
+            -- Fire the favorite callbacks; stubbed exec keeps them safe.
+            before = #exec_calls
+            local cb_ok = true
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and type(row.callback) == "function" then
+                    local ok2, err2 = pcall(row.callback)
+                    if not ok2 then cb_ok = false break end
+                end
+            end
+            local saw_gtk = false
+            for i = before + 1, #exec_calls do
+                if exec_calls[i]:find("gtk%-launch firefox", 1, false) then
+                    saw_gtk = true
+                end
+            end
+            check(cb_ok, "launcher: favorite callbacks run without error")
+            check(saw_gtk,
+                  "launcher: bare favorite 'firefox' runs via gtk-launch")
+        end
+
+        -- Empty favorites -> placeholder row.
+        ok, dd = pcall(launcher.dropdown, {})
+        local has_placeholder = false
+        if ok and type(dd) == "table" and type(dd.items) == "table" then
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table"
+                   and row.label == "No favorites configured" then
+                    has_placeholder = true
+                end
+            end
+        end
+        check(ok and has_placeholder,
+              "launcher (no favorites): dropdown shows placeholder row")
+    end
+end
+
+-- --------------------------------------------------------------------
+-- power: battery text + session menu.
+-- --------------------------------------------------------------------
+
+do
+    local power = loaded["power"]
+    if power then
+        check(power.text({}) == "power",
+              "power: M.text({}) == 'power' (got: %s)",
+              tostring(power.text({})))
+        check(power.icon({}) == nil,
+              "power: M.icon({}) == nil (hidden by default)")
+        check(power.icon({ show_icon = true }) == "power",
+              "power: M.icon({show_icon=true}) == 'power' (got: %s)",
+              tostring(power.icon({ show_icon = true })))
+        check(power.click(0x110, 0, 0, {}) == false,
+              "power (click): left click returns false (bar opens dropdown)")
+
+        -- Battery: stubbed /sys read.
+        set_canned("power_supply/BAT", "82\n")
+        check(power.text({ show_battery = true }) == "82%",
+              "power (battery): M.text == '82%%' (got: %s)",
+              tostring(power.text({ show_battery = true })))
+        set_canned("power_supply/BAT", "")
+
+        -- Dropdown rows.
+        local ok, dd = pcall(power.dropdown, {})
+        check(ok and type(dd) == "table" and type(dd.items) == "table",
+              "power: dropdown returns a table")
+        if ok and type(dd) == "table" and type(dd.items) == "table" then
+            local want = {
+                Lock = true, ["Log out"] = true, Suspend = true,
+                Reboot = true, Shutdown = true,
+            }
+            local seen = {}
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and type(row.label) == "string" then
+                    seen[row.label] = true
+                end
+            end
+            local missing = {}
+            for label in pairs(want) do
+                if not seen[label] then missing[#missing + 1] = label end
+            end
+            check(#missing == 0,
+                  "power: dropdown has Lock/Log out/Suspend/Reboot/Shutdown%s",
+                  #missing > 0 and (" (missing: "
+                      .. table.concat(missing, ", ") .. ")") or "")
+
+            -- Callbacks must run through the stubbed exec, never a real shell.
+            local before = #exec_calls
+            local cb_ok = true
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and type(row.callback) == "function" then
+                    local ok2, err2 = pcall(row.callback)
+                    if not ok2 then cb_ok = false break end
+                end
+            end
+            check(cb_ok, "power: session callbacks run without error")
+            check(#exec_calls > before,
+                  "power: session callbacks issue exec calls")
+        end
+    end
 end
 
 -- --------------------------------------------------------------------

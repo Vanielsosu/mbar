@@ -34,27 +34,12 @@ typedef struct {
     bool show_text;
 } KeyboardData;
 
-/* Extract the value of the "layout" key from a JSON reply. Plain string
- * code on purpose: no JSON library. Returns true when found. */
-static bool kb_parse_layout(const char *json, char *out, size_t len) {
-    const char *p = strstr(json, "\"layout\"");
-    if (!p) return false;
-    p += strlen("\"layout\"");
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != ':') return false;
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != '"') return false;
-    p++;
-    size_t n = 0;
-    while (*p && *p != '"') {
-        char c = *p++;
-        if (c == '\\' && *p) c = *p++;
-        if (n + 1 < len) out[n++] = c;
-    }
-    out[n] = '\0';
-    return n > 0;
-}
+/* True once main() has an open "watch keyboardlayout" stream: the widget then
+ * receives push updates via keyboard_widget_apply_layout() instead of polling. */
+static bool g_watch_active;
+
+void keyboard_watch_set_active(bool active) { g_watch_active = active; }
+bool keyboard_watch_is_active(void) { return g_watch_active; }
 
 /* "short" format: "English (US)" -> "US"; "Russian" -> "Ru". */
 static void kb_format_short(const char *layout, char *out, size_t len) {
@@ -105,7 +90,7 @@ static void kb_update(Widget *w) {
         return; /* keep the previous layout */
     }
     char layout[64];
-    bool ok = kb_parse_layout(resp, layout, sizeof(layout));
+    bool ok = ipc_parse_keyboardlayout(resp, layout, sizeof(layout));
     free(resp);
     if (!ok) return; /* keep the previous layout */
     bool changed = !d->have_layout || strcmp(d->layout, layout) != 0;
@@ -115,9 +100,26 @@ static void kb_update(Widget *w) {
     if (changed) bar_redraw(w->bar);
 }
 
+/* Push path for the "watch keyboardlayout" stream (main.c). Only touches
+ * keyboard widgets: any other widget name is ignored. */
+bool keyboard_widget_apply_layout(Widget *w, const char *layout) {
+    if (!w || strcmp(w->name, "keyboard") != 0) return false;
+    KeyboardData *d = w->data;
+    if (!d || !layout || layout[0] == '\0') return false;
+    bool changed = !d->have_layout || strcmp(d->layout, layout) != 0;
+    snprintf(d->layout, sizeof(d->layout), "%s", layout);
+    d->have_layout = true;
+    kb_refresh_display(d);
+    if (changed) bar_redraw(w->bar);
+    return true;
+}
+
 static void kb_tick(Widget *w, long long now_ms) {
     KeyboardData *d = w->data;
     w->next_tick = now_ms + d->interval_ms;
+    /* With the watch stream open the layout arrives by push; polling is only
+     * the fallback for when the stream is unavailable. */
+    if (g_watch_active) return;
     kb_update(w);
 }
 

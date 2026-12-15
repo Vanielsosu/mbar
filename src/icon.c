@@ -15,6 +15,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +55,51 @@ static struct {
 static int nsteam;
 
 static const int sizes[] = { 16, 22, 24, 32, 48, 64, 96, 128, 256 };
+
+void icon_fit_box(int sw, int sh, int box_w, int box_h, int *dw, int *dh,
+                  int *dx, int *dy) {
+    if (dw) *dw = 0;
+    if (dh) *dh = 0;
+    if (dx) *dx = 0;
+    if (dy) *dy = 0;
+    if (sw <= 0 || sh <= 0 || box_w <= 0 || box_h <= 0) return;
+
+    double scale = fmin((double)box_w / (double)sw,
+                        (double)box_h / (double)sh);
+    int w = (int)lround((double)sw * scale);
+    int h = (int)lround((double)sh * scale);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (w > box_w) w = box_w;
+    if (h > box_h) h = box_h;
+    if (dw) *dw = w;
+    if (dh) *dh = h;
+    if (dx) *dx = (box_w - w) / 2;
+    if (dy) *dy = (box_h - h) / 2;
+}
+
+int icon_pick_pixmap_size(const int *ws, const int *hs, int count, int want) {
+    if (!ws || !hs || count <= 0) return -1;
+    int best_ge = -1, best_ge_size = 0;
+    int best_lt = -1, best_lt_size = 0;
+    for (int i = 0; i < count; i++) {
+        int w = ws[i], h = hs[i];
+        if (w <= 0 || h <= 0) continue;
+        int sz = w > h ? w : h;
+        if (sz >= want) {
+            if (best_ge < 0 || sz < best_ge_size) {
+                best_ge = i;
+                best_ge_size = sz;
+            }
+        } else {
+            if (best_lt < 0 || sz > best_lt_size) {
+                best_lt = i;
+                best_lt_size = sz;
+            }
+        }
+    }
+    return best_ge >= 0 ? best_ge : best_lt;
+}
 
 static bool file_exists(const char *p) {
     return access(p, R_OK) == 0;
@@ -187,22 +233,32 @@ static void theme_parents(const char *dir, const char *theme, char themes[][96],
     fclose(f);
 }
 
+/* Look up `name` in the theme directory for `dir_size` (0 = scalable only),
+ * but always render the result at exactly `target_size` x `target_size`.
+ * Using the requested target size for rendering (rather than the directory
+ * size) is what keeps every returned surface the caller's requested size. */
 static cairo_surface_t *try_load(const char *dir, const char *theme,
-                                 const char *category, int size,
-                                 const char *name) {
+                                 const char *category, int dir_size,
+                                 int target_size, const char *name) {
     char path[512];
     const char *exts[] = { "png", "svg", "xpm" };
     for (int e = 0; e < 3; e++) {
-        if (size > 0) {
+        if (dir_size > 0) {
             snprintf(path, sizeof(path), "%s/%s/%dx%d/%s/%s.%s", dir, theme,
-                     size, size, category, name, exts[e]);
-            if (file_exists(path))
-                return render_image_load(path, size, size, RENDER_MODE_FIT);
+                     dir_size, dir_size, category, name, exts[e]);
+            if (file_exists(path)) {
+                cairo_surface_t *sur = render_image_load(
+                    path, target_size, target_size, RENDER_MODE_FIT);
+                if (sur) return sur;
+            }
         }
         snprintf(path, sizeof(path), "%s/%s/scalable/%s/%s.%s", dir, theme,
                  category, name, exts[e]);
-        if (file_exists(path))
-            return render_image_load(path, size, size, RENDER_MODE_FIT);
+        if (file_exists(path)) {
+            cairo_surface_t *sur = render_image_load(
+                path, target_size, target_size, RENDER_MODE_FIT);
+            if (sur) return sur;
+        }
     }
     return NULL;
 }
@@ -259,19 +315,31 @@ static cairo_surface_t *load_uncached(const char *name, int size) {
     const char *cats[] = { "apps", "applications", "actions", "status",
                            "devices", "mimetypes", "places" };
     const int ncats = (int)(sizeof(cats) / sizeof(cats[0]));
+    const int nsizes = (int)(sizeof(sizes) / sizeof(sizes[0]));
+
+    /* Directory preference for a requested size: exact match first, then
+     * the smallest larger directory (ascending), then the largest smaller
+     * directory (descending), and finally the scalable/ fallback. */
+    int order[sizeof(sizes) / sizeof(sizes[0])];
+    int nord = 0;
+    for (int s = 0; s < nsizes; s++)
+        if (sizes[s] == size) order[nord++] = sizes[s];
+    for (int s = 0; s < nsizes; s++)
+        if (sizes[s] > size) order[nord++] = sizes[s];
+    for (int s = nsizes - 1; s >= 0; s--)
+        if (sizes[s] < size) order[nord++] = sizes[s];
 
     for (int d = 0; d < ndirs; d++) {
         if (!home && d < 2) continue;
         for (int t = 0; t < nthemes; t++) {
             for (int c = 0; c < ncats; c++) {
-                for (int s = 0; s < (int)(sizeof(sizes) / sizeof(sizes[0])); s++) {
-                    if (sizes[s] < size) continue;
-                    cairo_surface_t *sur =
-                        try_load(dirs[d], themes[t], cats[c], sizes[s], name);
+                for (int o = 0; o < nord; o++) {
+                    cairo_surface_t *sur = try_load(
+                        dirs[d], themes[t], cats[c], order[o], size, name);
                     if (sur) return sur;
                 }
                 cairo_surface_t *sur =
-                    try_load(dirs[d], themes[t], cats[c], 0, name);
+                    try_load(dirs[d], themes[t], cats[c], 0, size, name);
                 if (sur) return sur;
             }
         }

@@ -1,0 +1,58 @@
+# Bar-level hover highlight config fixture for tests/test_unit.
+# Explicit hover / hover_bg / hover_radius keys must be parsed and validated.
+
+[general]
+font = "sans 10"
+font_icon = "sans 10"
+theme = "none"
+refresh_interval_ms = 1000
+
+[bar-1]
+output = ""
+position = "top"
+height = 32
+layer = "top"
+left = ["taglist"]
+right = ["clock"]
+hover = true
+hover_bg = "#ff000080"
+hover_radius = 7
+border_top = true
+border_bottom = true
+border_color = "#ff00ff"
+border_width = 3
+
+# border_width is clamped to 1..8 at parse time: 0 -> 1.
+[bar-2]
+height = 30
+position = "bottom"
+left = ["taglist"]
+right = ["clock"]
+border_top = true
+border_width = 0
+
+# ... and 99 -> 8.
+[bar-3]
+height = 28
+position = "top"
+left = ["taglist"]
+right = ["clock"]
+border_bottom = true
+border_width = 99
+
+# Active-indicator widget options for taglist / taskbar.
+[widget.taglist]
+underline = true
+underline_height = 4
+underline_color = "#ff00ff"
+border = true
+border_color = "#00ff00"
+
+[widget.taskbar]
+underline = true
+underline_height = 3
+underline_color = "#abcdef"
+
+# Lua drop-down row hover fill ([widget.lua.<name>] hover_bg).
+[widget.lua.network]
+hover_bg = "#ffffff33"

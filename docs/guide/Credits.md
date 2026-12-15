@@ -42,6 +42,10 @@ linked into mbar, so their licenses do not affect mbar's own licensing:
 | --- | --- | --- |
 | `grim` | taskbar window-preview snapshots (`capture_region`) | GPL-3.0 |
 | `pactl` | volume control in the bundled Lua audio examples | LGPL-2.1 |
+| `playerctl` | MPRIS control in the bundled `mpris.lua` media widget (optional) | LGPL-2.1-or-later |
+| `gdbus` (GLib) | MPRIS fallback in `mpris.lua` when `playerctl` is absent | LGPL-2.1-or-later |
+| `rofi` / `gtk-launch` | application launching in the bundled `launcher.lua` widget | MIT / LGPL-2.1-or-later |
+| `loginctl` / `systemctl` | session and power actions in the bundled `power.lua` widget | LGPL-2.1-or-later |
 | `curl` | weather widget HTTP requests | curl license |
 | `mmsg` / MangoWM IPC | compositor commands (spawn, minimise, close, tags) | — |
 
@@ -58,10 +62,10 @@ whatever icons are installed in the system icon theme; those keep their own
 licenses.
 
 The default icon files in `icons/` (`caffeine`, `keyboard`, `wifi`, `ethernet`,
-`offline`, `bell`, `volume`, `mute`, `mic`, `mic_mute`, `app`) were generated
-locally with Qwen-Image-2.1 as original artwork for this project and are
-licensed under the same GPL-3.0-or-later as the rest of mbar. `docs/screenshot.png`
-is a screenshot of mbar itself.
+`offline`, `bell`, `volume`, `mute`, `mic`, `mic_mute`, `app`, `play`, `pause`,
+`launcher`, `power`) were generated locally with Qwen-Image-2.1 as original
+artwork for this project and are licensed under the same GPL-3.0-or-later as
+the rest of mbar. `docs/screenshot.png` is a screenshot of mbar itself.
 
 ## Why GPL-3.0-or-later
 

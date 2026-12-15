@@ -14,25 +14,41 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
   `lua:<name>` widgets.
 - **Multiple bars** (`[bar-N]`), each with its own monitor, position, height,
   layer, colours and widget set. Run a bar on every output or one per monitor.
-- **Tag list** reads tag count/state from the compositor (no `count` option),
-  supports tag subsets, left/right click and scroll.
+  Optional hover pill behind interactive widgets (`hover`, `hover_bg`,
+  `hover_radius`) and inner edge borders (`border_top`, `border_bottom`,
+  `border_color`, `border_width`).
+- **Event-driven updates**: tags, clients and keyboard layout arrive from the
+  compositor's `watch all-monitors`, `watch all-clients` and `watch
+  keyboardlayout` streams; polling (`refresh_interval_ms`, keyboard
+  `interval_ms`) is only the fallback when a stream is unavailable.
+- **Tag list** reads tag state from the compositor (no `count` option),
+  supports tag subsets, left/right click and scroll, hover highlighting, and
+  optional `underline` / `border` decorations on the active tag.
 - **Taskbar** for the current monitor or all monitors, icons/text/both,
   click to focus the window, right-click for a window preview menu
   (Close/Hide) or `preview = "hover"` to open it on hover, middle-click to
-  minimise. Application icons resolve through icon themes, `.desktop` entries
-  and Steam library artwork.
+  minimise. Icons are scaled to `icon_size` (8..64) and centred; optional
+  `underline` marks the focused window. Application icons resolve through icon
+  themes, `.desktop` entries and Steam library artwork.
 - **System tray** (StatusNotifierItem host), with icon and menu activation.
+  SNI pixmaps are scaled, premultiplied and centred; the item under the pointer
+  is highlighted.
 - **Notifications**: optional built-in notification server, popup toasts and a
   notification-centre drop-down.
 - **Wallpaper engine** with per-monitor folders and frame-synced transitions.
-- **Autohide** per bar.
+- **Autohide** per bar — stays visible while a drop-down is open or the pointer
+  is in it; the clock ticks on wall-clock minute boundaries.
 - **Custom icon files**: `[general] icons-path` points at a folder of PNG/SVG
   icons; every widget icon (`caffeine`, `keyboard`, `notifications`, taskbar
   fallback, ...) and Lua `M.icon()` can use `icon = "name"` from it. A default
-  icon set ships in `icons/` and `/usr/share/mbar/icons/`.
+  icon set ships in `icons/` and `/usr/share/mbar/icons/` (caffeine, keyboard,
+  wifi, ethernet, offline, bell, volume, mute, mic, mic_mute, app, play, pause,
+  launcher, power).
 - **Lua widgets** for anything else — text, `panel.exec` shell calls and
-  interactive drop-down menus with per-item callbacks (bundled examples cover
-  audio and NetworkManager control).
+  interactive drop-down menus with per-item callbacks (rows highlight on hover,
+  configurable with `hover_bg`). Bundled examples cover audio, NetworkManager,
+  MPRIS media controls (`mpris.lua`), an application launcher
+  (`launcher.lua`) and a power/session menu (`power.lua`).
 
 ## Documentation pages
 

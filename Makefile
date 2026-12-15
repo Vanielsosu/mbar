@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.5.2
+VERSION := 0.6.0
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)

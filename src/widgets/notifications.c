@@ -23,6 +23,7 @@ typedef struct {
     char fg[32];
     char muted_fg[32];
     char badge_fg[32];
+    int hover_idx; /* history row under the pointer in the drop-down, -1 */
 } NotifWidgetData;
 
 static int nw_unread(void) {
@@ -134,7 +135,22 @@ static void fmt_age(long long time_ms, char *buf, size_t len) {
     else snprintf(buf, len, "%lldd", s / 86400);
 }
 
+/* History row index under drop-down-local y, or -1 for the header / when y
+ * is past the last item. Shared by dd_draw, dd_click and nw_dd_motion so the
+ * highlight and the click always target the same row. */
+static int nw_dd_row_at(Widget *w, int y) {
+    (void)w;
+    Notify *n = notify_global();
+    if (!n || y < DD_HEADER) return -1;
+    int count = notify_count(n);
+    if (count > DD_MAX_ITEMS) count = DD_MAX_ITEMS;
+    int k = (y - DD_HEADER) / DD_ITEM_H;
+    if (k < 0 || k >= count) return -1;
+    return k;
+}
+
 static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
+    NotifWidgetData *d = w->data;
     Notify *n = notify_global();
     PangoLayout *layout = bar_dd_layout(w->bar);
     double r, g, b, a;
@@ -158,6 +174,12 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     for (int k = 0; k < count; k++) {
         const Notification *nt = notify_get(n, count - 1 - k);
         if (!nt) continue;
+        if (k == d->hover_idx && width > 16 &&
+            parse_color("#ffffff1a", &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, 8, y + 2, width - 16, DD_ITEM_H - 4, 6);
+            cairo_fill(cr);
+        }
         const char *uc = nt->urgency == 2 ? "#e06c75"
                        : nt->urgency == 0 ? "#808080" : "#83e0f2";
         if (parse_color(uc, &r, &g, &b, &a)) {
@@ -190,23 +212,45 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
 
 static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     (void)button;
+    NotifWidgetData *d = w->data;
     Notify *n = notify_global();
     if (!n) return false;
     int dd_w = bar_dropdown_width(w->bar);
     if (dd_w <= 0) dd_w = DD_W;
     if (y < DD_HEADER) {
         if (x > dd_w - 96) notify_clear(n);
+        d->hover_idx = -1;
         bar_redraw(w->bar);
         return true;
     }
-    int k = (y - DD_HEADER) / DD_ITEM_H;
+    int k = nw_dd_row_at(w, y);
+    if (k < 0) return true;
     int count = notify_count(n);
     if (count > DD_MAX_ITEMS) count = DD_MAX_ITEMS;
-    if (k < 0 || k >= count) return true;
+    if (k >= count) return true;
     const Notification *nt = notify_get(n, count - 1 - k);
     if (nt) notify_dismiss(n, nt->id);
+    d->hover_idx = -1;
     bar_redraw(w->bar);
     return true;
+}
+
+static void nw_dd_motion(Widget *w, int x, int y) {
+    NotifWidgetData *d = w->data;
+    int row = -1;
+    if (x >= 0 && y >= 0) {
+        int dd_w = bar_dropdown_width(w->bar);
+        if (dd_w <= 0) dd_w = DD_W;
+        int dd_h = bar_dropdown_height(w->bar);
+        if (x < dd_w && (dd_h <= 0 || y < dd_h))
+            row = nw_dd_row_at(w, y);
+    }
+    d->hover_idx = row;
+}
+
+static void nw_dd_close(Widget *w) {
+    NotifWidgetData *d = w->data;
+    if (d) d->hover_idx = -1;
 }
 
 static void nw_destroy(Widget *w) { free(w->data); }
@@ -233,6 +277,7 @@ Widget *notifications_widget_create(Bar *bar, const Config *cfg) {
              widget_opt_str(cfg, "notifications", "muted_fg", "#a0a0a0"));
     snprintf(d->badge_fg, sizeof(d->badge_fg), "%s",
              widget_opt_str(cfg, "notifications", "badge_fg", "#e06c75"));
+    d->hover_idx = -1;
     w->next_tick = render_now_ms() + 30000;
     static const struct WidgetOps ops = {
         .measure = nw_measure,
@@ -242,6 +287,8 @@ Widget *notifications_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_size = dd_size,
         .dropdown_draw = dd_draw,
         .dropdown_click = dd_click,
+        .dropdown_motion = nw_dd_motion,
+        .dropdown_close = nw_dd_close,
         .destroy = nw_destroy,
     };
     w->ops = &ops;

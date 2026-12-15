@@ -1,3 +1,28 @@
+mbar (0.6.0-1) unstable; urgency=medium
+
+  * Taskbar and tray icons: icon files are rendered at the requested size and
+    centred; SNI pixmaps are scaled, premultiplied and centred; taskbar
+    `icon_size` is clamped to 8..64 and tray icons are at least 16 px.
+  * Event-driven state: `watch all-monitors`, `watch all-clients` and
+    `watch keyboardlayout` mmsg streams keep bars fresh; polling remains as a
+    fallback when a stream is unavailable.
+  * Bar styling: hover pill (`hover`, `hover_bg`, `hover_radius`) behind
+    interactive widgets and optional inner edge lines (`border_top`,
+    `border_bottom`, `border_color`, `border_width`).
+  * Widget polish: taglist `underline`/`border` options, taskbar `underline`
+    options, tray item hover highlight, scroll only on the widget under the
+    pointer, autohide bars stay visible while a drop-down is open, the center
+    section no longer overlaps the side sections, Lua drop-down row hover via
+    `[widget.lua.<name>] hover_bg`.
+  * New Lua modules: mpris.lua (MPRIS media controls), launcher.lua (rofi or
+    a custom command), power.lua (session/power menu); four new default icons
+    (play, pause, launcher, power) generated locally.
+  * Keyboard widget updates arrive from the watch stream (`interval_ms` is
+    the fallback poll); clock ticks at wall-clock minute boundaries.
+  * Docs, config sample, tests and packaging updated for 0.6.0.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Tue, 16 Dec 2026
+
 mbar (0.5.2-1) unstable; urgency=medium
 
   * Custom icon files: `[general] icons-path` folder and `icon = "name"` on

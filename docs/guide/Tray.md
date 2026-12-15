@@ -35,6 +35,12 @@ spacing = 8
 icon_size = 16
 ```
 
+`icon_size` is the preferred icon edge (at least 16 px). mbar picks the best
+matching `IconPixmap` variant an item offers, converts it to premultiplied
+ARGB32, scales it with its aspect ratio and centres it in the slot; themed and
+file icons are rendered at the requested size too. The item under the pointer
+is highlighted, and clicks in the gaps between icons are ignored.
+
 ## Troubleshooting
 
 - **No icons at all** — check whether a tray host is running at all:

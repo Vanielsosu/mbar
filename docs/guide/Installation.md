@@ -12,7 +12,9 @@
 - `wayland`, `cairo`, `pango`, `gdk-pixbuf2`, `dbus`, `lua`
 - optional: `curl` for the weather widget, `librsvg` for SVG icons and
   wallpapers, `grim` for taskbar window previews, `pactl` (PulseAudio/PipeWire)
-  for the bundled Lua audio widgets
+  for the bundled Lua audio widgets, `nmcli` for the NetworkManager Lua module,
+  `playerctl` (or `gdbus`) for the MPRIS media module, `rofi` and `gtk-launch`
+  for the launcher module, `loginctl` and `systemctl` for the power module
 - a MangoWM session (mbar speaks MangoWM's IPC protocol)
 
 See [Credits](Credits.md) for the licenses of mbar and of everything it uses.
@@ -30,7 +32,7 @@ makepkg -si
 Or install the release package (`.pkg.tar.zst` from the releases page):
 
 ```sh
-sudo pacman -U mbar-0.5.2-1-x86_64.pkg.tar.zst
+sudo pacman -U mbar-0.6.0-1-x86_64.pkg.tar.zst
 ```
 
 The package installs `/usr/bin/mbar`, `/usr/share/mbar/config.toml`,
@@ -42,7 +44,7 @@ set) and the license.
 Install the release package:
 
 ```sh
-sudo apt install ./mbar_0.5.2_amd64.deb
+sudo apt install ./mbar_0.6.0_amd64.deb
 ```
 
 Or build from a checkout (the `debian/` directory is standard Debian
@@ -51,20 +53,20 @@ packaging):
 ```sh
 sudo apt build-dep .
 dpkg-buildpackage -b -uc -us
-sudo apt install ../mbar_0.5.2_amd64.deb
+sudo apt install ../mbar_0.6.0_amd64.deb
 ```
 
 ## Fedora / RHEL / openSUSE
 
 ```sh
-sudo dnf install ./mbar-0.5.2-1.x86_64.rpm
+sudo dnf install ./mbar-0.6.0-1.x86_64.rpm
 ```
 
 Or build from a checkout:
 
 ```sh
 sudo dnf builddep rpm/mbar.spec
-make rpm          # produces mbar-0.5.2-1.x86_64.rpm
+make rpm          # produces mbar-0.6.0-1.x86_64.rpm
 ```
 
 ## Manual build (any distribution)

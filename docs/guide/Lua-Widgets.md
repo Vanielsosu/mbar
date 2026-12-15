@@ -19,7 +19,10 @@ bundled examples), then `./modules/` (running from a source checkout). Modules
 are loaded with `require()`, so they can `require()` each other. The options
 section for `lua:<name>` is `[widget.lua.<name>]` (the colon becomes a dot
 because TOML section names cannot contain `:`); every key/value in it is passed
-to the module as the `opts` table.
+to the module as the `opts` table. Clickable drop-down rows (`{ label = ...,
+callback = ... }`) are highlighted while the pointer is over them; the fill
+colour is `hover_bg` in `[widget.lua.<name>]` (default `#ffffff1a`).
+Informational rows and separators are not highlighted.
 
 ## Module contract
 
@@ -40,8 +43,9 @@ return M
 - `icon(opts)` is optional and refreshed together with the text: return an icon
   name from `[general] icons-path` (see
   [Configuration](Configuration.md#icon-files-icons-path)) and it is drawn
-  before the text at `icon_size` (widget option, default 16). Monochrome files
-  are tinted with the widget's `fg` colour; return `nil`/`""` for text only.
+  before the text at `icon_size` (widget option, default 16, clamped 8..64).
+  Monochrome files are tinted with the widget's `fg` colour; return `nil`/`""`
+  for text only.
 - `tick_ms()` defaults to 1000 ms, clamped to 100..60000.
 - If `click` returns `true`, mbar redraws the widget. If a module defines
   `dropdown()` **and** `click` returns nothing/false, clicking the widget
@@ -91,6 +95,9 @@ Newer examples (use them as a starting point for your own audio controls):
 | `audio_mic.lua` | the same for the default source (`pactl list short sources`, `.monitor` sources skipped) |
 | `quickmenu.lua` | interactive drop-down with keybinding cheatsheet |
 | `network.lua` | NetworkManager status via `nmcli`: wired/wifi/offline text with signal %, drop-down with Disconnect/Connect rows for active and saved profiles, nearby wifi networks (in-use marked `*`), a Wi-Fi radio toggle and “Open network settings” |
+| `mpris.lua` | MPRIS media widget: bar text `<title> — <artist>` (truncated to `max_chars`, default 28) or `label` (default `Nothing playing`); `play` / `pause` icon with `show_icon`; left click play/pause, scroll up/down for next/previous track; drop-down with Play/Pause, Next, Previous, one `Switch to <player>` row per MPRIS bus name and Stop. Uses `playerctl` when installed, otherwise `gdbus`; options `player` (bus-name suffix override), `icon_play` / `icon_pause` / `icon`. Tick 1500 ms |
+| `launcher.lua` | Application launcher: text `label` (default `apps`), `launcher` icon with `show_icon`; left click runs `cmd` (default `rofi -show drun`) detached; drop-down with “All applications” and one row per `favorites` entry (comma-separated desktop ids; entries with a space or `/` run as commands, bare names go through `gtk-launch`). Options `title` (default `Launcher`), `cmd`, `favorites`, `icon`. Tick 1000 ms |
+| `power.lua` | Power/session menu: text `label` (default `power`) or `<n>%` battery with `show_battery = true` (reads `/sys/class/power_supply/BAT*/capacity`), `power` icon with `show_icon`; clicking opens a drop-down with Lock, Log out, Suspend, Reboot and Shutdown. Each action can be overridden with `cmd_lock`, `cmd_logout`, `cmd_suspend`, `cmd_reboot`, `cmd_shutdown`; title from `title` (default `Session`). Tick 5000 ms |
 
 Interactive drop-down example (from `audio.lua`):
 
@@ -117,12 +124,18 @@ end
 
 Note: `pactl` (PulseAudio/PipeWire) must be installed for `audio*` modules; they
 hide their text while no server is reachable. `network.lua` needs `nmcli`
-(NetworkManager) and shows `no nmcli` otherwise. With `show_icon = true` the
-audio modules return `volume` / `mute` and `mic` / `mic_mute`, and `network.lua`
-returns `wifi` / `ethernet` / `offline` from the bundled default icon set.
-Override them with `icon_wifi` / `icon_ethernet` / `icon_offline` (network) or
-`icon` / `icon_mute` (audio), point `[general] icons-path` at your own icons
-folder, or set `show_icon = false` for text only:
+(NetworkManager) and shows `no nmcli` otherwise. `mpris.lua` uses `playerctl`
+when available and otherwise `gdbus` (glib2) plus a session bus with MPRIS
+players. `launcher.lua` runs `rofi -show drun` by default (override `cmd`) and
+uses `gtk-launch` for bare desktop ids in `favorites`. `power.lua` calls
+`loginctl` and `systemctl` by default (override with `cmd_*`). With
+`show_icon = true` the audio modules return `volume` / `mute` and `mic` /
+`mic_mute`, `network.lua` returns `wifi` / `ethernet` / `offline`, and
+`mpris.lua` / `launcher.lua` / `power.lua` return `play` / `pause`, `launcher`
+and `power` from the bundled default icon set. Override them with `icon_wifi` /
+`icon_ethernet` / `icon_offline` (network), `icon` / `icon_mute` (audio) or
+`icon` / `icon_play` / `icon_pause` (mpris), point `[general] icons-path` at
+your own icons folder, or set `show_icon = false` for text only:
 
 ```toml
 [general]
@@ -130,9 +143,19 @@ icons-path = "~/.config/mbar/icons"
 
 [widget.lua.network]
 show_icon = true
+hover_bg = "#ffffff1a"     # drop-down row hover fill (default)
 
 [widget.lua.audio]
 show_icon = true
+
+[widget.lua.mpris]
+show_icon = true
+
+[widget.lua.launcher]
+favorites = "firefox, org.gnome.Nautilus"
+
+[widget.lua.power]
+show_battery = true
 ```
 
 Minimal example:

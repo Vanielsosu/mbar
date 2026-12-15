@@ -112,6 +112,14 @@ static void bar_defaults(BarCfg *b, int idx) {
     b->exclusive = true;
     b->autohide = false;
     b->autohide_set = false;
+    b->hover = true;
+    b->hover_set = false;
+    set_str(b->hover_bg, sizeof(b->hover_bg), "#ffffff12");
+    b->hover_radius = 4;
+    b->border_top = false;
+    b->border_bottom = false;
+    set_str(b->border_color, sizeof(b->border_color), "#ffffff20");
+    b->border_width = 1;
     (void)idx;
 }
 
@@ -236,6 +244,20 @@ static void bar_set(BarCfg *b, const char *section, const char *key, const char 
     else if (strcmp(key, "spacing") == 0) b->spacing = parse_int(val);
     else if (strcmp(key, "exclusive") == 0) b->exclusive = parse_bool(val);
     else if (strcmp(key, "autohide") == 0) { b->autohide = parse_bool(val); b->autohide_set = true; }
+    else if (strcmp(key, "hover") == 0) { b->hover = parse_bool(val); b->hover_set = true; }
+    else if (strcmp(key, "hover_bg") == 0) set_str(b->hover_bg, sizeof(b->hover_bg), val);
+    else if (strcmp(key, "hover_radius") == 0) b->hover_radius = parse_int(val);
+    else if (strcmp(key, "border_top") == 0) b->border_top = parse_bool(val);
+    else if (strcmp(key, "border_bottom") == 0) b->border_bottom = parse_bool(val);
+    else if (strcmp(key, "border_color") == 0) set_str(b->border_color, sizeof(b->border_color), val);
+    else if (strcmp(key, "border_width") == 0) {
+        /* Clamp to 1..8 at parse time so a zero/negative or oversized value
+         * never produces an invisible or bar-covering edge line. */
+        int w = parse_int(val);
+        if (w < 1) w = 1;
+        if (w > 8) w = 8;
+        b->border_width = w;
+    }
     else warn_ignored(section, key);
 }
 
@@ -471,6 +493,14 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
         }
         if (b->padding < 0 || b->padding > 64 || b->spacing < 0 || b->spacing > 64) {
             snprintf(err, errlen, "[bar-%d] padding/spacing out of range", i + 1);
+            return false;
+        }
+        if (b->hover_radius < 0 || b->hover_radius > 64) {
+            snprintf(err, errlen, "[bar-%d] hover_radius must be 0..64", i + 1);
+            return false;
+        }
+        if (b->border_width < 1 || b->border_width > 8) {
+            snprintf(err, errlen, "[bar-%d] border_width must be 1..8", i + 1);
             return false;
         }
     }

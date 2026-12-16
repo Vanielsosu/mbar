@@ -36,6 +36,7 @@ stream), so it always matches the compositor — no tag count to configure.
 | `underline_color` | `active_bg` | underline colour |
 | `border` | `false` | draw a 1px rounded outline around the active tag |
 | `border_color` | `#ffffff30` | outline colour |
+| `pill_margin_x` / `pill_margin_y` | bar's `pill_margin_x` / `pill_margin_y` | inset of the tag pill from the tag's left/right edges (x) and the bar's top/bottom edges (y), 0..31 |
 
 **Actions:** left click switches to the tag (`view`), right click toggles the
 tag's visibility (`toggleview`), mouse wheel cycles to the previous/next tag
@@ -64,6 +65,7 @@ all-clients` stream).
 | `underline` | `false` | draw a rounded underline along the bottom of the focused window's button |
 | `underline_height` | `2` | underline thickness in pixels (1..6) |
 | `underline_color` | `active_fg`, else `#83e0f2` | underline colour |
+| `pill_margin_x` / `pill_margin_y` | bar's `pill_margin_x` / `pill_margin_y` | inset of a window button's pill from its left/right edges (x) and the bar's top/bottom edges (y), 0..31 |
 
 The button under the pointer is highlighted while the pointer is over it.
 
@@ -149,6 +151,7 @@ using the compositor's `idle-inhibit-unstable-v1` protocol.
 | `icon_size` | `16` | icon edge in pixels |
 | `fg` / `active_fg` | `#d4d4d4` / `#83e0f2` | disabled / active colours |
 | `bg` / `active_bg` | `#2a2a2a` / `#3a3a3a` | disabled / active background |
+| `pill_margin_x` / `pill_margin_y` | bar's `pill_margin_x` / `pill_margin_y` | inset of the active pill from the widget's left/right edges (x) and the bar's top/bottom edges (y), 0..31 |
 
 **Actions:** click toggles the idle inhibitor; the widget highlights while
 active. If the compositor does not support idle-inhibit the glyph is drawn
@@ -208,6 +211,11 @@ rendered as a drop-down.
 
 Bell icon with an unread counter; opens a notification-centre drop-down. See
 [Notifications](Notifications.md).
+
+Each drop-down row shows the notification icon (28×28 px; raw `image-data`
+avatars are clipped to a circle, application icons are drawn as-is), the app
+name and age, the summary, and a body preview wrapped to at most two lines with
+an ellipsis. A coloured stripe on the left marks the urgency.
 
 | Key | Default | Description |
 |---|---|---|

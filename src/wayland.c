@@ -1,5 +1,6 @@
 /* wayland.c — shared Wayland client layer (one wl_display for all surfaces). */
 
+#include "log.h"
 #include "wayland.h"
 
 #include <errno.h>
@@ -358,7 +359,7 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
     bool same = s->configured &&
                 s->width == (int32_t)width && s->height == (int32_t)height;
     if (s->wl->debug)
-        fprintf(stderr, "wl: configure %s %dx%d%s\n", s->cfg.ns, width, height,
+        log_warn("wl: configure %s %dx%d%s\n", s->cfg.ns, width, height,
                 same ? " (unchanged)" : "");
     s->width = (int32_t)width;
     s->height = (int32_t)height;
@@ -376,7 +377,7 @@ static void layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
     (void)ls;
     WlSurface *s = data;
     if (s->wl->debug)
-        fprintf(stderr, "wl: layer surface closed: %s\n", s->cfg.ns);
+        log_warn("wl: layer surface closed: %s\n", s->cfg.ns);
 }
 
 static const struct zwlr_layer_surface_v1_listener layer_listener = {
@@ -419,8 +420,9 @@ static const struct wl_surface_listener surface_listener = {
  * library is built with debug logging), which turned every protocol error into
  * an unexplained "compositor connection lost". */
 static void wl_log_to_stderr(const char *fmt, va_list args) {
-    fputs("wl-client: ", stderr);
-    vfprintf(stderr, fmt, args);
+    char msg[512];
+    vsnprintf(msg, sizeof(msg), fmt, args);
+    log_warn("wl-client: %s", msg);
 }
 
 void wayland_log_error(Wl *wl) {
@@ -430,7 +432,7 @@ void wayland_log_error(Wl *wl) {
     errno = 0;
     int fd_state = fcntl(fd, F_GETFD);
     int fd_err = errno;
-    fprintf(stderr,
+    log_warn(
             "mbar: wayland display: errno=%d (%s) fd=%d open=%d fderrno=%d (%s)\n",
             e, e ? strerror(e) : "none", fd, fd_state >= 0, fd_err,
             fd_err ? strerror(fd_err) : "none");
@@ -438,7 +440,7 @@ void wayland_log_error(Wl *wl) {
     uint32_t id = 0;
     uint32_t code = wl_display_get_protocol_error(wl->display, &iface, &id);
     if (code) {
-        fprintf(stderr, "mbar: wayland protocol error: %s@%u code=%u\n",
+        log_warn("mbar: wayland protocol error: %s@%u code=%u\n",
                 iface ? iface->name : "(unknown)", id, code);
     }
 }
@@ -447,7 +449,7 @@ void wayland_log_error(Wl *wl) {
  * EPIPE/ECONNRESET means the compositor closed our socket, EBADF means mbar
  * closed the display fd itself. */
 static void report_io_error(Wl *wl, const char *where, int err) {
-    fprintf(stderr, "mbar: wayland %s failed: errno=%d (%s)\n", where, err,
+    log_warn("mbar: wayland %s failed: errno=%d (%s)\n", where, err,
             strerror(err));
     wayland_log_error(wl);
 }
@@ -721,7 +723,7 @@ WlSurface *wayland_surface_create(Wl *wl, const WlSurfaceCfg *cfg,
             }
         }
         if (!s->output)
-            fprintf(stderr, "wl: output '%s' not found, using default\n",
+            log_warn("wl: output '%s' not found, using default\n",
                     cfg->output);
     }
 

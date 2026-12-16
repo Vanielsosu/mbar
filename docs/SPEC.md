@@ -921,3 +921,109 @@ restore` / `hidden on another tag`).
   `PKGBUILD`, `src/main.c`, `src/notify.c`, `packaging/nfpm.yaml`,
   `rpm/mbar.spec`, `debian/changelog` and the release package names in the
   docs; `rpm/mbar.spec` and `debian/changelog` gained 0.6.0 entries.
+
+### 12.13 Notification/toast polish, pill margins, --log logging and event-driven Lua updates (0.6.1)
+
+- Event-driven Lua widgets (`src/lua_widget.c`, `src/lua_widget.h`):
+  - New `panel.watch(cmd, callback)` runs `/bin/sh -c <cmd>` with stdout on a
+    non-blocking pipe and invokes the Lua `callback(line)` for every complete
+    line (no trailing newline; 512-byte partial-line buffer). It returns
+    `true`, or `nil` with a warning when called outside a module call, when a
+    widget already has 8 watches (`LUA_WATCH_MAX`), or when spawn fails. The
+    main poll loop collects up to `LUA_WATCH_MAX_FDS` (16) watch pipes via
+    `lua_widget_watch_fds()` and drains them with
+    `lua_widget_watch_handle()` alongside the Wayland/D-Bus/IPC fds; after a
+    batch of lines the owner's `M.text()` is re-run and the bar redrawn.
+  - Child processes are auto-reaped (`SIGCHLD` is `SIG_IGN`). On EOF/error the
+    pipe is closed and the watch stays registered, respawning lazily
+    `LUA_WATCH_RESPAWN_MS` = 2000 ms later (a failed spawn retries every 2 s).
+    Callback errors are logged and do not stop the watch. Watch callbacks set
+    `g_current` so `panel.watch()` called from a callback binds to the same
+    widget. Widgets destroy kills watchers with `SIGTERM`, closes fds and
+    releases callback refs. The `tick_ms` poll is unchanged and remains the
+    fallback.
+  - `audio.lua` / `audio_mic.lua`: `M.init()` registers
+    `panel.watch("pactl subscribe", ...)` (the callback marks state dirty);
+    `M.scroll(delta)` changes the default sink/source volume by `+5%` / `-5%`
+    (`pactl set-sink-volume` / `set-source-volume`). `M.text()` re-reads the
+    sink/source on every host refresh. `tick_ms` 1000 stays.
+  - `network.lua`: `M.init()` registers `panel.watch("nmcli monitor", ...)`;
+    `tick_ms` 2000 stays.
+  - `mpris.lua`: `M.init()` registers `panel.watch("playerctl -F status", ...)`;
+    `tick_ms` 1500 stays. `refresh()` lists all players and selects the best
+    active one: the preferred player (`opts.player` or the one chosen from the
+    drop-down) wins when it is Playing, otherwise the first Playing player,
+    then the first Paused; a Stopped preferred player never hides a playing
+    one. With all players Stopped, the preferred/first player is kept for
+    controls (`state.status = "Stopped"`). The `gdbus` fallback iterates every
+    MPRIS bus name the same way. Choosing a player in the drop-down sets
+    `state.player` and refreshes; the bar text/controls follow it.
+- `launcher.lua`: command precedence for left click and the "All
+  applications" row is `opts.cmd` > `opts.launcher` + optional
+  `opts.launcher_args` > default `rofi -show drun` (`launcher_cmd()`);
+  `launcher = "tablonch"` is the documented example. Favorites are unchanged
+  (comma-separated; entries with a space or `/` run detached, bare names via
+  `gtk-launch`).
+- `hello.lua`: `M.dropdown()` now returns the two informational lines
+  `hello` / `click to cycle`; left click still cycles greetings, right click
+  falls through to the drop-down toggle.
+- `pomodoro.lua`: the timer is timestamp-based — `advance(now)` subtracts whole
+  elapsed seconds since the last anchor using `panel.now()` (or `os.time()`),
+  so the countdown does not depend on how often `M.text()` is called. Left
+  click toggles start/pause and re-anchors the clock; phase switches
+  work/break at zero; drop-down schedules unchanged.
+- Bar hover and pill margins (`src/config.c`, `src/config.h`, `src/bar.c`,
+  `src/bar.h`): new `[bar-N]` keys `hover_margin_x` / `hover_margin_y` (inset
+  of the hover pill from the widget's left/right edges and the bar's
+  top/bottom edges) and `pill_margin_x` / `pill_margin_y` (bar-wide default
+  inset of active pill backgrounds), all default 0 and validated 0..32.
+  `bar_draw_content()` shrinks the hover rect by the hover margins (clamped to
+  at least 1 px inside the widget). `[widget.taglist]`, `[widget.taskbar]` and
+  `[widget.caffeine]` accept per-widget `pill_margin_x` / `pill_margin_y`
+  (default: the bar's values, clamped 0..31) that inset the active tag pill,
+  the window-button pill and the active caffeine pill respectively.
+- Notification/toast icons (`src/toast.c`, `src/widgets/notifications.c`,
+  `src/notify.c`): toasts own a copy of the notification icon
+  (`notify_notification_icon()`), draw it at 32×32 px on the left and indent
+  the text column (`x = 54`); raw `image-data` icons are clipped to a circle,
+  application icons are drawn as-is. Notification-centre rows draw the icon at
+  28×28 px (circle-clipped when from `image-data`), indent text to `x = 46`
+  when an icon exists and wrap the body with `draw_wrapped()` to at most two
+  lines with Pango ellipsis (line height 15).
+- `--log FILE` / `--log=FILE` diagnostics (`src/log.c`, `src/log.h`,
+  `src/main.c`): the log path is opened (append, created if missing) before the
+  config is read; timestamps use `%Y-%m-%d %H:%M:%S` and tags `[WARN]`,
+  `[INFO]`, `[MEM]`. `log_warn()` still writes stderr and additionally the
+  file; `log_info()` / `log_mem()` write the file only. The file rotates to
+  `<file>.1` (old `.1` replaced) when it reaches 2 MiB, checked before each
+  write and at open; a failed rename keeps appending to the original. Startup
+  logs `[INFO] [startup] mbar <version> starting (log opened)`; memory reports
+  (`[MEM] <source>: rss=<n> kB data=<n> kB` from `/proc/self/statm` and
+  `VmData` in `/proc/self/status`) are written every 30 minutes (`periodic`),
+  on `SIGUSR1` (`signal`, handler sets a flag handled by the main loop) and at
+  shutdown (`shutdown`). Each `periodic`/`signal` report is followed by
+  `[INFO] [cache] icons=<n> lua=<n> kB` using new `icon_cache_count()` and
+  `lua_widget_memory_kb()` (`LUA_GCCOUNT`). `config.c`, `bar.c`,
+  `caffeine.c` warnings now go through `log_warn()` so they are captured.
+  `docs/guide/Configuration.md` documents the flags, tags, rotation, `SIGUSR1`,
+  memory/cache lines, margins, per-widget pill margins, Lua `hover_bg`, launcher
+  options and notification/toast icons.
+- Docs and wiki: 11 per-module wiki pages (`Lua-audio`, `Lua-audio_mic`,
+  `Lua-clock_extra`, `Lua-cpu_temp`, `Lua-hello`, `Lua-launcher`, `Lua-mpris`,
+  `Lua-network`, `Lua-pomodoro`, `Lua-power`, `Lua-quickmenu`) with options,
+  display, interactions, drop-down, event-driven/fallback and requirements;
+  `Lua-Widgets` (wiki + guide) documents `panel.watch`, event-driven modules
+  and the bundled table; `Home`, `Widgets`, `Notifications`, `Toasts` and
+  `Configuration` pages updated for 0.6.1; `config/config.toml` header 0.6.1
+  plus launcher precedence and audio scroll/watch comments; README feature
+  bullets, "What's new in 0.6.1", `--log` run note and 0.6.1 package names.
+- Tests: `tests/test_unit.c` covers bar hover/pill margin parsing/validation
+  and the log API (tags, `[MEM]` format, 2 MiB rotation);
+  `tests/lua/test_modules.lua` adds watch registration, scroll, launcher
+  precedence, hello dropdown, pomodoro timestamps and MPRIS active-player
+  selection — 169 C checks and 164 Lua checks pass.
+- Version 0.6.1: `Makefile` (`VERSION`), `src/main.c`, `src/notify.c`,
+  `PKGBUILD` (`pkgver`, checksum left for the tarball pin),
+  `packaging/nfpm.yaml`, `rpm/mbar.spec` (Version + 0.6.1-1 changelog entry),
+  `debian/changelog` (new 0.6.1-1 entry) and the install package names in
+  README/Installation docs.

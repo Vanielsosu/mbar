@@ -234,6 +234,21 @@ function M.tick_ms()
     return 2000
 end
 
+-- Event-driven refresh: the host runs `nmcli monitor` and calls this
+-- callback with one line per NetworkManager event; the host refreshes the
+-- bar text right after each line.
+function M.on_event(line)
+    -- The text is re-read by the host refresh; nothing to cache here.
+end
+
+function M.init(opts)
+    -- Watch NetworkManager events when the host provides panel.watch; the
+    -- polling tick_ms stays as a fallback.
+    if panel and panel.watch then
+        panel.watch("nmcli monitor", function(line) M.on_event(line) end)
+    end
+end
+
 function M.dropdown(opts)
     opts = opts or {}
     local devices = device_list()

@@ -18,6 +18,11 @@ max_visible = 4            # stack limit, 1..8
 - **Position** — six anchors: the popup sticks to the chosen screen corner/edge.
 - **Monitor** — empty string follows the monitor of the focused window; set a
   monitor name (e.g. `"DP-1"`) to pin all popups to one output.
+- **Icons** — when the notification has an icon (an `image-data` hint or an
+  application icon), it is drawn at 32×32 px to the left of the text and the
+  text column is indented. Raw `image-data` icons (avatars) are clipped to a
+  circle; application icons are drawn as-is. Toasts without an icon use the
+  full width.
 - **Interaction** — left click on a popup dismisses that notification (it stays
   in the notification-centre history unless dismissed there too); right click
   hides the popup only.

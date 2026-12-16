@@ -10,11 +10,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #include "bar.h"
 #include "config.h"
 #include "icon.h"
 #include "ipc.h"
+#include "log.h"
 #include "render.h"
 
 static int n_pass = 0;
@@ -124,6 +126,17 @@ static void test_config(void) {
         CHECK(has_lua_network, "bar-1 lists the lua:network widget");
         CHECK(strcmp(cfg->icons_path, "icons") == 0,
               "minimal config parses icons-path (got \"%s\")", cfg->icons_path);
+        CHECK(cfg->bars[0].hover_margin_x == 2 &&
+              cfg->bars[0].hover_margin_y == 1,
+              "bar hover margins parsed: x=%d y=%d (want 2/1)",
+              cfg->bars[0].hover_margin_x, cfg->bars[0].hover_margin_y);
+        CHECK(cfg->bars[0].pill_margin_x == 3 &&
+              cfg->bars[0].pill_margin_y == 1,
+              "bar pill margins parsed: x=%d y=%d (want 3/1)",
+              cfg->bars[0].pill_margin_x, cfg->bars[0].pill_margin_y);
+        CHECK(config_widget_int(cfg, "taglist", "pill_margin_x", 0) == 5,
+              "taglist pill_margin_x widget opt parsed (got %d)",
+              config_widget_int(cfg, "taglist", "pill_margin_x", 0));
         CHECK(cfg->bars[0].hover && !cfg->bars[0].hover_set,
               "bar hover highlight defaults to on (hover=%d hover_set=%d)",
               cfg->bars[0].hover, cfg->bars[0].hover_set);
@@ -253,6 +266,29 @@ static void test_config(void) {
     err[0] = '\0';
     CHECK(config_validate(&cfg3, err, sizeof(err)),
           "config_validate(border_width=8) succeeds (%s)", err);
+
+    /* Pill/hover margins must be 0..32: an out-of-range value must be
+     * rejected with a non-empty error naming the field. */
+    Config cfg4 = store.cfg;
+    cfg4.bars[0].hover_margin_x = 99;
+    err[0] = '\0';
+    ok = config_validate(&cfg4, err, sizeof(err));
+    CHECK(!ok, "config_validate(hover_margin_x=99) -> false");
+    CHECK(strstr(err, "hover_margin_x") != NULL,
+          "config_validate(hover_margin_x=99) names hover_margin_x (\"%s\")",
+          err);
+    cfg4.bars[0].hover_margin_x = 0;
+    cfg4.bars[0].pill_margin_y = 33;
+    err[0] = '\0';
+    ok = config_validate(&cfg4, err, sizeof(err));
+    CHECK(!ok, "config_validate(pill_margin_y=33) -> false");
+    CHECK(strstr(err, "pill_margin_y") != NULL,
+          "config_validate(pill_margin_y=33) names pill_margin_y (\"%s\")",
+          err);
+    cfg4.bars[0].pill_margin_y = 32;
+    err[0] = '\0';
+    CHECK(config_validate(&cfg4, err, sizeof(err)),
+          "config_validate(margins at 0/32 bounds) succeeds (%s)", err);
 }
 
 /* ------------------------------------------------------------------ */
@@ -791,6 +827,69 @@ static void test_icon_lookup_sizes(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* log (src/log.c)                                                    */
+/* ------------------------------------------------------------------ */
+
+static void test_log(void) {
+    const char *path = "tests/test_log.tmp";
+    const char *path1 = "tests/test_log.tmp.1";
+    unlink(path);
+    unlink(path1);
+
+    /* NULL path disables logging; log_warn must not crash. */
+    log_open(NULL);
+    CHECK(!log_enabled(), "log_open(NULL) disables logging");
+    log_warn("quiet %d", 1);
+
+    /* Open a real file: warn/info/mem lines are appended. */
+    log_open(path);
+    CHECK(log_enabled(), "log_open(path) enables logging");
+    log_warn("hello %d", 42);
+    log_info("info %s", "x");
+    log_mem("startup");
+    log_close();
+    CHECK(!log_enabled(), "log_close() disables logging");
+
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL, "log file exists after close");
+    if (f) {
+        char buf[4096] = {0};
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        buf[n] = '\0';
+        fclose(f);
+        CHECK(strstr(buf, "[WARN] hello 42") != NULL,
+              "log_warn writes '[WARN] hello 42'");
+        CHECK(strstr(buf, "[INFO] info x") != NULL,
+              "log_info writes '[INFO] info x'");
+        CHECK(strstr(buf, "[MEM] startup: rss=") != NULL,
+              "log_mem writes '[MEM] startup: rss='");
+        CHECK(strstr(buf, " kB data=") != NULL,
+              "log_mem line contains ' kB data='");
+        unlink(path);
+    }
+
+    /* Rotation: an oversized log file is renamed to <path>.1. */
+    f = fopen(path, "wb");
+    CHECK(f != NULL, "can create oversized log file");
+    if (f) {
+        fseek(f, 2 * 1024 * 1024 + 1, SEEK_SET);
+        fputc('x', f);
+        fclose(f);
+        log_open(path);
+        log_warn("after rotate", 0);
+        log_close();
+        FILE *f1 = fopen(path1, "rb");
+        CHECK(f1 != NULL, "oversized log rotated to <path>.1");
+        if (f1) fclose(f1);
+        struct stat st;
+        CHECK(stat(path, &st) == 0 && st.st_size < 2 * 1024 * 1024,
+              "rotated log file is small again");
+        unlink(path);
+        unlink(path1);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void) {
     test_parse_color();
@@ -805,6 +904,7 @@ int main(void) {
     test_bar_autohide_allowed();
     test_render_icon_fit();
     test_icon_lookup_sizes();
+    test_log();
 
     printf("RESULT: %d passed, %d failed\n", n_pass, n_fail);
     return n_fail == 0 ? 0 : 1;

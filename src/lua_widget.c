@@ -40,17 +40,24 @@
  * panel.log(msg), panel.now() -> integer ms.
  */
 
+#include "log.h"
 #include "lua_widget.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <lua.h>
 #include <lualib.h>
 #include <lauxlib.h>
+#include <poll.h>
 #include <stdbool.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <cairo/cairo.h>
 #include <pango/pangocairo.h>
@@ -71,12 +78,26 @@
 #define LUA_DD_ITEM_H       26   /* clickable row height */
 #define LUA_DD_SEP_H        8    /* separator row height */
 #define LUA_EXEC_MAX        (64 * 1024) /* panel.exec stdout cap */
+#define LUA_WATCH_MAX       8    /* panel.watch() limit per widget */
+#define LUA_WATCH_BUF       512  /* partial-line buffer per watch */
+#define LUA_WATCH_RESPAWN_MS 2000 /* respawn delay after the child exits */
 
 typedef struct {
     char label[LUA_DROPDOWN_LINE];
     int ref;               /* luaL_ref of the callback, or LUA_NOREF */
     bool sep;              /* true = separator row (no callback) */
 } LuaDDItem;
+
+/* One panel.watch() child process per widget. */
+typedef struct {
+    int fd;                /* read end of the stdout pipe, -1 when dead */
+    pid_t pid;             /* child pid (SIGCHLD is SIG_IGN: auto-reaped) */
+    int ref;               /* luaL_ref of the Lua callback, or LUA_NOREF */
+    char *cmd;             /* strdup of the command string */
+    char buf[LUA_WATCH_BUF]; /* partial line not yet terminated by '\n' */
+    size_t len;            /* bytes in buf */
+    long long respawn_at;  /* render_now_ms() when a dead watch respawns */
+} LuaWatch;
 
 typedef struct {
     struct Bar *bar;
@@ -104,10 +125,25 @@ typedef struct {
     int dd_nitems;
     int dd_hover;              /* hovered clickable row, -1 = none */
     char dd_hover_bg[32];      /* row hover fill ([widget.lua.<name>] hover_bg) */
+    /* panel.watch() children (dynamic array, max LUA_WATCH_MAX entries) */
+    LuaWatch *watches;
+    int nwatches;
+    struct Widget *widget;     /* owning bar widget, for bar_redraw() */
 } LuaWidgetData;
 
 static lua_State *L = NULL;
 static Ipc *g_lua_ipc = NULL;
+static void refresh_text(LuaWidgetData *d); /* defined with the widget ops */
+/* Live widgets, so the main loop can map a ready watch pipe fd back to its
+ * owner. Widgets register on create and unregister on destroy. */
+#define LW_MAX_WIDGETS 32
+static LuaWidgetData *g_widgets[LW_MAX_WIDGETS];
+static int g_nwidgets;
+/* The widget whose module function is currently on the Lua stack: panel.watch()
+ * registers its pipe against this widget. Set around every Lua call into a
+ * module (init/text/icon/dropdown/click/scroll/dropdown item callbacks) and
+ * watch callbacks; NULL outside those calls. */
+static LuaWidgetData *g_current = NULL;
 
 void lua_widget_set_ipc(Ipc *ipc) { g_lua_ipc = ipc; }
 
@@ -136,7 +172,7 @@ static int l_panel_query(lua_State *ls) {
 
 static int l_panel_log(lua_State *ls) {
     const char *msg = luaL_checkstring(ls, 1);
-    fprintf(stderr, "lua: %s\n", msg);
+    log_warn("lua: %s\n", msg);
     return 0;
 }
 
@@ -150,13 +186,10 @@ static int l_panel_now(lua_State *ls) {
  * string. Returns nil on popen failure; never crashes or leaks fds. */
 static int l_panel_exec(lua_State *ls) {
     const char *cmd = luaL_checkstring(ls, 1);
-    char shell[8192];
-    if (snprintf(shell, sizeof(shell), "/bin/sh -c '%s'", cmd) >=
-        (int)sizeof(shell)) {
-        lua_pushnil(ls);
-        return 1;
-    }
-    FILE *fp = popen(shell, "r");
+    /* popen() already runs the command through /bin/sh -c; pass it verbatim
+     * so commands containing single quotes (e.g. playerctl --format
+     * '{{title}}|{{artist}}') keep working instead of breaking the quoting. */
+    FILE *fp = popen(cmd, "r");
     if (!fp) { lua_pushnil(ls); return 1; }
 
     char buf[LUA_EXEC_MAX + 1];
@@ -178,12 +211,232 @@ static int l_panel_exec(lua_State *ls) {
     return 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* panel.watch(cmd, callback) — event-driven child processes           */
+/* ------------------------------------------------------------------ */
+
+static void lw_log(const LuaWidgetData *d, const char *what, const char *err);
+
+static void lw_watch_kill(LuaWatch *w) {
+    if (w->pid > 0) kill(w->pid, SIGTERM);
+    w->pid = 0;
+}
+
+/* Spawn `/bin/sh -c cmd` with stdout connected to a pipe; the read end is
+ * stored in w (non-blocking). Returns false on pipe/fork failure. The child
+ * is auto-reaped (main sets SIGCHLD to SIG_IGN), never waitpid()ed. */
+static bool lw_watch_spawn(LuaWatch *w) {
+    int pfd[2];
+    if (pipe(pfd) < 0) {
+        log_warn("lua: watch: pipe() failed: %s\n", strerror(errno));
+        return false;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        log_warn("lua: watch: fork() failed: %s\n", strerror(errno));
+        close(pfd[0]);
+        close(pfd[1]);
+        return false;
+    }
+    if (pid == 0) {
+        /* Child: stdout -> write end, then exec the shell. */
+        close(pfd[0]);
+        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
+        close(pfd[1]);
+        execl("/bin/sh", "sh", "-c", w->cmd, (char *)NULL);
+        _exit(127);
+    }
+    /* Parent: keep the read end only. */
+    close(pfd[1]);
+    int flags = fcntl(pfd[0], F_GETFL, 0);
+    if (flags >= 0) fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
+    w->fd = pfd[0];
+    w->pid = pid;
+    w->len = 0;
+    w->respawn_at = 0;
+    return true;
+}
+
+/* panel.watch(cmd, callback) -> true | nil.
+ * Runs cmd as `/bin/sh -c <cmd>` with stdout piped back; callback is invoked
+ * with one line (string, no trailing '\n') per stdout line. The host refreshes
+ * the owning widget's text after each batch of lines. Must be called from a
+ * module function (g_current is set); returns nil otherwise. */
+static int l_panel_watch(lua_State *ls) {
+    const char *cmd = luaL_checkstring(ls, 1);
+    luaL_checktype(ls, 2, LUA_TFUNCTION);
+    LuaWidgetData *d = g_current;
+    if (!d) {
+        log_warn("lua: panel.watch() called outside a widget module\n");
+        lua_pushnil(ls);
+        return 1;
+    }
+    if (d->nwatches >= LUA_WATCH_MAX) {
+        log_warn("[lua] widget '%s': panel.watch(): too many watches (max %d)\n",
+                 d->name, LUA_WATCH_MAX);
+        lua_pushnil(ls);
+        return 1;
+    }
+    if (!d->watches) {
+        d->watches = calloc(LUA_WATCH_MAX, sizeof(LuaWatch));
+        if (!d->watches) {
+            log_warn("[lua] widget '%s': panel.watch(): out of memory\n", d->name);
+            lua_pushnil(ls);
+            return 1;
+        }
+    }
+    LuaWatch *w = &d->watches[d->nwatches];
+    w->fd = -1;
+    w->pid = 0;
+    w->ref = LUA_NOREF;
+    w->cmd = strdup(cmd);
+    w->len = 0;
+    w->respawn_at = 0;
+    if (!w->cmd) {
+        log_warn("[lua] widget '%s': panel.watch(): out of memory\n", d->name);
+        lua_pushnil(ls);
+        return 1;
+    }
+    w->ref = luaL_ref(ls, LUA_REGISTRYINDEX);
+    if (!lw_watch_spawn(w)) {
+        /* Keep the watch registered: it respawns lazily after ~2 s. */
+        luaL_unref(ls, LUA_REGISTRYINDEX, w->ref);
+        w->ref = LUA_NOREF;
+        free(w->cmd);
+        w->cmd = NULL;
+        d->nwatches--;
+        lua_pushnil(ls);
+        return 1;
+    }
+    d->nwatches++;
+    lua_pushboolean(ls, 1);
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Watch plumbing for the main loop (poll fds, line dispatch)          */
+/* ------------------------------------------------------------------ */
+
+static void lw_watch_refresh(LuaWidgetData *d) {
+    if (!d || d->broken) return;
+    /* g_current is already d while watch callbacks run (set in
+     * lua_widget_watch_handle), so a module that calls panel.watch() from a
+     * text callback keeps registering against the same widget. */
+    refresh_text(d);
+    if (d->widget) bar_redraw(d->widget->bar);
+}
+
+/* Close a dead pipe and schedule a lazy respawn. */
+static void lw_watch_mark_dead(LuaWatch *w) {
+    if (w->fd >= 0) close(w->fd);
+    w->fd = -1;
+    w->len = 0;
+    lw_watch_kill(w);
+    w->respawn_at = render_now_ms() + LUA_WATCH_RESPAWN_MS;
+}
+
+/* Invoke the stored callback for one complete line; errors are logged and
+ * do not stop the loop. */
+static void lw_watch_call(LuaWidgetData *d, LuaWatch *w,
+                          const char *line, size_t len) {
+    if (w->ref == LUA_NOREF || !L) return;
+    lua_State *ls = L;
+    lua_rawgeti(ls, LUA_REGISTRYINDEX, w->ref);
+    if (!lua_isfunction(ls, -1)) { lua_pop(ls, 1); return; }
+    lua_pushlstring(ls, line, len);
+    g_current = d; /* so panel.watch() inside the callback binds to this widget */
+    int rc = lua_pcall(ls, 1, 0, 0);
+    g_current = NULL;
+    if (rc != LUA_OK) {
+        const char *err = lua_tostring(ls, -1);
+        lua_pop(ls, 1);
+        lw_log(d, "watch callback", err);
+    }
+}
+
+/* Drain one ready watch pipe: read up to 4096 bytes, split into lines, call
+ * the callback per line, then refresh the widget once. */
+static void lw_watch_drain(LuaWidgetData *d, LuaWatch *w) {
+    bool dead = false;
+    bool any = false;
+    char buf[1024];
+    size_t total = 0;
+    while (total < 4096) {
+        ssize_t n = read(w->fd, buf, sizeof(buf));
+        if (n > 0) {
+            total += (size_t)n;
+            for (ssize_t i = 0; i < n; i++) {
+                char c = buf[i];
+                if (w->len < sizeof(w->buf) - 1)
+                    w->buf[w->len++] = c;
+                if (c == '\n') {
+                    w->buf[w->len] = '\0';
+                    lw_watch_call(d, w, w->buf, w->len ? w->len - 1 : 0);
+                    w->len = 0;
+                    any = true;
+                }
+            }
+            continue;
+        }
+        if (n == 0) { dead = true; break; }        /* EOF */
+        if (errno != EAGAIN && errno != EWOULDBLOCK) { dead = true; break; }
+        break;                                      /* would block: done */
+    }
+    if (dead) {
+        lw_watch_mark_dead(w);
+    } else if (any) {
+        lw_watch_refresh(d);
+    }
+}
+
+int lua_widget_watch_fds(struct pollfd *fds, int start, int max) {
+    if (!fds || max <= 0) return 0;
+    long long now = render_now_ms();
+    int added = 0;
+    for (int di = 0; di < g_nwidgets && added < max; di++) {
+        LuaWidgetData *d = g_widgets[di];
+        if (!d) continue;
+        for (int wi = 0; wi < d->nwatches && added < max; wi++) {
+            LuaWatch *w = &d->watches[wi];
+            if (w->fd < 0 && w->cmd && now >= w->respawn_at) {
+                if (lw_watch_spawn(w))
+                    log_info("[lua] watch respawned for widget '%s'\n",
+                             d->name);
+                else
+                    w->respawn_at = now + LUA_WATCH_RESPAWN_MS;
+            }
+            if (w->fd >= 0) {
+                fds[start + added].fd = w->fd;
+                fds[start + added].events = POLLIN;
+                fds[start + added].revents = 0;
+                added++;
+            }
+        }
+    }
+    return added;
+}
+
+void lua_widget_watch_handle(int fd, short revents) {
+    (void)revents; /* POLLIN/POLLHUP/POLLERR all funnel through read() */
+    for (int di = 0; di < g_nwidgets; di++) {
+        LuaWidgetData *d = g_widgets[di];
+        for (int wi = 0; wi < d->nwatches; wi++) {
+            LuaWatch *w = &d->watches[wi];
+            if (w->fd == fd) {
+                lw_watch_drain(d, w);
+                return;
+            }
+        }
+    }
+}
+
 static const luaL_Reg panel_funcs[] = {
     {"dispatch", l_panel_dispatch},
     {"query",    l_panel_query},
     {"exec",     l_panel_exec},
     {"log",      l_panel_log},
     {"now",      l_panel_now},
+    {"watch",    l_panel_watch},
     {NULL, NULL},
 };
 
@@ -279,12 +532,17 @@ void lua_widget_shutdown(void) {
 
 struct lua_State *lua_widget_state(void) { return L; }
 
+long lua_widget_memory_kb(void) {
+    if (!L) return 0;
+    return (long)lua_gc(L, LUA_GCCOUNT, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* Widget ops                                                          */
 /* ------------------------------------------------------------------ */
 
 static void lw_log(const LuaWidgetData *d, const char *what, const char *err) {
-    fprintf(stderr, "[lua] widget '%s': %s: %s\n", d->name, what,
+    log_warn("[lua] widget '%s': %s: %s\n", d->name, what,
             err && *err ? err : "error");
 }
 
@@ -317,7 +575,10 @@ static void refresh_text(LuaWidgetData *d) {
         return;
     }
     push_opts(ls, d);
-    if (lua_pcall(ls, 1, 1, 0) != LUA_OK) {
+    g_current = d;
+    int rc = lua_pcall(ls, 1, 1, 0);
+    g_current = NULL;
+    if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
         lua_pop(ls, 2);
         lw_log(d, "text", err);
@@ -349,7 +610,10 @@ static void refresh_icon(LuaWidgetData *d) {
         return;
     }
     push_opts(ls, d);
-    if (lua_pcall(ls, 1, 1, 0) != LUA_OK) {
+    g_current = d;
+    int rc = lua_pcall(ls, 1, 1, 0);
+    g_current = NULL;
+    if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
         lua_pop(ls, 2);
         lw_log(d, "icon", err);
@@ -397,7 +661,10 @@ static void refresh_dropdown(LuaWidgetData *d) {
     lua_getfield(ls, -1, "dropdown");
     if (!lua_isfunction(ls, -1)) { lua_pop(ls, 2); return; }
     push_opts(ls, d);
-    if (lua_pcall(ls, 1, 1, 0) != LUA_OK) {
+    g_current = d;
+    int rc = lua_pcall(ls, 1, 1, 0);
+    g_current = NULL;
+    if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
         lua_pop(ls, 2);
         lw_log(d, "dropdown", err);
@@ -524,7 +791,10 @@ static bool lw_click(struct Widget *w, uint32_t button, int x, int y) {
         lua_pushinteger(ls, x);
         lua_pushinteger(ls, y);
         push_opts(ls, d);
-        if (lua_pcall(ls, 4, 1, 0) != LUA_OK) {
+        g_current = d;
+        int rc = lua_pcall(ls, 4, 1, 0);
+        g_current = NULL;
+        if (rc != LUA_OK) {
             const char *err = lua_tostring(ls, -1);
             lua_pop(ls, 2);
             lw_log(d, "click", err);
@@ -561,7 +831,10 @@ static void lw_scroll(struct Widget *w, int axis, int delta) {
     if (!lua_isfunction(ls, -1)) { lua_pop(ls, 2); return; }
     lua_pushinteger(ls, delta);
     push_opts(ls, d);
-    if (lua_pcall(ls, 2, 0, 0) != LUA_OK) {
+    g_current = d;
+    int rc = lua_pcall(ls, 2, 0, 0);
+    g_current = NULL;
+    if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
         lua_pop(ls, 2);
         lw_log(d, "scroll", err);
@@ -684,13 +957,19 @@ static bool lw_dd_click(struct Widget *w, uint32_t button, int x, int y) {
     lua_State *ls = L;
     lua_rawgeti(ls, LUA_REGISTRYINDEX, it->ref);
     push_opts(ls, d);
-    if (lua_pcall(ls, 1, 0, 0) != LUA_OK) {
+    g_current = d;
+    int rc = lua_pcall(ls, 1, 0, 0);
+    g_current = NULL;
+    if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
         lua_pop(ls, 1);
         lw_log(d, "dropdown callback", err);
         return true; /* keep the menu alive; just no refresh */
     }
-    /* Re-fetch the menu so device lists/volume labels refresh live. */
+    /* Re-fetch the menu so device lists/volume labels refresh live, and
+     * refresh the bar text too: dropdown actions (e.g. volume +5%) change
+     * the value M.text() reports, and the bar should update immediately. */
+    refresh_text(d);
     refresh_dropdown(d);
     bar_redraw(w->bar);
     return true;
@@ -699,6 +978,27 @@ static bool lw_dd_click(struct Widget *w, uint32_t button, int x, int y) {
 static void lw_destroy(struct Widget *w) {
     LuaWidgetData *d = w->data;
     if (!d) return;
+    /* Unregister from the live-widget table first so the main loop can never
+     * hand a freed watch to a Lua callback. */
+    for (int i = 0; i < g_nwidgets; i++) {
+        if (g_widgets[i] == d) {
+            g_widgets[i] = g_widgets[g_nwidgets - 1];
+            g_widgets[g_nwidgets - 1] = NULL;
+            g_nwidgets--;
+            break;
+        }
+    }
+    for (int i = 0; i < d->nwatches; i++) {
+        LuaWatch *w = &d->watches[i];
+        if (w->fd >= 0) close(w->fd);
+        if (w->pid > 0) kill(w->pid, SIGTERM);
+        if (w->ref != LUA_NOREF && L)
+            luaL_unref(L, LUA_REGISTRYINDEX, w->ref);
+        free(w->cmd);
+    }
+    free(d->watches);
+    d->watches = NULL;
+    d->nwatches = 0;
     dd_unref_items(d);
     if (d->ref != LUA_NOREF && L) luaL_unref(L, LUA_REGISTRYINDEX, d->ref);
     free(d);
@@ -740,7 +1040,7 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
     if (!name || !name[0]) return NULL;
     char init_err[256] = "";
     if (!L && !lua_widget_init(cfg, init_err, sizeof(init_err))) {
-        fprintf(stderr, "[lua] widget '%s': %s\n", name, init_err);
+        log_warn("[lua] widget '%s': %s\n", name, init_err);
         return NULL;
     }
 
@@ -752,6 +1052,7 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
     snprintf(d->opt_type, sizeof(d->opt_type), "lua.%s", name);
     d->bar = bar;
     d->cfg = cfg;
+    d->widget = w; /* set before M.init() so panel.watch() can redraw */
     d->ref = LUA_NOREF;
     d->tick_ms = 1000;
     d->padding = 10;
@@ -769,22 +1070,26 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
 
     char err[256] = "";
     if (!load_module(d, err, sizeof(err))) {
-        fprintf(stderr, "[lua] widget '%s': %s\n", name, err);
+        log_warn("[lua] widget '%s': %s\n", name, err);
         free(d); free(w);
         return NULL;
     }
 
     lua_State *ls = L;
 
-    /* M.init(opts) — optional, called once. */
+    /* M.init(opts) — optional, called once. g_current is set so a module
+     * calling panel.watch() from init() registers against this widget. */
     lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
     lua_getfield(ls, -1, "init");
     if (lua_isfunction(ls, -1)) {
         push_opts(ls, d);
-        if (lua_pcall(ls, 1, 0, 0) != LUA_OK) {
+        g_current = d;
+        int rc = lua_pcall(ls, 1, 0, 0);
+        g_current = NULL;
+        if (rc != LUA_OK) {
             const char *e = lua_tostring(ls, -1);
             lua_pop(ls, 2);
-            fprintf(stderr, "[lua] widget '%s': init: %s\n", name,
+            log_warn("[lua] widget '%s': init: %s\n", name,
                     e ? e : "error");
             d->broken = true;
         } else {
@@ -798,7 +1103,10 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
     lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
     lua_getfield(ls, -1, "tick_ms");
     if (lua_isfunction(ls, -1)) {
-        if (lua_pcall(ls, 0, 1, 0) == LUA_OK && lua_isnumber(ls, -1)) {
+        g_current = d;
+        int rc = lua_pcall(ls, 0, 1, 0);
+        g_current = NULL;
+        if (rc == LUA_OK && lua_isnumber(ls, -1)) {
             int t = (int)lua_tointeger(ls, -1);
             if (t < 100) t = 100;
             if (t > 60000) t = 60000;
@@ -827,5 +1135,14 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
         .destroy = lw_destroy,
     };
     w->ops = &ops;
+
+    /* Register in the live-widget table so the main loop can map a ready
+     * watch pipe fd back to this widget. */
+    if (g_nwidgets < LW_MAX_WIDGETS) {
+        g_widgets[g_nwidgets++] = d;
+    } else {
+        log_warn("[lua] widget '%s': too many lua widgets (max %d), "
+                 "panel.watch() polling disabled\n", name, LW_MAX_WIDGETS);
+    }
     return w;
 }

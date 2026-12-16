@@ -51,20 +51,37 @@ local function set_canned(pattern, output)
     canned[pattern] = output
 end
 
+-- panel.watch() registrations (cmd + callback), filled by M.init() calls.
+local watches = {}
+
+local function reset_watches()
+    for i = #watches, 1, -1 do watches[i] = nil end
+end
+
 panel = {
     exec = function(cmd)
         exec_calls[#exec_calls + 1] = cmd
+        -- Longest matching pattern wins, so per-player patterns like
+        -- "playerctl -p 'firefox.instance_1_2599' status" are not shadowed
+        -- by a generic "playerctl status" entry.
+        local best_pat, best_out
         for pat, out in pairs(canned) do
-            if cmd:find(pat, 1, true) then
-                return out
+            if #pat > (best_pat and #best_pat or -1)
+               and cmd:find(pat, 1, true) then
+                best_pat, best_out = pat, out
             end
         end
+        if best_pat then return best_out end
         return ""
     end,
     log = function(msg) end,
     now = function() return os.clock() * 1000 end,
     dispatch = function(cmd) return true end,
     query = function(cmd) return "" end,
+    watch = function(cmd, cb)
+        watches[#watches + 1] = { cmd = cmd, cb = cb }
+        return true
+    end,
     BTN_LEFT = 0x110,
     BTN_RIGHT = 0x111,
     BTN_MIDDLE = 0x112,
@@ -212,6 +229,29 @@ for _, name in ipairs(modules) do
 end
 
 -- --------------------------------------------------------------------
+-- Generic M.init() contract: every module with M.init must run without
+-- error and (when it registers watches) record them in the stub.
+-- --------------------------------------------------------------------
+
+for _, name in ipairs(modules) do
+    local M = loaded[name]
+    if M and type(M.init) == "function" then
+        reset_watches()
+        local ok, err = pcall(M.init, {})
+        check(ok, "%s: M.init({}) runs without error%s",
+              name, ok and "" or (": " .. tostring(err)))
+        if ok then
+            local n = #watches
+            if n > 0 then
+                pass("%s: M.init registered %d watch(es)", name, n)
+            else
+                pass("%s: M.init({}) registered no watches (ok)", name)
+            end
+        end
+    end
+end
+
+-- --------------------------------------------------------------------
 -- audio / audio_mic: canned pactl output.
 -- --------------------------------------------------------------------
 
@@ -286,6 +326,73 @@ do
         check(mic.icon({ show_icon = true }) == "mic_mute",
               "audio_mic: M.icon returns 'mic_mute' when muted")
         set_canned("get-source-mute", "Mute: no\n")
+    end
+
+    -- Watch registration + scroll volume steps.
+    if audio and type(audio.init) == "function" then
+        reset_watches()
+        audio.init({})
+        local found = false
+        for _, w in ipairs(watches) do
+            if w.cmd:find("pactl subscribe", 1, true) then found = true end
+        end
+        check(found, "audio: M.init registers a 'pactl subscribe' watch")
+
+        local before = #exec_calls
+        audio.scroll(1, {})
+        local saw_up = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("pactl set-sink-volume", 1, true)
+               and exec_calls[i]:find("+5%", 1, true) then
+                saw_up = true
+            end
+        end
+        check(saw_up, "audio: scroll(1) (up) issues 'pactl set-sink-volume +5%%'")
+
+        before = #exec_calls
+        audio.scroll(-1, {})
+        local saw_down = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("pactl set-sink-volume", 1, true)
+               and exec_calls[i]:find("-5%", 1, true) then
+                saw_down = true
+            end
+        end
+        check(saw_down, "audio: scroll(-1) (down) issues 'pactl set-sink-volume -5%%'")
+    end
+
+    if mic and type(mic.init) == "function" then
+        reset_watches()
+        mic.init({})
+        local found = false
+        for _, w in ipairs(watches) do
+            if w.cmd:find("pactl subscribe", 1, true) then found = true end
+        end
+        check(found, "audio_mic: M.init registers a 'pactl subscribe' watch")
+
+        local before = #exec_calls
+        mic.scroll(1, {})
+        local saw_up = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("pactl set-source-volume", 1, true)
+               and exec_calls[i]:find("+5%", 1, true) then
+                saw_up = true
+            end
+        end
+        check(saw_up,
+              "audio_mic: scroll(1) (up) issues 'pactl set-source-volume +5%%'")
+
+        before = #exec_calls
+        mic.scroll(-1, {})
+        local saw_down = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("pactl set-source-volume", 1, true)
+               and exec_calls[i]:find("-5%", 1, true) then
+                saw_down = true
+            end
+        end
+        check(saw_down,
+              "audio_mic: scroll(-1) (down) issues 'pactl set-source-volume -5%%'")
     end
 end
 
@@ -393,63 +500,128 @@ if net then
     check(net.text({}) == "offline",
           "network (offline): M.text == 'offline' (got: %s)",
           tostring(net.text({})))
+
+    if type(net.init) == "function" then
+        reset_watches()
+        net.init({})
+        local found = false
+        for _, w in ipairs(watches) do
+            if w.cmd:find("nmcli monitor", 1, true) then found = true end
+        end
+        check(found, "network: M.init registers an 'nmcli monitor' watch")
+    end
 end
 
 -- --------------------------------------------------------------------
 -- mpris: canned playerctl / gdbus output.
 -- --------------------------------------------------------------------
 
--- The stub matches by substring, so patterns must not collide with the
--- playerctl commands the module issues.
+-- The stub matches by substring (longest pattern wins), so patterns must
+-- not collide with the playerctl commands the module issues.
+
+-- Canned output for a two-player bus: chromium Stopped, firefox Playing.
+local function set_two_players()
+    set_canned("playerctl -l",
+        "chromium.instance4630\nfirefox.instance_1_2599\n")
+    set_canned("playerctl -p 'chromium.instance4630' status", "Stopped\n")
+    set_canned("playerctl -p 'firefox.instance_1_2599' status", "Playing\n")
+    set_canned("playerctl -p 'firefox.instance_1_2599' metadata",
+        "Some Video|Channel\n")
+end
+
+-- Restore the empty-bus state used by the later generic checks.
+local function set_no_players()
+    set_canned("playerctl -l", "")
+    set_canned("ListNames", "")
+    set_canned("PlaybackStatus", "")
+    set_canned("Metadata", "")
+end
+
 do
     local mpris = loaded["mpris"]
     if mpris then
         -- Nothing playing, no players on the bus.
-        set_canned("playerctl status", "")
-        set_canned("ListNames", "")
+        set_no_players()
         check(mpris.text({}) == "Nothing playing",
               "mpris (empty): M.text == 'Nothing playing' (got: %s)",
               tostring(mpris.text({})))
 
-        -- playerctl path: Playing + metadata.
-        set_canned("playerctl status", "Playing\n")
-        set_canned("playerctl metadata", "Song Title|Some Artist\n")
+        -- Two players: the default (first) player is Stopped while another
+        -- is Playing — the widget must show the active one.
+        set_two_players()
         local ok, s = pcall(mpris.text, {})
-        check(ok and s:find("Song Title", 1, true) ~= nil
-              and s:find("Some Artist", 1, true) ~= nil,
-              "mpris (playerctl): M.text contains title and artist (got: %s)",
+        check(ok and s:find("Some Video", 1, true) ~= nil,
+              "mpris (two players): M.text shows the Playing player's title "
+              .. "(got: %s)", ok and tostring(s) or "<error>")
+        check(mpris.icon({ show_icon = true }) == "play",
+              "mpris (two players): M.icon == 'play' (got: %s)",
+              tostring(mpris.icon({ show_icon = true })))
+        local ok2, dd = pcall(mpris.dropdown, {})
+        check(ok2 and type(dd) == "table" and type(dd.title) == "string"
+              and dd.title:find("firefox", 1, true) ~= nil,
+              "mpris (two players): dropdown title contains 'firefox' "
+              .. "(got: %s)", ok2 and tostring(dd and dd.title) or "<error>")
+
+        -- Paused scenario: the active player is Paused -> pause icon.
+        set_canned("playerctl -p 'firefox.instance_1_2599' status",
+            "Paused\n")
+        check(mpris.icon({ show_icon = true }) == "pause",
+              "mpris (paused): M.icon == 'pause' (got: %s)",
+              tostring(mpris.icon({ show_icon = true })))
+
+        -- Yandex Music case: long Cyrillic title, empty artist.
+        set_canned("playerctl -p 'firefox.instance_1_2599' metadata",
+            "Яндекс Музыка — собираем музыку и подкасты для вас|\n")
+        set_canned("playerctl -p 'firefox.instance_1_2599' status",
+            "Playing\n")
+        ok, s = pcall(mpris.text, {})
+        check(ok and s:find("Яндекс Музыка", 1, true) ~= nil,
+              "mpris (yandex): M.text contains the title (got: %s)",
               ok and tostring(s) or "<error>")
-        check(ok and #s <= 28,
-              "mpris (playerctl): M.text truncated to max_chars 28 (len: %d)",
-              ok and #s or -1)
+        check(ok and s ~= "Nothing playing",
+              "mpris (yandex): M.text is not 'Nothing playing'")
+        check(ok and #s <= 31,
+              "mpris (yandex): M.text truncated to max_chars 28 + ellipsis "
+              .. "(len: %d)", ok and #s or -1)
+        check(ok and s:sub(-3) == "…",
+              "mpris (yandex): truncated title ends with an ellipsis")
 
-        -- Left click toggles play/pause.
-        local before = #exec_calls
-        mpris.click(0x110, 0, 0, {})
-        local saw_toggle = false
-        for i = before + 1, #exec_calls do
-            if exec_calls[i]:find("playerctl play%-pause", 1, false) then
-                saw_toggle = true
-                break
+        -- Explicit player selection: opts.player picks that player even
+        -- when it is listed first and Stopped.
+        set_two_players()
+        ok, s = pcall(mpris.text, { player = "firefox.instance_1_2599" })
+        check(ok and s:find("Some Video", 1, true) ~= nil,
+              "mpris (explicit player): opts.player honoured (got: %s)",
+              ok and tostring(s) or "<error>")
+
+        -- Dropdown switch: choosing a player makes M.text reflect it.
+        set_two_players()
+        ok2, dd = pcall(mpris.dropdown, {})
+        local switch_cb
+        if ok2 and type(dd) == "table" and type(dd.items) == "table" then
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and type(row.label) == "string"
+                   and row.label:find("Switch to chromium", 1, true) then
+                    switch_cb = row.callback
+                end
             end
         end
-        check(saw_toggle,
-              "mpris (click): left click issues 'playerctl play-pause'")
-
-        -- Scroll up -> next.
-        before = #exec_calls
-        mpris.scroll(1, {})
-        local saw_next = false
-        for i = before + 1, #exec_calls do
-            if exec_calls[i]:find("playerctl next", 1, true) then
-                saw_next = true
-                break
-            end
+        check(switch_cb ~= nil,
+              "mpris: dropdown lists detected player 'chromium'")
+        if switch_cb then
+            local ok3 = pcall(switch_cb)
+            check(ok3, "mpris: switch callback runs without error")
+            -- After switching to the Stopped player, refresh() falls back
+            -- to the active (Playing) one instead of showing nothing.
+            ok, s = pcall(mpris.text, {})
+            check(ok and s:find("Some Video", 1, true) ~= nil,
+                  "mpris (switch): stopped preferred player falls back to "
+                  .. "the active one (got: %s)",
+                  ok and tostring(s) or "<error>")
         end
-        check(saw_next, "mpris (scroll): delta>0 issues 'playerctl next'")
 
         -- gdbus fallback: no playerctl, one MPRIS player, Paused.
-        set_canned("playerctl status", "")
+        set_canned("playerctl -l", "")
         set_canned("ListNames",
             "(['org.freedesktop.DBus', 'org.mpris.MediaPlayer2.vlc'])\n")
         set_canned("PlaybackStatus", "('Paused',)\n")
@@ -464,7 +636,7 @@ do
               tostring(mpris.icon({ show_icon = true })))
 
         -- Dropdown: well-formed rows, callbacks run without error.
-        local ok2, dd = pcall(mpris.dropdown, {})
+        ok2, dd = pcall(mpris.dropdown, {})
         check(ok2 and type(dd) == "table" and type(dd.items) == "table"
               and #dd.items >= 5,
               "mpris: dropdown has control/player/stop rows")
@@ -480,7 +652,7 @@ do
         end
 
         -- No players at all -> placeholder row.
-        set_canned("ListNames", "")
+        set_no_players()
         ok2, dd = pcall(mpris.dropdown, {})
         local has_placeholder = false
         if ok2 and type(dd) == "table" and type(dd.items) == "table" then
@@ -494,10 +666,70 @@ do
               "mpris (no players): dropdown shows 'No media player running'")
 
         -- Restore empty state for later generic checks.
-        set_canned("playerctl status", "")
-        set_canned("ListNames", "")
-        set_canned("PlaybackStatus", "")
-        set_canned("Metadata", "")
+        set_no_players()
+    end
+end
+
+-- mpris: watch registration, click/scroll commands.
+do
+    local mpris = loaded["mpris"]
+    if mpris then
+        if type(mpris.init) == "function" then
+            reset_watches()
+            mpris.init({})
+            local found = false
+            for _, w in ipairs(watches) do
+                if w.cmd:find("playerctl", 1, true)
+                   and (w.cmd:find("follow", 1, true)
+                        or w.cmd:find("-F", 1, true)) then
+                    found = true
+                end
+            end
+            check(found, "mpris: M.init registers a playerctl follow watch")
+
+            -- The watch callback must not error.
+            local cb_ok = true
+            for _, w in ipairs(watches) do
+                if w.cmd:find("playerctl", 1, true) and type(w.cb) == "function" then
+                    local ok2, err2 = pcall(w.cb, "Playing")
+                    if not ok2 then cb_ok = false end
+                end
+            end
+            check(cb_ok, "mpris: watch callback('Playing') runs without error")
+        end
+
+        -- Two-player bus so click/scroll have an active player to control.
+        set_two_players()
+
+        -- Left click toggles play/pause on the active player.
+        local before = #exec_calls
+        mpris.click(0x110, 0, 0, {})
+        local saw_toggle = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("playerctl %-p 'firefox.instance_1_2599' play%-pause", 1, false) then
+                saw_toggle = true
+                break
+            end
+        end
+        check(saw_toggle,
+              "mpris (click): left click issues "
+              .. "'playerctl -p <active> play-pause'")
+
+        -- Scroll up -> next on the active player.
+        before = #exec_calls
+        mpris.scroll(1, {})
+        local saw_next = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("playerctl %-p 'firefox.instance_1_2599' next", 1, false) then
+                saw_next = true
+                break
+            end
+        end
+        check(saw_next,
+              "mpris (scroll): delta>0 issues 'playerctl -p <active> next'")
+
+        -- Restore empty state for later generic checks.
+        set_no_players()
     end
 end
 
@@ -584,6 +816,143 @@ do
         end
         check(ok and has_placeholder,
               "launcher (no favorites): dropdown shows placeholder row")
+    end
+end
+
+-- --------------------------------------------------------------------
+-- hello: dropdown contract + click rotation.
+-- --------------------------------------------------------------------
+
+do
+    local hello = loaded["hello"]
+    if hello then
+        if type(hello.dropdown) == "function" then
+            local ok, dd = pcall(hello.dropdown, {})
+            check(ok and type(dd) == "table"
+                  and type(dd.width) == "number" and dd.width > 0
+                  and type(dd.lines) == "table" and #dd.lines > 0,
+                  "hello: M.dropdown({}) returns width > 0 and lines")
+        else
+            fail("hello: M.dropdown missing")
+        end
+
+        -- Click rotation still works.
+        local before = hello.text({})
+        local ret = hello.click(0x110, 0, 0, {})
+        local after = hello.text({})
+        check(ret == true and after ~= before,
+              "hello (click): left click rotates the greeting")
+        check(hello.click(0x111, 0, 0, {}) == false,
+              "hello (click): right click returns false")
+    end
+end
+
+-- --------------------------------------------------------------------
+-- pomodoro: time-based countdown with a fake panel.now().
+-- --------------------------------------------------------------------
+
+do
+    local pomo = loaded["pomodoro"]
+    if pomo then
+        local real_now = panel.now
+        local clock = 0
+        panel.now = function() return clock end
+
+        -- Start the timer.
+        pomo.click(0x110, 0, 0, {})
+
+        -- Rendering must not drive the countdown.
+        local stable = true
+        for _ = 1, 20 do
+            if pomo.text({}) ~= "pomodoro 25:00" then stable = false break end
+        end
+        check(stable,
+              "pomodoro: 20 renders at t=0 keep 'pomodoro 25:00'")
+
+        clock = 1000
+        check(pomo.text({}) == "pomodoro 24:59",
+              "pomodoro: +1s -> 'pomodoro 24:59' (got: %s)",
+              tostring(pomo.text({})))
+
+        clock = 5000
+        check(pomo.text({}) == "pomodoro 24:55",
+              "pomodoro: +4s more -> 'pomodoro 24:55' (got: %s)",
+              tostring(pomo.text({})))
+
+        -- Pause freezes the countdown.
+        pomo.click(0x110, 0, 0, {})
+        check(pomo.text({}) == "pomodoro paused 24:55",
+              "pomodoro: paused shows 'pomodoro paused 24:55' (got: %s)",
+              tostring(pomo.text({})))
+        clock = 60000
+        check(pomo.text({}) == "pomodoro paused 24:55",
+              "pomodoro: time passing while paused does not decrement")
+
+        panel.now = real_now
+    end
+end
+
+-- --------------------------------------------------------------------
+-- launcher: custom launcher options.
+-- --------------------------------------------------------------------
+
+do
+    local launcher = loaded["launcher"]
+    if launcher then
+        local function ran(from, cmd_fragment)
+            for i = from + 1, #exec_calls do
+                if exec_calls[i]:find(cmd_fragment, 1, false) then
+                    return true
+                end
+            end
+            return false
+        end
+
+        -- Default click still runs rofi.
+        local before = #exec_calls
+        launcher.click(0x110, 0, 0, {})
+        check(ran(before, "rofi %-show drun"),
+              "launcher (click): default command is 'rofi -show drun'")
+
+        -- opts.launcher.
+        before = #exec_calls
+        launcher.click(0x110, 0, 0, { launcher = "tablonch" })
+        check(ran(before, "setsid tablonch"),
+              "launcher (click): opts.launcher runs 'setsid tablonch'")
+
+        -- opts.launcher + opts.launcher_args.
+        before = #exec_calls
+        launcher.click(0x110, 0, 0,
+                       { launcher = "tablonch", launcher_args = "-x" })
+        check(ran(before, "setsid tablonch %-x"),
+              "launcher (click): launcher_args appended -> 'setsid tablonch -x'")
+
+        -- opts.cmd wins over opts.launcher.
+        before = #exec_calls
+        launcher.click(0x110, 0, 0,
+                       { cmd = "fuzzel", launcher = "tablonch" })
+        check(ran(before, "setsid fuzzel"),
+              "launcher (click): opts.cmd takes precedence over opts.launcher")
+
+        -- Dropdown "All applications" row honours opts.launcher.
+        local ok, dd = pcall(launcher.dropdown, { launcher = "tablonch" })
+        local all_cb
+        if ok and type(dd) == "table" and type(dd.items) == "table" then
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and row.label == "All applications" then
+                    all_cb = row.callback
+                end
+            end
+        end
+        check(all_cb ~= nil,
+              "launcher: dropdown has an 'All applications' row")
+        if all_cb then
+            before = #exec_calls
+            local cb_ok = pcall(all_cb)
+            check(cb_ok and ran(before, "setsid tablonch"),
+                  "launcher (dropdown): 'All applications' runs the "
+                  .. "configured launcher")
+        end
     end
 end
 

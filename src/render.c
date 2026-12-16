@@ -1,5 +1,6 @@
 /* render.c — drawing helpers, image loading, clock helpers. */
 
+#include "log.h"
 #include "render.h"
 
 #include "theme.h"
@@ -164,7 +165,7 @@ cairo_surface_t *render_image_load(const char *path, int target_w, int target_h,
     GError *err = NULL;
     GdkPixbuf *pb = gdk_pixbuf_new_from_file(path, &err);
     if (!pb) {
-        if (err) { fprintf(stderr, "render: %s: %s\n", path, err->message); g_error_free(err); }
+        if (err) { log_warn("render: %s: %s\n", path, err->message); g_error_free(err); }
         return NULL;
     }
     int sw = gdk_pixbuf_get_width(pb);

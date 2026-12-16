@@ -386,6 +386,13 @@ int icon_available(const char *name, int size) {
     return icon_lookup(name, size) != NULL;
 }
 
+int icon_cache_count(void) {
+    int n = 0;
+    for (int i = 0; i < ncache; i++)
+        if (cache[i].key[0] && cache[i].surface) n++;
+    return n;
+}
+
 /* ------------------------------------------------------------------ */
 /* Named icon files (icons-path and bundled default icons)            */
 /* ------------------------------------------------------------------ */

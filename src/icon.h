@@ -13,6 +13,10 @@ cairo_surface_t *icon_lookup(const char *name, int size);
 /* True when an icon is available for name/size (cheap, uses icon_lookup). */
 int icon_available(const char *name, int size);
 
+/* Number of valid entries currently in the icon cache (used for memory
+ * reports). */
+int icon_cache_count(void);
+
 /* Resolve the icon of an application window: tries the app id and title as
  * theme icons, then a matching .desktop entry's Icon=, then Steam library
  * artwork, and finally the generic application icon. Returns a cached

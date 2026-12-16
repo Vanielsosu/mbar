@@ -17,6 +17,8 @@ main.c                  event loop (wl fd + dbus fds + IPC watch fds + timers)
 │   └── widgets/*.c     taglist, taskbar, clock, date, weather, sysmon, tray,
 │                       notifications, caffeine, lua:<name>
 ├── config.c/.h         TOML parser for [general]/[bar-N]/[widget.*] etc.
+├── log.c/.h            optional --log file logging: timestamped [WARN]/[INFO]/
+│                       [MEM] lines, 2 MiB rotation to <file>.1
 ├── render.c/.h         cairo/pango drawing helpers + gdk-pixbuf loading
 ├── theme.c/.h          GTK/Qt palette extraction + colour tokens
 ├── icon.c/.h           icon theme + .desktop + Steam artwork resolution

@@ -15,12 +15,20 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
 - **Multiple bars** (`[bar-N]`), each with its own monitor, position, height,
   layer, colours and widget set. Run a bar on every output or one per monitor.
   Optional hover pill behind interactive widgets (`hover`, `hover_bg`,
-  `hover_radius`) and inner edge borders (`border_top`, `border_bottom`,
-  `border_color`, `border_width`).
+  `hover_radius`, inset with `hover_margin_x` / `hover_margin_y`), active pill
+  insets (`pill_margin_x` / `pill_margin_y`) and inner edge borders
+  (`border_top`, `border_bottom`, `border_color`, `border_width`).
 - **Event-driven updates**: tags, clients and keyboard layout arrive from the
   compositor's `watch all-monitors`, `watch all-clients` and `watch
-  keyboardlayout` streams; polling (`refresh_interval_ms`, keyboard
-  `interval_ms`) is only the fallback when a stream is unavailable.
+  keyboardlayout` streams; Lua widgets can watch helper commands with
+  `panel.watch` (audio `pactl subscribe`, network `nmcli monitor`, MPRIS
+  `playerctl -F status`). Polling (`refresh_interval_ms`, keyboard
+  `interval_ms`, Lua `tick_ms`) is only the fallback when a stream is
+  unavailable.
+- **Diagnostics**: `mbar --log FILE` writes timestamped `[WARN]`, `[INFO]` and
+  `[MEM]` lines (startup and shutdown entries, memory every 30 minutes,
+  `SIGUSR1` for an immediate report, icon-cache/Lua memory line, 2 MiB
+  rotation).
 - **Tag list** reads tag state from the compositor (no `count` option),
   supports tag subsets, left/right click and scroll, hover highlighting, and
   optional `underline` / `border` decorations on the active tag.
@@ -33,8 +41,9 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
 - **System tray** (StatusNotifierItem host), with icon and menu activation.
   SNI pixmaps are scaled, premultiplied and centred; the item under the pointer
   is highlighted.
-- **Notifications**: optional built-in notification server, popup toasts and a
-  notification-centre drop-down.
+- **Notifications**: optional built-in notification server, popup toasts with
+  32 px icons (circular avatars for `image-data` icons) and a
+  notification-centre drop-down with 28 px avatars and two-line body previews.
 - **Wallpaper engine** with per-monitor folders and frame-synced transitions.
 - **Autohide** per bar — stays visible while a drop-down is open or the pointer
   is in it; the clock ticks on wall-clock minute boundaries.
@@ -44,11 +53,13 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
   icon set ships in `icons/` and `/usr/share/mbar/icons/` (caffeine, keyboard,
   wifi, ethernet, offline, bell, volume, mute, mic, mic_mute, app, play, pause,
   launcher, power).
-- **Lua widgets** for anything else — text, `panel.exec` shell calls and
-  interactive drop-down menus with per-item callbacks (rows highlight on hover,
-  configurable with `hover_bg`). Bundled examples cover audio, NetworkManager,
-  MPRIS media controls (`mpris.lua`), an application launcher
-  (`launcher.lua`) and a power/session menu (`power.lua`).
+- **Lua widgets** for anything else — text, `panel.exec` shell calls, event
+  watches via `panel.watch(cmd, callback)` and interactive drop-down menus with
+  per-item callbacks (rows highlight on hover, configurable with `hover_bg`).
+  Bundled examples cover audio, NetworkManager, MPRIS media controls
+  (`mpris.lua`), an application launcher (`launcher.lua`) and a power/session
+  menu (`power.lua`); every bundled module has its own page under
+  [Lua Widgets](Lua-Widgets.md).
 
 ## Documentation pages
 

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include <linux/input.h>
+#include <math.h>
 #include <wayland-client-protocol.h>
 
 #include "notify.h"
@@ -29,6 +30,8 @@ typedef struct {
     char summary[256];
     char body[1024];
     int urgency;
+    cairo_surface_t *icon; /* owned copy of the notification icon, or NULL */
+    bool icon_round;       /* raw image-data icon: draw clipped to a circle */
 } TSlot;
 
 struct Toast {
@@ -86,6 +89,20 @@ static void slot_render(Toast *t, TSlot *slot) {
     cairo_restore(cr);
 
     int x = 14;
+    if (slot->icon) {
+        int ix = 12;
+        int iy = (h - 32) / 2;
+        if (slot->icon_round) {
+            cairo_save(cr);
+            cairo_arc(cr, ix + 16, iy + 16, 16, 0, 2 * M_PI);
+            cairo_clip(cr);
+            render_icon_fit(cr, slot->icon, ix, iy, 32, 32);
+            cairo_restore(cr);
+        } else {
+            render_icon_fit(cr, slot->icon, ix, iy, 32, 32);
+        }
+        x = 54;
+    }
     int tw = w - x - 12;
     draw_text(cr, layout, slot->app[0] ? slot->app : "notification", x, 8, tw,
               18, "#8a8a8a", false);
@@ -149,6 +166,11 @@ Toast *toast_init(const Config *cfg, Wl *wl) {
 
 static void slot_destroy(Toast *t, TSlot *slot) {
     (void)t;
+    if (slot->icon) {
+        cairo_surface_destroy(slot->icon);
+        slot->icon = NULL;
+    }
+    slot->icon_round = false;
     if (slot->surface) wayland_surface_destroy(slot->surface);
     slot->surface = NULL;
     slot->id = -1;
@@ -186,6 +208,27 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
     snprintf(slot->summary, sizeof(slot->summary), "%s", nt->summary);
     snprintf(slot->body, sizeof(slot->body), "%s", nt->body);
     slot->urgency = nt->urgency;
+
+    /* Own a copy of the notification icon: the cached surface belongs to the
+     * Notify history and can be dropped while the toast is still visible. */
+    slot->icon = NULL;
+    slot->icon_round = false;
+    Notify *n = notify_global();
+    cairo_surface_t *src = n ? notify_notification_icon(n, nt) : NULL;
+    if (src) {
+        int iw = cairo_image_surface_get_width(src);
+        int ih = cairo_image_surface_get_height(src);
+        if (iw > 0 && ih > 0) {
+            cairo_surface_t *copy = cairo_image_surface_create(
+                CAIRO_FORMAT_ARGB32, iw, ih);
+            cairo_t *cr = cairo_create(copy);
+            cairo_set_source_surface(cr, src, 0, 0);
+            cairo_paint(cr);
+            cairo_destroy(cr);
+            slot->icon = copy;
+            slot->icon_round = (nt->icon_data != NULL);
+        }
+    }
 
     int width = t->cfg->toast.width > 0 ? t->cfg->toast.width : TOAST_W;
     bool bottom = strncmp(t->cfg->toast.position, "bottom", 6) == 0;

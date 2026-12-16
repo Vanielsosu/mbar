@@ -1,5 +1,6 @@
 /* tray.c widget — StatusNotifierItem icons and dbusmenu drop-downs. */
 
+#include "log.h"
 #include <linux/input.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,12 +19,12 @@
 /* Debug logging: only when MBAR_DEBUG is set in the environment. */
 static void tw_dbg(const char *fmt, ...) {
     if (!getenv("MBAR_DEBUG")) return;
+    char msg[512];
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "[trayw] ");
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    log_warn("[trayw] %s", msg);
 }
 
 typedef struct {

@@ -1,5 +1,6 @@
 /* config.c — tiny TOML-subset parser for mbar. */
 
+#include "log.h"
 #include "config.h"
 
 #include <ctype.h>
@@ -116,6 +117,10 @@ static void bar_defaults(BarCfg *b, int idx) {
     b->hover_set = false;
     set_str(b->hover_bg, sizeof(b->hover_bg), "#ffffff12");
     b->hover_radius = 4;
+    b->hover_margin_x = 0;
+    b->hover_margin_y = 0;
+    b->pill_margin_x = 0;
+    b->pill_margin_y = 0;
     b->border_top = false;
     b->border_bottom = false;
     set_str(b->border_color, sizeof(b->border_color), "#ffffff20");
@@ -205,7 +210,7 @@ static void widget_put(WidgetTypeCfg *w, const char *key, const char *val) {
 /* ------------------------------------------------------------------ */
 
 static void warn_ignored(const char *section, const char *key) {
-    fprintf(stderr, "config: warning: unknown/deprecated key %s.%s ignored\n",
+    log_warn("config: warning: unknown/deprecated key %s.%s ignored\n",
             section, key);
 }
 
@@ -222,7 +227,7 @@ static void general_set(Config *cfg, const char *key, const char *val) {
             !strcmp(val, "gtk") || !strcmp(val, "qt"))
             set_str(cfg->theme, sizeof(cfg->theme), val);
         else {
-            fprintf(stderr, "config: warning: [general] theme must be "
+            log_warn("config: warning: [general] theme must be "
                             "none|auto|gtk|qt, using none\n");
             set_str(cfg->theme, sizeof(cfg->theme), "none");
         }
@@ -247,6 +252,10 @@ static void bar_set(BarCfg *b, const char *section, const char *key, const char 
     else if (strcmp(key, "hover") == 0) { b->hover = parse_bool(val); b->hover_set = true; }
     else if (strcmp(key, "hover_bg") == 0) set_str(b->hover_bg, sizeof(b->hover_bg), val);
     else if (strcmp(key, "hover_radius") == 0) b->hover_radius = parse_int(val);
+    else if (strcmp(key, "hover_margin_x") == 0) b->hover_margin_x = parse_int(val);
+    else if (strcmp(key, "hover_margin_y") == 0) b->hover_margin_y = parse_int(val);
+    else if (strcmp(key, "pill_margin_x") == 0) b->pill_margin_x = parse_int(val);
+    else if (strcmp(key, "pill_margin_y") == 0) b->pill_margin_y = parse_int(val);
     else if (strcmp(key, "border_top") == 0) b->border_top = parse_bool(val);
     else if (strcmp(key, "border_bottom") == 0) b->border_bottom = parse_bool(val);
     else if (strcmp(key, "border_color") == 0) set_str(b->border_color, sizeof(b->border_color), val);
@@ -497,6 +506,22 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
         }
         if (b->hover_radius < 0 || b->hover_radius > 64) {
             snprintf(err, errlen, "[bar-%d] hover_radius must be 0..64", i + 1);
+            return false;
+        }
+        if (b->hover_margin_x < 0 || b->hover_margin_x > 32) {
+            snprintf(err, errlen, "[bar-%d] hover_margin_x must be 0..32", i + 1);
+            return false;
+        }
+        if (b->hover_margin_y < 0 || b->hover_margin_y > 32) {
+            snprintf(err, errlen, "[bar-%d] hover_margin_y must be 0..32", i + 1);
+            return false;
+        }
+        if (b->pill_margin_x < 0 || b->pill_margin_x > 32) {
+            snprintf(err, errlen, "[bar-%d] pill_margin_x must be 0..32", i + 1);
+            return false;
+        }
+        if (b->pill_margin_y < 0 || b->pill_margin_y > 32) {
+            snprintf(err, errlen, "[bar-%d] pill_margin_y must be 0..32", i + 1);
             return false;
         }
         if (b->border_width < 1 || b->border_width > 8) {

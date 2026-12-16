@@ -128,6 +128,7 @@ long long bar_next_deadline(Bar *bar, long long now_ms);
 /* State accessors (widget_int.h wraps these for widgets). */
 const BarState *bar_state(Bar *bar);
 const Config *bar_config(Bar *bar);
+const BarCfg *bar_bcfg(Bar *bar);
 Ipc *bar_ipc(Bar *bar);
 Wl *bar_wl(Bar *bar);
 WlSurface *bar_surface(Bar *bar);

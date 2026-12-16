@@ -10,6 +10,10 @@ local M = {}
 
 local SINK = "@DEFAULT_SINK@"
 
+-- Set when the host refreshes the widget after a `pactl subscribe` event
+-- line (panel.watch callback); M.text() then re-reads the sink state.
+local dirty = false
+
 -- Run a shell command and return trimmed stdout, or nil on failure.
 -- panel.exec is provided by the host (src/lua_widget.c); fall back to
 -- io.popen so the module also works in a bare lua5.3 interpreter.
@@ -74,6 +78,7 @@ end
 
 function M.text(opts)
     opts = opts or {}
+    dirty = false -- a refresh just happened (event or polling tick)
     local vol = sink_volume()
     if vol == nil then
         return opts.label or "no pactl"
@@ -98,6 +103,28 @@ end
 
 function M.tick_ms()
     return 1000
+end
+
+-- Event-driven refresh: the host runs `pactl subscribe` and calls this
+-- callback with one event line per change; M.text() re-reads the sink state
+-- on the next host refresh (triggered right after the callback).
+function M.on_event(line)
+    dirty = true
+end
+
+function M.init(opts)
+    -- Watch the PulseAudio/PipeWire event stream when the host provides
+    -- panel.watch; the polling tick_ms stays as a fallback.
+    if panel and panel.watch then
+        panel.watch("pactl subscribe", function(line) M.on_event(line) end)
+    end
+end
+
+function M.scroll(delta, opts)
+    -- Scroll up (delta > 0) raises the volume, scroll down lowers it.
+    local step = (delta and delta > 0) and "+5%" or "-5%"
+    run("pactl set-sink-volume " .. SINK .. " " .. step .. " 2>/dev/null")
+    dirty = true
 end
 
 function M.dropdown(opts)

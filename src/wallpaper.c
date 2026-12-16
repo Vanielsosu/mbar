@@ -1,6 +1,7 @@
 /* wallpaper.c — folder wallpapers with per-monitor config and frame-synced
  * fade / slide / wipe transitions. */
 
+#include "log.h"
 #include "wallpaper.h"
 
 #include <dirent.h>
@@ -74,7 +75,7 @@ static void load_files(WpMonitor *m) {
 
     DIR *dir = opendir(m->folder);
     if (!dir) {
-        fprintf(stderr, "wallpaper: cannot open folder %s\n", m->folder);
+        log_warn("wallpaper: cannot open folder %s\n", m->folder);
         return;
     }
     struct dirent *de;
@@ -408,7 +409,7 @@ Wallpaper *wallpaper_init(const Config *cfg, Wl *wl, char *err, size_t errlen) {
         };
         m->surface = wayland_surface_create(wl, &sc, &cb);
         if (m->surface) wp->nmon++;
-        else fprintf(stderr, "wallpaper: cannot create surface for %s\n", m->name);
+        else log_warn("wallpaper: cannot create surface for %s\n", m->name);
     }
     wp->active = wp->nmon > 0;
     if (!wp->active) {

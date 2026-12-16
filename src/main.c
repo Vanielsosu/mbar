@@ -12,6 +12,7 @@
 #include "config.h"
 #include "icon.h"
 #include "ipc.h"
+#include "log.h"
 #include "lua_widget.h"
 #include "notify.h"
 #include "toast.h"
@@ -22,10 +23,11 @@
 #include "wayland.h"
 #include "widgets/keyboard.h"
 
-#define VERSION "0.6.0"
+#define VERSION "0.6.1"
 #define MAX_PANEL_BARS 64
 
 static volatile sig_atomic_t running = 1;
+static volatile sig_atomic_t g_mem_requested = 0;
 
 struct Ctx {
     Bar *bars[MAX_PANEL_BARS];
@@ -35,6 +37,12 @@ struct Ctx {
 static void on_signal(int sig) {
     (void)sig;
     running = 0;
+}
+
+/* SIGUSR1: request an on-demand memory report from the main loop. */
+static void on_sigusr1(int sig) {
+    (void)sig;
+    g_mem_requested = 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -104,16 +112,17 @@ static void redraw_all(void *ud) {
 static IpcWatch *watch_open(const char *stream) {
     IpcWatch *w = ipc_watch_new(stream);
     if (!w)
-        fprintf(stderr, "mbar: warning: IPC watch '%s' unavailable, "
-                        "falling back to polling\n", stream);
+        log_warn("mbar: warning: IPC watch '%s' unavailable, "
+                 "falling back to polling\n", stream);
     return w;
 }
 
 static void usage(const char *argv0) {
-    printf("usage: %s [-c config.toml] [-p]\n", argv0);
+    printf("usage: %s [-c config.toml] [-p] [--log file]\n", argv0);
     printf("  -c FILE   path to configuration (default: $XDG_CONFIG_HOME/mbar/config.toml)\n");
     printf("  -p        validate configuration and exit\n");
     printf("  -v        print version\n");
+    printf("  --log FILE   write warnings and memory reports to FILE\n");
 }
 
 static const char *default_config(void) {
@@ -129,11 +138,14 @@ static const char *default_config(void) {
 
 int main(int argc, char **argv) {
     const char *config_path = NULL;
+    const char *log_path = NULL;
     bool check_only = false;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-c") && i + 1 < argc) config_path = argv[++i];
         else if (!strcmp(argv[i], "-p")) check_only = true;
+        else if (!strcmp(argv[i], "--log") && i + 1 < argc) log_path = argv[++i];
+        else if (!strncmp(argv[i], "--log=", 6)) log_path = argv[i] + 6;
         else if (!strcmp(argv[i], "-v") || !strcmp(argv[i], "--version")) {
             printf("mbar %s\n", VERSION);
             return 0;
@@ -141,18 +153,21 @@ int main(int argc, char **argv) {
             usage(argv[0]);
             return 0;
         } else {
-            fprintf(stderr, "mbar: unknown argument '%s'\n", argv[i]);
+            log_warn("mbar: unknown argument '%s'\n", argv[i]);
             usage(argv[0]);
             return 2;
         }
     }
     if (!config_path) config_path = default_config();
 
+    /* Open the log file early so config errors are logged too. */
+    if (log_path) log_open(log_path);
+
     ConfigStore store;
     Config cfg;
     char err[512];
     if (!config_load(&store, config_path, err, sizeof(err))) {
-        fprintf(stderr, "mbar: %s\n", err);
+        log_warn("mbar: %s\n", err);
         return 1;
     }
     cfg = store.cfg;
@@ -160,7 +175,7 @@ int main(int argc, char **argv) {
     theme_load(cfg.theme);
     if (check_only) {
         if (!config_validate(&cfg, err, sizeof(err))) {
-            fprintf(stderr, "mbar: %s\n", err);
+            log_warn("mbar: %s\n", err);
             return 1;
         }
         printf("config ok: %s\n", config_path);
@@ -172,15 +187,19 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGCHLD, SIG_IGN);
+    signal(SIGUSR1, on_sigusr1);
+
+    if (log_enabled())
+        log_info("[startup] mbar %s starting (log opened)", VERSION);
 
     Wl *wl = wayland_init(err, sizeof(err));
     if (!wl) {
-        fprintf(stderr, "mbar: %s\n", err);
+        log_warn("mbar: %s\n", err);
         return 1;
     }
     Ipc *ipc = ipc_new();
     if (!ipc)
-        fprintf(stderr, "mbar: warning: mango IPC unavailable, "
+        log_warn("mbar: warning: mango IPC unavailable, "
                         "widgets will show no window state\n");
 
     /* Lua state is created lazily by the first lua:<name> widget. */
@@ -205,7 +224,7 @@ int main(int argc, char **argv) {
             for (int o = 0; o < nout; o++)
                 if (!strcmp(wayland_output(wl, o)->name, bc->output)) found = true;
             if (!found)
-                fprintf(stderr, "mbar: bar-%d: monitor '%s' not found, "
+                log_warn("mbar: bar-%d: monitor '%s' not found, "
                                 "using compositor default output\n", b + 1, bc->output);
             if (ctx.nbars < MAX_PANEL_BARS) {
                 Bar *bar = bar_create(&cfg, bc, bc->output[0] ? bc->output : "", ipc, wl);
@@ -214,14 +233,14 @@ int main(int argc, char **argv) {
         }
     }
     if (ctx.nbars == 0)
-        fprintf(stderr, "mbar: warning: no bars created\n");
+        log_warn("mbar: warning: no bars created\n");
 
     Notify *notify = notify_init(&cfg.notifications, err, sizeof(err));
     if (notify) {
         notify_set_global(notify);
         notify_set_callback(notify, redraw_all, &ctx);
     } else if (cfg.notifications.enabled) {
-        fprintf(stderr, "mbar: notifications: %s\n", err);
+        log_warn("mbar: notifications: %s\n", err);
     }
 
     Toast *toast = (notify && cfg.toast.enabled) ? toast_init(&cfg, wl) : NULL;
@@ -230,11 +249,11 @@ int main(int argc, char **argv) {
     if (tray >= 0)
         tray_set_callback(redraw_all, &ctx);
     else
-        fprintf(stderr, "mbar: tray: %s\n", err);
+        log_warn("mbar: tray: %s\n", err);
 
     Wallpaper *wp = wallpaper_init(&cfg, wl, err, sizeof(err));
     if (!wp && cfg.wallpaper.enabled)
-        fprintf(stderr, "mbar: wallpaper: %s\n", err);
+        log_warn("mbar: wallpaper: %s\n", err);
 
     long long now = render_now_ms();
     /* One synchronous snapshot so the first frame is correct, then the watch
@@ -249,6 +268,7 @@ int main(int argc, char **argv) {
     long long watch_retry_at = 0;
     bool polling = (watch_mon == NULL || watch_cli == NULL || watch_kb == NULL);
     long long next_refresh = now + cfg.refresh_interval_ms;
+    long long next_mem_log = now + 30LL * 60LL * 1000LL;
 
     int wl_fd = wayland_fd(wl);
     int ndbus_fd = notify ? notify_fd(notify) : -1;
@@ -259,7 +279,7 @@ int main(int argc, char **argv) {
          * never sit between prepare_read and read_events or the compositor
          * connection stalls. */
         if (!wayland_prepare_read(wl)) {
-            fprintf(stderr, "mbar: compositor connection lost (prepare)\n");
+            log_warn("mbar: compositor connection lost (prepare)\n");
             wayland_log_error(wl);
             break;
         }
@@ -280,8 +300,16 @@ int main(int argc, char **argv) {
             if (ms < 0) ms = 0;
             if (ms < timeout) timeout = (int)ms;
         }
+        /* Also wake up in time for the periodic memory report. */
+        if (log_enabled()) {
+            long long ms = next_mem_log - now;
+            if (ms < 0) ms = 0;
+            if (ms < timeout) timeout = (int)ms;
+        }
 
-        struct pollfd fds[6];
+        /* Lua widget watch pipes (panel.watch) are polled alongside the
+         * compositor/D-Bus fds; they may appear or disappear at runtime. */
+        struct pollfd fds[6 + LUA_WATCH_MAX_FDS];
         int nfds = 0;
         int i_wl = nfds;
         fds[nfds].fd = wl_fd;
@@ -324,6 +352,11 @@ int main(int argc, char **argv) {
             nfds++;
         }
 
+        /* Lua widget watch pipes: also respawns dead watches lazily. */
+        int i_lw = nfds;
+        int n_lw = lua_widget_watch_fds(fds, nfds, LUA_WATCH_MAX_FDS);
+        nfds += n_lw;
+
         int rc = poll(fds, (nfds_t)nfds, timeout);
         if (rc < 0) {
             wayland_cancel_read(wl);
@@ -332,7 +365,7 @@ int main(int argc, char **argv) {
         }
         if (fds[i_wl].revents & POLLIN) {
             if (!wayland_read_events(wl)) {
-                fprintf(stderr, "mbar: compositor connection lost (read)\n");
+                log_warn("mbar: compositor connection lost (read)\n");
                 wayland_log_error(wl);
                 break;
             }
@@ -341,7 +374,7 @@ int main(int argc, char **argv) {
         }
         if (fds[i_wl].revents & POLLHUP) {
             if (!(fds[i_wl].revents & POLLIN)) {
-                fprintf(stderr, "mbar: compositor connection lost (hup)\n");
+                log_warn("mbar: compositor connection lost (hup)\n");
                 wayland_log_error(wl);
                 break;
             }
@@ -374,6 +407,12 @@ int main(int argc, char **argv) {
                 watch_retry_at = render_now_ms() + 2000;
             }
         }
+        /* Lua widget watch pipes: drain lines into the widget callbacks. */
+        for (int i = 0; i < n_lw; i++) {
+            if (fds[i_lw + i].revents & (POLLIN | POLLHUP | POLLERR))
+                lua_widget_watch_handle(fds[i_lw + i].fd,
+                                        fds[i_lw + i].revents);
+        }
 
         /* Pump the D-Bus connections on every iteration, not only when
          * poll() reported POLLIN: a message can be read from the socket
@@ -386,6 +425,18 @@ int main(int argc, char **argv) {
             tray_dispatch();
 
         now = render_now_ms();
+        if (g_mem_requested) {
+            log_mem("signal");
+            log_info("[cache] icons=%d lua=%ld kB", icon_cache_count(),
+                     lua_widget_memory_kb());
+            g_mem_requested = 0;
+        }
+        if (log_enabled() && now >= next_mem_log) {
+            log_mem("periodic");
+            log_info("[cache] icons=%d lua=%ld kB", icon_cache_count(),
+                     lua_widget_memory_kb());
+            next_mem_log = now + 30LL * 60LL * 1000LL;
+        }
         if (polling) {
             if (now >= next_refresh) {
                 for (int i = 0; i < ctx.nbars; i++) bar_refresh(ctx.bars[i], now);
@@ -416,6 +467,7 @@ int main(int argc, char **argv) {
     ipc_watch_free(watch_mon);
     ipc_watch_free(watch_cli);
     ipc_watch_free(watch_kb);
+    if (log_enabled()) log_mem("shutdown");
     for (int i = 0; i < ctx.nbars; i++) bar_destroy(ctx.bars[i]);
     wallpaper_destroy(wp);
     toast_destroy(toast);
@@ -424,5 +476,6 @@ int main(int argc, char **argv) {
     lua_widget_shutdown();
     ipc_free(ipc);
     wayland_destroy(wl);
+    log_close();
     return 0;
 }

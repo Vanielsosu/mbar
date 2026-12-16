@@ -21,6 +21,13 @@ background = "#201b14e6"
 padding = 8
 spacing = 6
 exclusive = true
+hover_margin_x = 2
+hover_margin_y = 1
+pill_margin_x = 3
+pill_margin_y = 1
+
+[widget.taglist]
+pill_margin_x = 5
 
 [widget.keyboard]
 # keyboard layout indicator: default options

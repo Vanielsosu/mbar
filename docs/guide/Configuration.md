@@ -7,6 +7,38 @@ Validate without starting with `mbar -p -c PATH`.
 Unknown sections/keys are reported as warnings; `-p` exits non-zero on invalid
 values.
 
+## Diagnostics and file logging (`--log`)
+
+`mbar --log FILE` (or `mbar --log=FILE`) appends timestamped log lines to
+`FILE`:
+
+```text
+2026-12-16 02:40:23 [INFO] [startup] mbar 0.6.1 starting (log opened)
+2026-12-16 02:40:23 [WARN] mbar: warning: IPC watch 'watch all-clients' unavailable, falling back to polling
+2026-12-16 03:10:23 [MEM] periodic: rss=18240 kB data=9024 kB
+2026-12-16 03:10:23 [INFO] [cache] icons=42 lua=310 kB
+```
+
+- Warnings (`[WARN]`) still go to stderr as before **and** to the file; `[INFO]`
+  and `[MEM]` lines go to the file only. The log is opened before the config is
+  parsed, so startup and configuration errors are recorded too.
+- Startup writes an `[INFO] [startup] mbar <version> starting (log opened)`
+  line. On shutdown a final `[MEM] shutdown: rss=<n> kB data=<n> kB` line is
+  written.
+- Memory reports have the form `[MEM] <source>: rss=<n> kB data=<n> kB`, read
+  from `/proc/self/statm` (RSS) and `/proc/self/status` (`VmData`). They are
+  written every 30 minutes (`periodic`), immediately on `SIGUSR1` (`signal`,
+  e.g. `kill -USR1 "$(pidof mbar)"`) and once at shutdown (`shutdown`).
+- The `periodic` and `signal` (`SIGUSR1`) memory reports are each followed by
+  a cache line `[INFO] [cache] icons=<n> lua=<n> kB`: the number of cached
+  icon surfaces and the size of the Lua heap. The `shutdown` report is the
+  final `[MEM]` line.
+- The file is rotated to `<file>.1` (replacing an older `.1`) once it reaches
+  2 MiB; rotation is checked before each write and at open. The log directory
+  is not created; if the file cannot be opened a message is printed to stderr
+  and file logging stays disabled.
+- Without `--log`, nothing is written to any log file.
+
 The file has three kinds of sections:
 
 - `[general]` — global defaults (fonts, refresh interval, autohide defaults)
@@ -119,6 +151,10 @@ icon_offline = "offline"
 | `hover` | `true` | draw a highlight pill behind the hovered interactive widget |
 | `hover_bg` | `"#ffffff12"` | colour of the hover pill |
 | `hover_radius` | `4` | corner radius of the hover pill (0..64) |
+| `hover_margin_x` | `0` | inset of the hover pill from the widget's left/right edges in pixels (0..32) |
+| `hover_margin_y` | `0` | inset of the hover pill from the bar's top/bottom edges in pixels (0..32) |
+| `pill_margin_x` | `0` | bar-wide default inset of active pill backgrounds (taglist/taskbar/caffeine) from the left/right edges (0..32) |
+| `pill_margin_y` | `0` | bar-wide default inset of active pill backgrounds from the bar's top/bottom edges (0..32) |
 | `border_top` | `false` | draw an inner edge line along the top of the bar |
 | `border_bottom` | `false` | draw an inner edge line along the bottom of the bar |
 | `border_color` | `"#ffffff20"` | colour of the edge lines |
@@ -136,6 +172,16 @@ drop-down or scroll). `hover_bg` sets the pill colour and `hover_radius` its
 corner radius; `hover = false` disables the pill. Widgets that draw their own
 background still paint over the pill.
 
+`hover_margin_x` / `hover_margin_y` (0..32, default 0) inset the hover pill
+from the widget's left/right edges and from the bar's top/bottom edges, so the
+pill can shrink to fit inside a taller bar or leave a gap around the widget
+text. `pill_margin_x` / `pill_margin_y` (0..32, default 0) are the bar-wide
+defaults for the **active pill** backgrounds drawn by the taglist, taskbar and
+caffeine widgets — the rectangle of the active tag, focused window button or
+active caffeine toggle is inset by the same amounts. Each of those widgets can
+override the bar defaults with its own `pill_margin_x` / `pill_margin_y`
+option (0..31, see [Widgets](Widgets.md)).
+
 `border_top` / `border_bottom` add full-width inner edge lines along the top
 and/or bottom of the bar, in `border_color`, `border_width` pixels thick. They
 are painted above the widgets. On a bar shorter than the requested lines the
@@ -146,6 +192,10 @@ strips overlap and the bottom line is painted last.
 hover = true
 hover_bg = "#ffffff12"
 hover_radius = 4
+hover_margin_x = 2
+hover_margin_y = 4
+pill_margin_x = 2
+pill_margin_y = 3
 border_bottom = true
 border_color = "@border"
 border_width = 1
@@ -200,6 +250,58 @@ max_width = 220
 format = "%H:%M"
 monday_first = true
 ```
+
+### Per-widget pill margins
+
+`[widget.taglist]`, `[widget.taskbar]` and `[widget.caffeine]` accept
+`pill_margin_x` / `pill_margin_y` (0..31, default: the bar's `pill_margin_x` /
+`pill_margin_y`) to inset only that widget's active pill. The pill is the
+active tag rectangle for the taglist, the focused window button for the
+taskbar and the active toggle for caffeine.
+
+```toml
+[bar-1]
+pill_margin_x = 2
+pill_margin_y = 2
+
+[widget.taglist]
+pill_margin_x = 3
+pill_margin_y = 4
+```
+
+## Lua widget options
+
+Every key in `[widget.lua.<name>]` reaches the module as `opts.<key>`. The host
+additionally reads `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`
+(default `#ffffff1a`, the fill of a clickable drop-down row under the pointer).
+Bundled modules and their options are documented on the
+[Lua Widgets](Lua-Widgets.md) page and the per-module reference pages. For
+example the launcher:
+
+```toml
+[widget.lua.launcher]
+launcher = "tablonch"        # used when cmd is not set
+launcher_args = "--drun"     # appended to launcher
+# cmd = "rofi -show drun"    # full command; wins over launcher/launcher_args
+favorites = "firefox, org.gnome.Nautilus"
+```
+
+`launcher` and `launcher_args` are used when `cmd` is unset (precedence:
+`cmd` > `launcher` + `launcher_args` > default `rofi -show drun`). The audio
+modules also react to the mouse wheel (±5% on the default sink/source), and
+`hover_bg` changes the highlight of clickable drop-down rows.
+
+## Notification and toast icons
+
+When the built-in notification server receives a notification, its icon
+(`image-data` hint, otherwise the application icon) is drawn:
+
+- in **toasts** at 32×32 px to the left of the text; the text column is
+  indented when an icon is present. Raw `image-data` icons (avatars) are
+  clipped to a circle, application icons are drawn as-is.
+- in the **notification-centre drop-down** at 28×28 px in each row; raw
+  `image-data` avatars are clipped to a circle. The notification body is
+  wrapped to at most two lines with an ellipsis when it overflows.
 
 ## Colours
 

@@ -2,14 +2,30 @@
 -- Bar text: opts.label or "apps" (truncated to 16 chars).
 -- Icon: "launcher" named icon when show_icon is set (host falls back to
 -- text gracefully when the icon file is missing).
--- Click: left runs opts.cmd detached (default "rofi -show drun");
--- right returns false (bar opens the drop-down).
--- Drop-down: "All applications", then one row per opts.favorites entry
--- (comma-separated): raw commands (containing a space or '/') run
--- detached, bare names go through gtk-launch.
--- Requires: rofi (or any opts.cmd) and optionally gtk-launch.
+-- Click: left runs the "all applications" command detached. Precedence:
+-- opts.cmd (full command, e.g. "fuzzel") > opts.launcher (command, e.g.
+-- "tablonch") plus optional opts.launcher_args > default "rofi -show drun".
+-- Right returns false (bar opens the drop-down).
+-- Drop-down: "All applications" (same precedence as the click), then one
+-- row per opts.favorites entry (comma-separated): raw commands (containing
+-- a space or '/') run detached, bare names go through gtk-launch.
+-- Requires: rofi / any opts.launcher or opts.cmd, optionally gtk-launch.
 
 local M = {}
+
+-- The command for the "All applications" action (click + dropdown row).
+local function launcher_cmd(opts)
+    opts = opts or {}
+    if opts.cmd then return opts.cmd end
+    if opts.launcher then
+        local cmd = opts.launcher
+        if opts.launcher_args and opts.launcher_args ~= "" then
+            cmd = cmd .. " " .. opts.launcher_args
+        end
+        return cmd
+    end
+    return "rofi -show drun"
+end
 
 -- Run a shell command detached from the bar process.
 local function run_detached(cmd)
@@ -73,7 +89,7 @@ end
 function M.click(button, x, y, opts)
     opts = opts or {}
     if button == 0x110 or button == 1 then
-        run_detached(opts.cmd or "rofi -show drun")
+        run_detached(launcher_cmd(opts))
         return true
     end
     return false
@@ -86,7 +102,7 @@ function M.dropdown(opts)
     items[#items + 1] = {
         label = "All applications",
         callback = function()
-            run_detached(opts.cmd or "rofi -show drun")
+            run_detached(launcher_cmd(opts))
         end,
     }
     items[#items + 1] = { sep = true }

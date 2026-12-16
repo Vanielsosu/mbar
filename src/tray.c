@@ -1,5 +1,6 @@
 /* tray.c — org.kde.StatusNotifierWatcher implementation. */
 
+#include "log.h"
 #include "tray.h"
 
 #include <stdarg.h>
@@ -92,12 +93,12 @@ static long long now_ms(void) {
 /* Debug logging: only when MBAR_DEBUG is set in the environment. */
 static void tray_dbg(const char *fmt, ...) {
     if (!getenv("MBAR_DEBUG")) return;
+    char msg[512];
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "[tray] ");
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    log_warn("[tray] %s", msg);
 }
 
 static void scan_bus_items(void);

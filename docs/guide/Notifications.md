@@ -48,8 +48,10 @@ icon_size = 16
 ```
 
 - Left click opens the drop-down; second click closes it.
-- Rows show app name, summary, body preview and age; a coloured stripe
-  indicates urgency (red = critical, cyan = normal, grey = low).
+- Rows show the notification icon (28×28 px; raw `image-data` avatars are
+  clipped to a circle), app name, summary, a body preview wrapped to at most
+  two lines with an ellipsis and the age; a coloured stripe indicates urgency
+  (red = critical, cyan = normal, grey = low).
 - Click a row to dismiss that notification.
 - "Clear all" dismisses the whole history.
 

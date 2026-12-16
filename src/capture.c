@@ -9,6 +9,7 @@
  * window icon/title.
  */
 
+#include "log.h"
 #include "capture.h"
 
 #include <errno.h>
@@ -59,7 +60,7 @@ static long long now_ms(void) {
 
 #define CAP_DBG(fmt, ...) \
     do { if (getenv("MBAR_DEBUG")) \
-        fprintf(stderr, "[capture] " fmt "\n", ##__VA_ARGS__); } while (0)
+        log_warn("[capture] " fmt "\n", ##__VA_ARGS__); } while (0)
 
 cairo_surface_t *capture_region(int32_t x, int32_t y, int32_t w, int32_t h,
                                 int timeout_ms) {

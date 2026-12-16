@@ -1,5 +1,6 @@
 /* caffeine.c — toggle idle/screensaver inhibition via the compositor. */
 
+#include "log.h"
 #include <linux/input.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +32,8 @@ typedef struct {
     bool active;
     bool supported;      /* compositor exposes zwp_idle_inhibit_manager_v1 */
     bool warned;         /* printed the unsupported warning once */
+    /* Active pill inset (bar-level defaults, overridable per widget). */
+    int pill_margin_x, pill_margin_y;
 } CaffeineData;
 
 static int cf_measure(Widget *w, int h) {
@@ -69,7 +72,13 @@ static void cf_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
         else
             parse_color(d->bg, &r, &g, &b, &a);
         cairo_set_source_rgba(cr, r, g, b, a);
-        draw_rounded_rect(cr, x, y, w->width, h, d->radius);
+        /* Pill geometry: the widget rect inset by the pill margins. */
+        int pw = w->width - 2 * d->pill_margin_x;
+        int ph = h - 2 * d->pill_margin_y;
+        if (pw < 1) pw = 1;
+        if (ph < 1) ph = 1;
+        draw_rounded_rect(cr, x + d->pill_margin_x, y + d->pill_margin_y,
+                          pw, ph, d->radius);
         cairo_fill(cr);
     }
 
@@ -105,7 +114,7 @@ static bool cf_click(Widget *w, uint32_t button, int x, int y) {
     if (!d->supported) {
         if (!d->warned) {
             d->warned = true;
-            fprintf(stderr,
+            log_warn(
                     "caffeine: idle-inhibit not supported by compositor\n");
         }
         return false;
@@ -157,6 +166,17 @@ Widget *caffeine_widget_create(Bar *bar, const Config *cfg) {
              widget_opt_str(cfg, "caffeine", "bg", "#00000000"));
     snprintf(d->active_bg, sizeof(d->active_bg), "%s",
              widget_opt_str(cfg, "caffeine", "active_bg", "#83e0f2"));
+    {
+        const BarCfg *bc = bar_bcfg(bar);
+        d->pill_margin_x = widget_opt_int(cfg, "caffeine", "pill_margin_x",
+                                          bc ? bc->pill_margin_x : 0);
+        d->pill_margin_y = widget_opt_int(cfg, "caffeine", "pill_margin_y",
+                                          bc ? bc->pill_margin_y : 0);
+        if (d->pill_margin_x < 0) d->pill_margin_x = 0;
+        if (d->pill_margin_x > 31) d->pill_margin_x = 31;
+        if (d->pill_margin_y < 0) d->pill_margin_y = 0;
+        if (d->pill_margin_y > 31) d->pill_margin_y = 31;
+    }
     static const struct WidgetOps ops = {
         .init = cf_init,
         .measure = cf_measure,

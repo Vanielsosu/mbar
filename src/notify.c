@@ -309,7 +309,7 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         DBusMessage *reply = dbus_message_new_method_return(msg);
         const char *name = "mbar";
         const char *vendor = "mangowm";
-        const char *version = "0.6.0";
+        const char *version = "0.6.1";
         const char *spec = "1.2";
         dbus_message_append_args(reply, DBUS_TYPE_STRING, &name,
                                  DBUS_TYPE_STRING, &vendor,

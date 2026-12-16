@@ -1,6 +1,7 @@
 /* bar.c — one layer-shell bar per (BarCfg, output) with widget layout,
  * state refresh, pointer routing and drop-down popups. */
 
+#include "log.h"
 #include "bar.h"
 
 #include <linux/input.h>
@@ -74,6 +75,7 @@ struct Bar {
 /* ------------------------------------------------------------------ */
 
 const Config *bar_config(Bar *bar) { return bar->cfg; }
+const BarCfg *bar_bcfg(Bar *bar) { return bar ? &bar->bcfg : NULL; }
 Ipc *bar_ipc(Bar *bar) { return bar->ipc; }
 Wl *bar_wl(Bar *bar) { return bar->wl; }
 WlSurface *bar_surface(Bar *bar) { return bar->surface; }
@@ -241,8 +243,18 @@ static void bar_draw_content(Bar *bar) {
                 cairo_set_source_rgba(bar->cr, hr, hg, hb, ha);
                 int rad = bar->bcfg.hover_radius;
                 if (rad < 0) rad = 0;
-                draw_rounded_rect(bar->cr, w->x, 0, w->width, bar->height,
-                                  rad);
+                /* Margin-inset pill: shrunk from the widget's left/right and
+                 * the bar's top/bottom by the bar-level hover_margin_x/y. */
+                int hx = w->x + bar->bcfg.hover_margin_x;
+                int hy = bar->bcfg.hover_margin_y;
+                int hw = w->width - 2 * bar->bcfg.hover_margin_x;
+                int hh = bar->height - 2 * bar->bcfg.hover_margin_y;
+                if (hx < w->x) hx = w->x;
+                if (hw < 1) hw = 1;
+                if (hx + hw > w->x + w->width)
+                    hw = w->x + w->width - hx;
+                if (hh < 1) hh = 1;
+                draw_rounded_rect(bar->cr, hx, hy, hw, hh, rad);
                 cairo_fill(bar->cr);
             }
         }
@@ -728,7 +740,7 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
     };
     bar->surface = wayland_surface_create(wl, &sc, &cb);
     if (!bar->surface) {
-        fprintf(stderr, "bar: cannot create surface for output %s\n", output);
+        log_warn("bar: cannot create surface for output %s\n", output);
         bar_destroy(bar);
         return NULL;
     }

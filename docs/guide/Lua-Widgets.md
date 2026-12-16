@@ -24,6 +24,11 @@ callback = ... }`) are highlighted while the pointer is over them; the fill
 colour is `hover_bg` in `[widget.lua.<name>]` (default `#ffffff1a`).
 Informational rows and separators are not highlighted.
 
+The host itself also reads these options from `[widget.lua.<name>]`:
+`padding` (default 10), `fg` (default `#d4d4d4`), `icon_size` (16, clamped
+8..64), `spacing` (4, gap between icon and text) and `hover_bg` (clickable
+row fill, default `#ffffff1a`).
+
 ## Module contract
 
 ```lua
@@ -50,6 +55,8 @@ return M
 - If `click` returns `true`, mbar redraws the widget. If a module defines
   `dropdown()` **and** `click` returns nothing/false, clicking the widget
   toggles its drop-down (like the built-in clock).
+- `scroll(delta, opts)` is called for mouse-wheel events over the widget
+  (`delta > 0` = up, `delta < 0` = down); the module decides the step.
 - `dropdown(opts)` returns `nil` or a table. Two forms are accepted:
   - informational: `{ width = 240, height = 90, lines = { "line 1", "line 2" } }`
     — lines are drawn but not clickable;
@@ -57,8 +64,8 @@ return M
     entry is `{ label = "Volume +5%", callback = function(opts) ... end }`, a
     separator is `{ sep = true }`, and the optional `height` overrides the
     computed height. Tapping an item runs its `callback(opts)`; mbar then
-    refreshes the drop-down and redraws the bar. The drop-down is re-fetched
-    every time it is opened.
+    refreshes the bar text and the drop-down and redraws. The drop-down is
+    re-fetched every time it is opened.
 - Clicking the widget itself (outside the drop-down) still goes through
   `click()`; returning `false`/`nil` toggles the drop-down.
 - A module that errors is logged once and then disabled (empty text) until
@@ -70,34 +77,86 @@ return M
 |---|---|
 | `panel.dispatch(cmd)` | run a MangoWM IPC command, e.g. `panel.dispatch("view,2")` |
 | `panel.exec(cmd)` | run a shell command with `/bin/sh -c` and return its stdout (CR/LF trimmed, 64 KiB cap; `nil` on failure) |
+| `panel.watch(cmd, callback)` | run a long-lived helper command and call `callback(line)` for each stdout line (see below) |
 | `panel.query(cmd)` | run a MangoWM IPC query and return the JSON string (or nil) |
 | `panel.log(msg)` | print `lua: <msg>` to stderr |
 | `panel.now()` | milliseconds from a monotonic clock |
 | `panel.BTN_LEFT` / `panel.BTN_RIGHT` / `panel.BTN_MIDDLE` | Linux button codes (272/273/274) |
 
-## Examples
+## Event-driven updates (`panel.watch`)
 
-Bundled in `modules/` (installed to `/usr/share/mbar/modules/`):
+`panel.watch(cmd, callback)` is the event-driven counterpart of the polling
+tick: mbar keeps a helper command running and refreshes the widget when it
+prints something. `cmd` runs as `/bin/sh -c <cmd>` with stdout piped back;
+`callback` is invoked with **one stdout line at a time** (a Lua string without
+the trailing newline). After a batch of lines the host calls `M.text()` again
+and redraws the bar, so the module only has to mark its state dirty (or
+nothing at all, if `text()` re-reads fresh data every call).
 
-| Module | Shows |
-|---|---|
-| `hello.lua` | minimal text widget; click rotates a greeting |
-| `cpu_temp.lua` | CPU temperature from hwmon sysfs |
-| `clock_extra.lua` | date + time with seconds; click toggles 12h/24h |
-| `pomodoro.lua` | 25/5 pomodoro timer; click starts/pauses |
-| `quickmenu.lua` | drop-down-only widget (click opens a summary) |
+```lua
+function M.init(opts)
+    if panel and panel.watch then
+        panel.watch("pactl subscribe", function(line)
+            -- an event arrived; the host refreshes text() right after
+        end)
+    end
+end
+```
 
-Newer examples (use them as a starting point for your own audio controls):
+- `panel.watch` may only be called from module code: `init`, `text`, `icon`,
+  `dropdown`, `click`, `scroll`, drop-down row callbacks or another watch
+  callback. Outside a module call it logs a warning and returns `nil`.
+- At most **8 watches per widget**; a further call logs a warning and returns
+  `nil`. It returns `true` when the helper was started, `nil` on failure.
+- The main loop polls up to **16 watch pipes at once** across all widgets
+  (`LUA_WATCH_MAX_FDS`); watchers beyond that are not polled until a slot
+  frees up.
+- After the child exits, the watch is respawned lazily **2 seconds later** by
+  the main loop (a failed respawn is retried 2 s later).
+- Callback errors are logged and do not stop the watch; a `SIGTERM` is sent
+  and the pipe closed when the widget is destroyed.
+- The `tick_ms` polling timer is unchanged and stays as the **fallback**
+  (e.g. when the helper command is missing or does not support streaming).
+  Watch pipes are polled alongside the Wayland/D-Bus fds in the main loop.
 
-| Module | Shows |
-|---|---|
-| `audio.lua` | output volume / mute; drop-down with Volume ±5%, Mute/Unmute and one row per `pactl list short sinks` (default sink marked `*`; clicking a row switches the default sink) |
-| `audio_mic.lua` | the same for the default source (`pactl list short sources`, `.monitor` sources skipped) |
-| `quickmenu.lua` | interactive drop-down with keybinding cheatsheet |
-| `network.lua` | NetworkManager status via `nmcli`: wired/wifi/offline text with signal %, drop-down with Disconnect/Connect rows for active and saved profiles, nearby wifi networks (in-use marked `*`), a Wi-Fi radio toggle and “Open network settings” |
-| `mpris.lua` | MPRIS media widget: bar text `<title> — <artist>` (truncated to `max_chars`, default 28) or `label` (default `Nothing playing`); `play` / `pause` icon with `show_icon`; left click play/pause, scroll up/down for next/previous track; drop-down with Play/Pause, Next, Previous, one `Switch to <player>` row per MPRIS bus name and Stop. Uses `playerctl` when installed, otherwise `gdbus`; options `player` (bus-name suffix override), `icon_play` / `icon_pause` / `icon`. Tick 1500 ms |
-| `launcher.lua` | Application launcher: text `label` (default `apps`), `launcher` icon with `show_icon`; left click runs `cmd` (default `rofi -show drun`) detached; drop-down with “All applications” and one row per `favorites` entry (comma-separated desktop ids; entries with a space or `/` run as commands, bare names go through `gtk-launch`). Options `title` (default `Launcher`), `cmd`, `favorites`, `icon`. Tick 1000 ms |
-| `power.lua` | Power/session menu: text `label` (default `power`) or `<n>%` battery with `show_battery = true` (reads `/sys/class/power_supply/BAT*/capacity`), `power` icon with `show_icon`; clicking opens a drop-down with Lock, Log out, Suspend, Reboot and Shutdown. Each action can be overridden with `cmd_lock`, `cmd_logout`, `cmd_suspend`, `cmd_reboot`, `cmd_shutdown`; title from `title` (default `Session`). Tick 5000 ms |
+## Bundled Lua widgets
+
+Bundled in `modules/` (installed to `/usr/share/mbar/modules/`). Every module
+has its own reference page:
+
+| Module | Page | Shows |
+|---|---|---|
+| `audio.lua` | [Lua-audio.md](Lua-audio.md) | default output sink volume/mute and sink picker via `pactl`; scroll ±5%, `pactl subscribe` watch |
+| `audio_mic.lua` | [Lua-audio_mic.md](Lua-audio_mic.md) | default microphone volume/mute and source picker via `pactl`; scroll ±5%, `pactl subscribe` watch |
+| `clock_extra.lua` | [Lua-clock_extra.md](Lua-clock_extra.md) | date + time with seconds; click toggles 12h/24h |
+| `cpu_temp.lua` | [Lua-cpu_temp.md](Lua-cpu_temp.md) | hottest hwmon CPU temperature (or one `path`); sensor list drop-down |
+| `hello.lua` | [Lua-hello.md](Lua-hello.md) | minimal text widget; click rotates a greeting; two-line drop-down |
+| `launcher.lua` | [Lua-launcher.md](Lua-launcher.md) | application launcher: `cmd` > `launcher` + `launcher_args` > `rofi`, favorites drop-down |
+| `mpris.lua` | [Lua-mpris.md](Lua-mpris.md) | MPRIS media widget via `playerctl` or `gdbus`; play/pause, next/previous scroll, player switching, `playerctl -F status` watch |
+| `network.lua` | [Lua-network.md](Lua-network.md) | NetworkManager status + connection/wifi picker via `nmcli`; `nmcli monitor` watch |
+| `pomodoro.lua` | [Lua-pomodoro.md](Lua-pomodoro.md) | 25/5 pomodoro timer; click starts/pauses; timestamp-based countdown |
+| `power.lua` | [Lua-power.md](Lua-power.md) | Lock / Log out / Suspend / Reboot / Shutdown menu, optional battery % |
+| `quickmenu.lua` | [Lua-quickmenu.md](Lua-quickmenu.md) | drop-down-only widget with a keybinding cheatsheet |
+
+### What changed in 0.6.1
+
+- `audio.lua` / `audio_mic.lua`: **scroll up/down** raises/lowers the default
+  sink/source volume by 5% and registers a `pactl subscribe` watch.
+- `network.lua`: registers an `nmcli monitor` watch; the bar updates as soon as
+  NetworkManager reports a change. The polling tick stays as fallback.
+- `mpris.lua`: registers a `playerctl -F status` watch, shows the **best
+  active player** with several players on the bus (the preferred `player`, or
+  the player last chosen from the drop-down, wins when Playing; otherwise the
+  first Playing, then the first Paused player) and scrolls to next/previous
+  track.
+- `launcher.lua`: command precedence is `cmd` > `launcher` (plus optional
+  `launcher_args`) > `rofi -show drun`; `launcher = "tablonch"` is the typical
+  setup. The drop-down's "All applications" row uses the same precedence.
+- `hello.lua`: its drop-down now returns two informational lines (`hello`,
+  `click to cycle`); left click cycles, right click opens the drop-down.
+- `pomodoro.lua`: the countdown is derived from `panel.now()` timestamps
+  instead of counting `text()` calls, so it keeps correct time regardless of
+  the refresh rate.
 
 Interactive drop-down example (from `audio.lua`):
 
@@ -123,19 +182,20 @@ end
 ```
 
 Note: `pactl` (PulseAudio/PipeWire) must be installed for `audio*` modules; they
-hide their text while no server is reachable. `network.lua` needs `nmcli`
-(NetworkManager) and shows `no nmcli` otherwise. `mpris.lua` uses `playerctl`
-when available and otherwise `gdbus` (glib2) plus a session bus with MPRIS
-players. `launcher.lua` runs `rofi -show drun` by default (override `cmd`) and
-uses `gtk-launch` for bare desktop ids in `favorites`. `power.lua` calls
-`loginctl` and `systemctl` by default (override with `cmd_*`). With
-`show_icon = true` the audio modules return `volume` / `mute` and `mic` /
-`mic_mute`, `network.lua` returns `wifi` / `ethernet` / `offline`, and
-`mpris.lua` / `launcher.lua` / `power.lua` return `play` / `pause`, `launcher`
-and `power` from the bundled default icon set. Override them with `icon_wifi` /
-`icon_ethernet` / `icon_offline` (network), `icon` / `icon_mute` (audio) or
-`icon` / `icon_play` / `icon_pause` (mpris), point `[general] icons-path` at
-your own icons folder, or set `show_icon = false` for text only:
+show `label` (default `no pactl`) while no server is reachable. `network.lua`
+needs `nmcli` (NetworkManager) and shows `no nmcli` otherwise. `mpris.lua` uses
+`playerctl` when available and otherwise `gdbus` (glib2) plus a session bus
+with MPRIS players. `launcher.lua` runs `rofi -show drun` by default (override
+with `cmd` or `launcher`/`launcher_args`) and uses `gtk-launch` for bare
+desktop ids in `favorites`. `power.lua` calls `loginctl` and `systemctl` by
+default (override with `cmd_*`). With `show_icon = true` the audio modules
+return `volume` / `mute` and `mic` / `mic_mute`, `network.lua` returns `wifi` /
+`ethernet` / `offline`, and `mpris.lua` / `launcher.lua` / `power.lua` return
+`play` / `pause`, `launcher` and `power` from the bundled default icon set.
+Override them with `icon_wifi` / `icon_ethernet` / `icon_offline` (network),
+`icon` / `icon_mute` (audio) or `icon` / `icon_play` / `icon_pause` (mpris),
+point `[general] icons-path` at your own icons folder, or set
+`show_icon = false` for text only:
 
 ```toml
 [general]
@@ -152,6 +212,8 @@ show_icon = true
 show_icon = true
 
 [widget.lua.launcher]
+launcher = "tablonch"
+launcher_args = "--drun"
 favorites = "firefox, org.gnome.Nautilus"
 
 [widget.lua.power]

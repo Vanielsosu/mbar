@@ -49,6 +49,10 @@ typedef struct {
     bool hover_set;
     char hover_bg[32];              /* highlight colour, default #ffffff12 */
     int  hover_radius;              /* rounded-rect radius, default 4 */
+    int  hover_margin_x;            /* hover pill inset from widget left/right */
+    int  hover_margin_y;            /* hover pill inset from bar top/bottom */
+    int  pill_margin_x;             /* active pill inset from widget left/right */
+    int  pill_margin_y;             /* active pill inset from bar top/bottom */
     bool border_top;                /* draw an inner edge line along the top */
     bool border_bottom;             /* draw an inner edge line along the bottom */
     char border_color[32];          /* edge line colour, default #ffffff20 */

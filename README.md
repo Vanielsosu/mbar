@@ -12,13 +12,17 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 
 - **Multiple bars** — any number of `[bar-N]` sections, each with its own
   output/monitor, position, height, layer, colours and widget set. Optional
-  hover pill behind interactive widgets (`hover`, `hover_bg`, `hover_radius`)
-  and inner edge borders (`border_top`, `border_bottom`, `border_color`,
-  `border_width`).
+  hover pill behind interactive widgets (`hover`, `hover_bg`, `hover_radius`,
+  inset with `hover_margin_x` / `hover_margin_y`), active pill insets
+  (`pill_margin_x` / `pill_margin_y`, overridable per widget for taglist,
+  taskbar and caffeine) and inner edge borders (`border_top`, `border_bottom`,
+  `border_color`, `border_width`).
 - **Event-driven updates** — tags, clients and keyboard layout arrive from the
   compositor's `watch all-monitors`, `watch all-clients` and `watch
-  keyboardlayout` streams (polling is only the fallback when a stream is
-  unavailable); the clock ticks on wall-clock minute boundaries.
+  keyboardlayout` streams; Lua widgets can register `panel.watch(cmd, callback)`
+  helper watches (audio `pactl subscribe`, network `nmcli monitor`, MPRIS
+  `playerctl -F status`). Polling is only the fallback when a stream is
+  unavailable; the clock ticks on wall-clock minute boundaries.
 - **Widgets** — tag list (live watch streams, optional tag subsets, hover
   highlighting, optional `underline` / `border` on the active tag), taskbar
   (icon / text / both; four client filters — `monitor`, `all`, `visible`,
@@ -41,16 +45,24 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   display-refresh-synced transitions; a single image is shown statically.
 - **Notifications** — optional built-in `org.freedesktop.Notifications` server
   with configurable popup toasts (position, monitor, size, count) and a history
-  drop-down. Disable it if you run dunst/mako/swaync.
+  drop-down. Toasts show the notification icon at 32 px (raw `image-data`
+  avatars clipped to a circle); notification-centre rows show 28 px avatars with
+  a two-line body preview. Disable it if you run dunst/mako/swaync.
 - **Lua scripting** — `lua:<name>` widgets can call shell commands
-  (`panel.exec`), dispatch compositor commands and build interactive drop-down
+  (`panel.exec`), watch helper commands for events (`panel.watch(cmd,
+  callback)`), dispatch compositor commands and build interactive drop-down
   menus with per-item callbacks (clickable rows highlight on hover;
   `[widget.lua.<name>] hover_bg` changes the fill). Bundled examples include
-  PulseAudio/PipeWire volume and microphone widgets, a NetworkManager
-  status/connection picker built on `nmcli`, an MPRIS media widget
-  (`mpris.lua`, `playerctl` or `gdbus`), an application launcher
-  (`launcher.lua`, `rofi` by default) and a power/session menu (`power.lua`,
-  with optional battery percentage).
+  PulseAudio/PipeWire volume and microphone widgets (scroll ±5%, event-driven),
+  a NetworkManager status/connection picker built on `nmcli` (event-driven), an
+  MPRIS media widget (`mpris.lua`, `playerctl` or `gdbus`, active-player
+  selection, event-driven), an application launcher (`launcher.lua`, `cmd` >
+  `launcher`/`launcher_args` > `rofi`) and a power/session menu (`power.lua`,
+  with optional battery percentage). Each bundled module has its own wiki page.
+- **Diagnostics** — `mbar --log FILE` appends timestamped `[WARN]`, `[INFO]`
+  and `[MEM]` lines: startup/shutdown, a memory report every 30 minutes and on
+  `SIGUSR1`, plus icon-cache and Lua heap counts; the file rotates to `FILE.1`
+  at 2 MiB.
 - **Proper app icons** — taskbar/notification icons resolve through icon
   themes, `.desktop` entries and Steam library artwork (Steam games, Thunar,
   osu! and friends).
@@ -62,6 +74,33 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   power and a generic app fallback.
 - **TOML configuration**, no rebuild needed to rearrange the bar.
 
+## What's new in 0.6.1
+
+- **Event-driven Lua widgets** — `panel.watch(cmd, callback)` runs a helper
+  command and refreshes the widget on every stdout line (max 8 watches per
+  widget, respawn 2 s after exit; polling `tick_ms` stays as fallback).
+  `audio.lua` / `audio_mic.lua` watch `pactl subscribe`, `network.lua` watches
+  `nmcli monitor`, `mpris.lua` watches `playerctl -F status`.
+- **Audio scroll** — the mouse wheel over the audio widgets changes the default
+  sink/source volume by ±5%.
+- **MPRIS active player** — with several players on the bus the best active one
+  is shown (Playing > Paused; the preferred `player` or the player chosen from
+  the drop-down wins when it is Playing).
+- **Launcher precedence** — `cmd` > `launcher` with optional `launcher_args` >
+  `rofi -show drun`; e.g. `launcher = "tablonch"`.
+- **Notification/toast polish** — toasts draw the notification icon at 32 px
+  (circular `image-data` avatars); the notification centre shows 28 px avatars
+  and wraps the body to two lines.
+- **Pill and hover margins** — `hover_margin_x`/`hover_margin_y` shrink the
+  hover pill; `pill_margin_x`/`pill_margin_y` inset active pills bar-wide, with
+  per-widget overrides for taglist, taskbar and caffeine.
+- **`--log` diagnostics** — `mbar --log FILE` (or `--log=FILE`) writes
+  timestamped warnings, info and memory reports (every 30 min, on `SIGUSR1`,
+  and at shutdown), with a cache line (icon count + Lua memory) and 2 MiB
+  rotation to `FILE.1`.
+- **Docs** — every bundled Lua module has a wiki page; wiki and guide pages
+  cover the new APIs and options.
+
 ## Install
 
 Arch Linux — straight from a git clone:
@@ -72,19 +111,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.6.0-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.6.1-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.6.0_amd64.deb
+sudo apt install ./mbar_0.6.1_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.6.0-1.x86_64.rpm
+sudo dnf install ./mbar-0.6.1-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 
@@ -111,6 +150,17 @@ mbar -c ~/.config/mbar/config.toml
 
 Start it from the MangoWM `exec-once`/autostart list. A documented example
 config is installed at `/usr/share/mbar/config.toml`.
+
+For diagnostics, pass a log file:
+
+```sh
+mbar -c ~/.config/mbar/config.toml --log ~/.cache/mbar.log
+```
+
+`--log FILE` (or `--log=FILE`) appends timestamped `[WARN]`, `[INFO]` and
+`[MEM]` lines — warnings, a startup line, memory reports every 30 minutes, on
+`SIGUSR1` and at shutdown, plus an icon-cache/Lua-memory line — and rotates
+the file to `FILE.1` at 2 MiB. Warnings keep going to stderr as well.
 
 ## Documentation
 

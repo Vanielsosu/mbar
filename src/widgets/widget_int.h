@@ -14,6 +14,7 @@
 #include "render.h"
 
 const Config *bar_config(Bar *bar);
+const BarCfg *bar_bcfg(Bar *bar);
 Ipc *bar_ipc(Bar *bar);
 cairo_t *bar_cairo(Bar *bar);
 PangoLayout *bar_layout(Bar *bar);

@@ -1,3 +1,30 @@
+mbar (0.6.1-1) unstable; urgency=medium
+
+  * Event-driven Lua widgets: new `panel.watch(cmd, callback)` runs helper
+    commands and refreshes the widget on every stdout line (max 8 watches per
+    widget, lazy respawn 2 s after exit; the `tick_ms` poll stays as fallback).
+  * Audio/microphone modules watch `pactl subscribe` and change the default
+    sink/source volume by ±5% on scroll; network watches `nmcli monitor`;
+    MPRIS watches `playerctl -F status` and selects the best active player
+    (`Playing` > `Paused`, respecting `player` and the drop-down switch).
+  * Launcher command precedence `cmd` > `launcher` (+ `launcher_args`) >
+    `rofi -show drun`; hello drop-down; timestamp-based pomodoro timer.
+  * Toasts draw the notification icon at 32 px (raw `image-data` avatars
+    clipped to a circle); notification-centre rows draw 28 px avatars and wrap
+    the body to two lines with an ellipsis.
+  * New `[bar-N]` options `hover_margin_x` / `hover_margin_y` and
+    `pill_margin_x` / `pill_margin_y` (0..32, default 0), plus per-widget
+    `pill_margin_x` / `pill_margin_y` (0..31) for taglist, taskbar and
+    caffeine.
+  * `mbar --log FILE` / `--log=FILE`: timestamped `[WARN]`, `[INFO]` and
+    `[MEM]` lines, startup and shutdown entries, memory reports every 30
+    minutes and on `SIGUSR1`, icon-cache/Lua-memory line, 2 MiB rotation to
+    `<file>.1`.
+  * Docs, config sample, tests and packaging updated for 0.6.1; every bundled
+    Lua module now has its own wiki page.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Tue, 16 Dec 2026
+
 mbar (0.6.0-1) unstable; urgency=medium
 
   * Taskbar and tray icons: icon files are rendered at the requested size and

@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.6.0
+Version:        0.6.1
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -46,6 +46,25 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Tue Dec 16 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.6.1-1
+- Event-driven Lua widgets: `panel.watch(cmd, callback)` helper watches (max 8
+  per widget, respawn 2 s after exit, polling remains as fallback); audio
+  modules watch `pactl subscribe`, network watches `nmcli monitor`, MPRIS
+  watches `playerctl -F status`.
+- Audio/microphone widgets change the default sink/source volume by ±5% on
+  scroll; MPRIS picks the best active player (Playing > Paused, respects
+  `player` and the drop-down switch); launcher precedence `cmd` > `launcher`
+  (+ `launcher_args`) > `rofi -show drun`; hello drop-down; timestamp-based
+  pomodoro timer.
+- Toasts draw notification icons at 32 px (circular raw `image-data` avatars);
+  the notification centre draws 28 px avatars and wraps the body to two lines.
+- Bar `hover_margin_x`/`hover_margin_y` and `pill_margin_x`/`pill_margin_y`
+  (0..32), plus per-widget pill margins for taglist, taskbar and caffeine.
+- `--log FILE` / `--log=FILE` timestamped `[WARN]`/`[INFO]`/`[MEM]` logging:
+  startup/shutdown, memory every 30 minutes and on `SIGUSR1`, icon-cache/Lua
+  memory line, 2 MiB rotation to `<file>.1`.
+- 11 per-module wiki pages, updated Lua/Configuration/Widgets/Notifications/
+  Toasts docs, `--log` docs and guide; version 0.6.1.
 * Tue Dec 16 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.6.0-1
 - Taskbar and tray icon sizing/centring fixes; icon files are rendered at the
   requested size, tray SNI pixmaps are scaled, premultiplied and centred.

@@ -1,5 +1,6 @@
 /* widget.c — widget registry and config option helpers. */
 
+#include "log.h"
 #include "widget.h"
 
 #include <stdio.h>
@@ -31,7 +32,7 @@ struct Widget *widget_create(const char *name, struct Bar *bar) {
     else if (strcmp(name, "caffeine") == 0) w = caffeine_widget_create(bar, cfg);
     else if (strcmp(name, "keyboard") == 0) w = keyboard_widget_create(bar, cfg);
     else
-        fprintf(stderr, "widget: unknown widget '%s' ignored\n", name);
+        log_warn("widget: unknown widget '%s' ignored\n", name);
 
     if (w && w->ops && w->ops->init) w->ops->init(w);
     return w;

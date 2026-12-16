@@ -1,6 +1,7 @@
 /* notifications.c widget — bell counter with a history drop-down. */
 
 #include <linux/input.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,6 +150,30 @@ static int nw_dd_row_at(Widget *w, int y) {
     return k;
 }
 
+/* Wrap `text` to at most max_lines lines of max_w pixels, ellipsizing the
+ * last visible line when it overflows. */
+static void draw_wrapped(cairo_t *cr, PangoLayout *layout,
+                         PangoFontDescription *font, const char *text, int x,
+                         int y, int max_w, int max_lines, int line_h,
+                         const char *color) {
+    if (!cr || !layout || !text) return;
+    pango_layout_set_font_description(layout, font);
+    pango_layout_set_text(layout, text, -1);
+    pango_layout_set_width(layout, max_w * PANGO_SCALE);
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+    pango_layout_set_height(layout, max_lines * line_h * PANGO_SCALE);
+
+    double r, g, b, a;
+    if (parse_color(color, &r, &g, &b, &a))
+        cairo_set_source_rgba(cr, r, g, b, a);
+    else
+        cairo_set_source_rgba(cr, 0.6, 0.6, 0.6, 1.0);
+
+    cairo_move_to(cr, x, y);
+    pango_cairo_show_layout(cr, layout);
+}
+
 static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     NotifWidgetData *d = w->data;
     Notify *n = notify_global();
@@ -188,17 +213,30 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
             cairo_fill(cr);
         }
         cairo_surface_t *icon = notify_notification_icon(n, nt);
+        int tx = 16; /* text column: indented when an icon is present */
         if (icon) {
-            cairo_set_source_surface(cr, icon, 16, y + 8);
-            cairo_paint(cr);
+            int ix = 14;
+            int iy = y + (DD_ITEM_H - 28) / 2;
+            if (nt->icon_data != NULL) {
+                /* Raw image-data avatars can be 64-256px: clip to a circle
+                 * so they cannot cover the row text. */
+                cairo_save(cr);
+                cairo_arc(cr, ix + 14, iy + 14, 14, 0, 2 * M_PI);
+                cairo_clip(cr);
+                render_icon_fit(cr, icon, ix, iy, 28, 28);
+                cairo_restore(cr);
+            } else {
+                render_icon_fit(cr, icon, ix, iy, 28, 28);
+            }
+            tx = 46;
         }
         char age[16];
         fmt_age(nt->time_ms, age, sizeof(age));
         draw_text(cr, layout, age, width - 60, y + 4, 48, 20, "#808080", false);
-        draw_text(cr, layout, nt->summary[0] ? nt->summary : nt->app_name,
-                  46, y + 2, width - 116, 22, "#e0e0e0", false);
-        draw_text(cr, layout, nt->body, 46, y + 24, width - 60, 30, "#9a9a9a",
-                  false);
+        draw_text(cr, layout, nt->summary[0] ? nt->summary : nt->app_name, tx,
+                  y + 2, width - 60 - tx, 22, "#e0e0e0", false);
+        draw_wrapped(cr, layout, bar_font(w->bar), nt->body, tx, y + 24,
+                     width - tx - 12, 2, 15, "#9a9a9a");
         if (k < count - 1) {
             if (parse_color("#333333ff", &r, &g, &b, &a)) {
                 cairo_set_source_rgba(cr, r, g, b, a);

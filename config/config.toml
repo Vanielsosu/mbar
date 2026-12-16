@@ -1,4 +1,4 @@
-# mbar configuration
+# mbar 0.6.1 configuration
 
 [general]
 font = "JetBrainsMono Nerd Font 12"
@@ -41,6 +41,14 @@ autohide = false
 hover = true
 hover_bg = "#ffffff12"
 hover_radius = 4
+# Inset of the hover pill from the widget's left/right edges and the bar's
+# top/bottom edges (0..32).
+hover_margin_x = 0
+hover_margin_y = 0
+# Inset of the active pill backgrounds (bar-wide default, 0..32; the
+# taglist/taskbar/caffeine widgets accept a per-widget override).
+pill_margin_x = 0
+pill_margin_y = 0
 # Optional inner edge lines along the bar's top and/or bottom edge.
 # border_width is clamped to 1..8.
 border_top = false
@@ -78,6 +86,8 @@ underline_height = 2
 # underline_color = "#83e0f2"   # default: active_bg
 border = false
 border_color = "#ffffff30"
+# pill_margin_x = 2   # active pill inset from tag left/right (default: bar pill_margin_x)
+# pill_margin_y = 2   # active pill inset from bar top/bottom
 
 [widget.taskbar]
 # Which clients to list: "monitor" (all clients on this bar's output,
@@ -105,6 +115,8 @@ active_fg = "#ffffff"
 underline = false
 underline_height = 2
 # underline_color = "#83e0f2"
+# pill_margin_x = 2   # button pill inset from left/right (default: bar pill_margin_x)
+# pill_margin_y = 2   # button pill inset from bar top/bottom
 
 # Right-click a taskbar button for a live window preview with Close/Hide;
 # middle-click minimises the window. Previews need `grim` installed.
@@ -117,6 +129,8 @@ underline_height = 2
 # glyph = ""                # fallback Nerd Font glyph when no icon file exists
 # icon_size = 16
 # active_fg = "#83e0f2"
+# pill_margin_x = 2   # pill inset from left/right (default: bar pill_margin_x)
+# pill_margin_y = 2   # pill inset from bar top/bottom
 
 [widget.tray]
 padding = 6
@@ -189,12 +203,14 @@ icon_size = 16
                                    # or $HOME/.config/mbar/widgets
 
 # Bundled examples worth trying: audio.lua and audio_mic.lua (volume/mute and
-# device selection through pactl; interactive drop-down menus), network.lua
-# (NetworkManager status + connection picker; requires nmcli), mpris.lua (MPRIS
-# media controls through playerctl or gdbus), launcher.lua (rofi/application
-# launcher with favorites), power.lua (Lock/Log out/Suspend/Reboot/Shutdown and
-# optional battery percentage), cpu_temp.lua, clock_extra.lua, pomodoro.lua,
-# quickmenu.lua, hello.lua.
+# device selection through pactl; interactive drop-down menus; scroll ±5%;
+# updates from `pactl subscribe`), network.lua (NetworkManager status +
+# connection picker; requires nmcli; updates from `nmcli monitor`), mpris.lua
+# (MPRIS media controls through playerctl or gdbus; updates from
+# `playerctl -F status`, active-player selection), launcher.lua (rofi or
+# custom launcher with favorites), power.lua (Lock/Log out/Suspend/Reboot/
+# Shutdown and optional battery percentage), cpu_temp.lua, clock_extra.lua,
+# pomodoro.lua, quickmenu.lua, hello.lua.
 # Modules can also show a named icon file via M.icon(opts): set show_icon
 # and optionally override the icon names. Clickable drop-down rows highlight
 # on hover; set hover_bg per widget (default "#ffffff1a") to change the row
@@ -205,6 +221,9 @@ icon_size = 16
 # icon_mute = "mute"       # muted state (defaults: "volume" / "mute")
 # icon_size = 16
 # spacing = 4
+# Scroll up/down over the widget raises/lowers the default sink by 5% (same
+# for audio_mic with the default source). Updates arrive from `pactl subscribe`
+# via panel.watch(); the module's tick_ms poll stays as a fallback.
 # [widget.lua.audio_mic]
 # show_icon = true
 # icon = "mic"             # muted default: "mic_mute"
@@ -233,15 +252,20 @@ icon_size = 16
 # icon_play = "play"       # defaults: "play" / "pause"
 # icon_pause = "pause"
 #
-# Application launcher: left click runs cmd detached; the drop-down lists
-# "All applications" plus favorites (comma-separated desktop ids; entries with
-# a space or "/" run as commands, bare names go through gtk-launch).
+# Application launcher: left click runs the launcher detached; the drop-down
+# lists "All applications" plus favorites (comma-separated desktop ids; entries
+# with a space or "/" run as commands, bare names go through gtk-launch).
+# Command precedence for "All applications": cmd (full command, e.g. "fuzzel")
+# > launcher (program, e.g. "tablonch") with optional launcher_args appended
+# > default "rofi -show drun".
 # [widget.lua.launcher]
 # show_icon = true
 # icon = "launcher"
 # label = "apps"
 # title = "Launcher"
-# cmd = "rofi -show drun"
+# launcher = "tablonch"      # launcher program, used when cmd is unset
+# launcher_args = "--drun"   # optional arguments appended to launcher
+# cmd = "rofi -show drun"    # full command; takes precedence over launcher
 # favorites = "firefox, org.gnome.Nautilus"
 #
 # Power/session menu: click opens Lock, Log out, Suspend, Reboot and Shutdown;

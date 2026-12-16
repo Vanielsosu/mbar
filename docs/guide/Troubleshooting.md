@@ -66,3 +66,15 @@ MBAR_DEBUG=1 mbar -c ~/.config/mbar/config.toml 2>&1 | tee mbar.log
 
 Prints Wayland protocol activity, tray item discovery/activation, configure
 events and lua module errors. Please include the log when reporting an issue.
+
+For a persistent file log use `--log` (see
+[Configuration](Configuration.md#diagnostics-and-file-logging---log)):
+
+```sh
+mbar -c ~/.config/mbar/config.toml --log ~/.cache/mbar.log
+```
+
+It writes timestamped `[WARN]`, `[INFO]` and `[MEM]` lines and rotates the file
+to `<file>.1` at 2 MiB. Memory reports are logged every 30 minutes, on
+`SIGUSR1` and at shutdown; the periodic and `SIGUSR1` reports are followed by
+an `[INFO] [cache]` line with the icon-cache count and Lua heap size.

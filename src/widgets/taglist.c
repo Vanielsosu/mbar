@@ -28,6 +28,8 @@ typedef struct {
     char underline_color[32];  /* defaults to active_bg */
     bool border;               /* 1px rounded outline around the active tag */
     char border_color[32];
+    /* Active pill inset (bar-level defaults, overridable per widget). */
+    int pill_margin_x, pill_margin_y;
 } TaglistData;
 
 static const IpcMonitor *bar_monitor(Bar *bar) {
@@ -128,6 +130,13 @@ static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
         bool occupied = tag_occupied(bar, tag);
         int bx = x + i * (d->tag_width + d->padding);
         int by = y + (h - rect_h) / 2;
+        /* Pill geometry: the tag rect inset by the pill margins. */
+        int dx = bx + d->pill_margin_x;
+        int dw = d->tag_width - 2 * d->pill_margin_x;
+        if (dw < 1) dw = 1;
+        int dh = rect_h - 2 * d->pill_margin_y;
+        if (dh < 4) dh = 4;
+        int dy = by + d->pill_margin_y;
 
         const char *bg = active ? d->active_bg
                         : urgent ? d->urgent_bg : d->inactive_bg;
@@ -136,12 +145,12 @@ static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
         double r, g, b, a;
         if (parse_color(bg, &r, &g, &b, &a)) {
             cairo_set_source_rgba(cr, r, g, b, a);
-            draw_rounded_rect(cr, bx, by, d->tag_width, rect_h, d->radius);
+            draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
             cairo_fill(cr);
         }
         /* Hover highlight on a non-active tag (brighter fill + outline). */
         if (!active && tag == d->hover_tag) {
-            draw_rounded_rect(cr, bx, by, d->tag_width, rect_h, d->radius);
+            draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
             cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
             cairo_fill_preserve(cr);
             cairo_set_source_rgba(cr, 1, 1, 1, 0.28);
@@ -154,19 +163,19 @@ static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
             parse_color(d->border_color, &r, &g, &b, &a)) {
             cairo_set_source_rgba(cr, r, g, b, a);
             cairo_set_line_width(cr, 1.0);
-            draw_rounded_rect(cr, bx + 0.5, by + 0.5, d->tag_width - 1,
-                              rect_h - 1, d->radius);
+            draw_rounded_rect(cr, dx + 0.5, dy + 0.5, dw - 1, dh - 1,
+                              d->radius);
             cairo_stroke(cr);
         }
-        /* Optional rounded underline centred at the bottom of the active
-         * tag's rect (width = tag_width - 8). */
+        /* Optional rounded underline near the bottom of the active tag's
+         * pill (width = pill width - 8). */
         if (active && d->underline &&
             parse_color(d->underline_color, &r, &g, &b, &a)) {
-            int uw = d->tag_width - 8;
-            if (uw < 1) uw = d->tag_width > 1 ? d->tag_width - 1 : d->tag_width;
-            int ux = bx + (d->tag_width - uw) / 2;
-            int uy = h - d->underline_height - 2;
-            if (uy < 0) uy = 0;
+            int uw = dw - 8;
+            if (uw < 1) uw = dw > 1 ? dw - 1 : dw;
+            int ux = dx + (dw - uw) / 2;
+            int uy = dy + dh - d->underline_height - 2;
+            if (uy < dy) uy = dy;
             cairo_set_source_rgba(cr, r, g, b, a);
             draw_rounded_rect(cr, ux, uy, uw, d->underline_height,
                               d->underline_height / 2.0);
@@ -350,6 +359,17 @@ Widget *taglist_widget_create(Bar *bar, const Config *cfg) {
     d->border = widget_opt_bool(cfg, "taglist", "border", false);
     snprintf(d->border_color, sizeof(d->border_color), "%s",
              widget_opt_str(cfg, "taglist", "border_color", "#ffffff30"));
+    {
+        const BarCfg *bc = bar_bcfg(bar);
+        d->pill_margin_x = widget_opt_int(cfg, "taglist", "pill_margin_x",
+                                          bc ? bc->pill_margin_x : 0);
+        d->pill_margin_y = widget_opt_int(cfg, "taglist", "pill_margin_y",
+                                          bc ? bc->pill_margin_y : 0);
+        if (d->pill_margin_x < 0) d->pill_margin_x = 0;
+        if (d->pill_margin_x > 31) d->pill_margin_x = 31;
+        if (d->pill_margin_y < 0) d->pill_margin_y = 0;
+        if (d->pill_margin_y > 31) d->pill_margin_y = 31;
+    }
 
     static const struct WidgetOps ops = {
         .measure = tl_measure,

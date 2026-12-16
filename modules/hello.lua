@@ -21,4 +21,11 @@ function M.click(button, x, y, opts)
     return true
 end
 
+function M.dropdown(opts)
+    return {
+        width = 200,
+        lines = {"hello", "click to cycle"},
+    }
+end
+
 return M

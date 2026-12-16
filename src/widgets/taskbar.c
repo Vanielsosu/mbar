@@ -44,6 +44,8 @@ typedef struct {
     bool underline;
     int underline_height; /* 1..6 */
     char underline_color[32];
+    /* Active pill inset (bar-level defaults, overridable per widget). */
+    int pill_margin_x, pill_margin_y;
     /* Drop-down state: cached preview image and target client id. */
     int dd_client_id;
     cairo_surface_t *dd_img;
@@ -167,26 +169,33 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
 
         const char *bg = c->is_focused ? d->active_bg : d->bg;
         const char *fg = c->is_focused ? d->active_fg : d->fg;
+        /* Pill geometry: the button rect inset by the pill margins. */
+        int dx = bx + d->pill_margin_x;
+        int dw = bw - 2 * d->pill_margin_x;
+        if (dw < 1) dw = 1;
+        int dh = rect_h - 2 * d->pill_margin_y;
+        if (dh < 4) dh = 4;
+        int dy = by + d->pill_margin_y;
         if (parse_color(bg, &r, &g, &b, &a)) {
             cairo_set_source_rgba(cr, r, g, b, a);
-            draw_rounded_rect(cr, bx, by, bw, rect_h, d->radius);
+            draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
             cairo_fill(cr);
         }
         /* Hover highlight for a non-focused button (on top of its bg). */
         if (!c->is_focused && btn_idx == d->hover_btn) {
             cairo_set_source_rgba(cr, 1, 1, 1, 0.09);
-            draw_rounded_rect(cr, bx, by, bw, rect_h, d->radius);
+            draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
             cairo_fill(cr);
         }
-        /* Optional underline along the bottom of the focused client's button,
+        /* Optional underline along the bottom of the focused client's pill,
          * inset 6px from each side. */
         if (c->is_focused && d->underline) {
-            int uw = bw - 12;
+            int uw = dw - 12;
             if (uw > 0 && parse_color(d->underline_color, &r, &g, &b, &a)) {
                 int uh = d->underline_height;
-                int ux = bx + 6;
-                int uy = by + rect_h - uh - 1;
-                if (uy < by) uy = by;
+                int ux = dx + 6;
+                int uy = dy + dh - uh - 1;
+                if (uy < dy) uy = dy;
                 cairo_set_source_rgba(cr, r, g, b, a);
                 draw_rounded_rect(cr, ux, uy, uw, uh, uh / 2.0);
                 cairo_fill(cr);
@@ -605,6 +614,17 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     const char *ul_default = (afg_opt && afg_opt[0]) ? afg_opt : "#83e0f2";
     snprintf(d->underline_color, sizeof(d->underline_color), "%s",
              widget_opt_str(cfg, "taskbar", "underline_color", ul_default));
+    {
+        const BarCfg *bc = bar_bcfg(bar);
+        d->pill_margin_x = widget_opt_int(cfg, "taskbar", "pill_margin_x",
+                                          bc ? bc->pill_margin_x : 0);
+        d->pill_margin_y = widget_opt_int(cfg, "taskbar", "pill_margin_y",
+                                          bc ? bc->pill_margin_y : 0);
+        if (d->pill_margin_x < 0) d->pill_margin_x = 0;
+        if (d->pill_margin_x > 31) d->pill_margin_x = 31;
+        if (d->pill_margin_y < 0) d->pill_margin_y = 0;
+        if (d->pill_margin_y > 31) d->pill_margin_y = 31;
+    }
 
     static const struct WidgetOps ops = {
         .measure = tb_measure,

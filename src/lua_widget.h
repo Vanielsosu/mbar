@@ -8,11 +8,6 @@
 
 #include "config.h"
 
-/* Maximum number of panel.watch() pipes the main loop polls at once.
- * Watchers beyond this are not polled (their output is picked up when a
- * slot frees up); the main loop sizes its pollfd array accordingly. */
-#define LUA_WATCH_MAX_FDS 16
-
 struct Bar; /* forward */
 struct Widget;
 typedef struct Ipc Ipc;
@@ -41,17 +36,28 @@ void lua_widget_set_ipc(Ipc *ipc);
 struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
                                  const char *name);
 
-/* panel.watch() plumbing for the main loop.
+/* panel.watch()/panel.exec_async() plumbing for the main loop.
+ *
+ * lua_widget_watch_fd_count(): number of currently pollable pipes; the main
+ * loop sizes/reallocs its pollfd array with 6 + this count each iteration,
+ * so there is no fixed cap on watches/exec_async jobs across widgets.
  *
  * lua_widget_watch_fds(): respawn any watch whose child exited (fd < 0 and
  * the respawn delay elapsed), then fill fds[start .. start+max-1] with the
- * still-alive watch pipes (events = POLLIN, revents = 0). Returns the number
- * of entries filled (0..max). Callers must not exceed the array bounds.
+ * still-alive watch pipes and pending panel.exec_async() pipes (events =
+ * POLLIN, revents = 0). Returns the number of entries filled (0..max).
+ * Callers must not exceed the array bounds.
  *
  * lua_widget_watch_handle(): poll reported `revents` on `fd`; drain the pipe,
  * invoke the owning widget's Lua callback per complete line and refresh the
  * widget's text. Dead pipes (EOF/error) are closed and scheduled for a lazy
- * respawn ~2 s later; the watch stays registered. */
+ * respawn ~2 s later; the watch stays registered.
+ *
+ * An fd belonging to a panel.exec_async() job instead accumulates stdout
+ * (capped at 64 KiB); when the child's stdout reaches EOF (or a read error
+ * occurs) the job's Lua callback is invoked once with the full output and
+ * the job is freed and the widget refreshed. */
+int lua_widget_watch_fd_count(void);
 int lua_widget_watch_fds(struct pollfd *fds, int start, int max);
 void lua_widget_watch_handle(int fd, short revents);
 

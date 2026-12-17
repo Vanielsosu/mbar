@@ -37,7 +37,9 @@
  *
  * The `panel` table: panel.dispatch(cmd) -> bool, panel.query(cmd) ->
  * string|nil, panel.exec(cmd) -> string|nil (popen output, 64 KiB cap),
- * panel.log(msg), panel.now() -> integer ms.
+ * panel.exec_async(cmd, callback) -> true|nil (callback runs once in the
+ * main loop with the command's stdout, 64 KiB cap), panel.log(msg),
+ * panel.now() -> integer ms.
  */
 
 #include "log.h"
@@ -69,81 +71,25 @@
 #include "widget.h"
 #include "widgets/widget_int.h"
 
-#define LUA_WIDGET_NAME_MAX 64
-#define LUA_OPT_TYPE_MAX    96
-#define LUA_DROPDOWN_MAX    32
-#define LUA_DROPDOWN_LINE   128
-#define LUA_MAX_OPTS        16
-#define LUA_DD_TITLE_H      30   /* title/header row height (interactive dd) */
-#define LUA_DD_ITEM_H       26   /* clickable row height */
-#define LUA_DD_SEP_H        8    /* separator row height */
-#define LUA_EXEC_MAX        (64 * 1024) /* panel.exec stdout cap */
-#define LUA_WATCH_MAX       8    /* panel.watch() limit per widget */
-#define LUA_WATCH_BUF       512  /* partial-line buffer per watch */
-#define LUA_WATCH_RESPAWN_MS 2000 /* respawn delay after the child exits */
+#include "lua_widget_internal.h"
 
-typedef struct {
-    char label[LUA_DROPDOWN_LINE];
-    int ref;               /* luaL_ref of the callback, or LUA_NOREF */
-    bool sep;              /* true = separator row (no callback) */
-} LuaDDItem;
-
-/* One panel.watch() child process per widget. */
-typedef struct {
-    int fd;                /* read end of the stdout pipe, -1 when dead */
-    pid_t pid;             /* child pid (SIGCHLD is SIG_IGN: auto-reaped) */
-    int ref;               /* luaL_ref of the Lua callback, or LUA_NOREF */
-    char *cmd;             /* strdup of the command string */
-    char buf[LUA_WATCH_BUF]; /* partial line not yet terminated by '\n' */
-    size_t len;            /* bytes in buf */
-    long long respawn_at;  /* render_now_ms() when a dead watch respawns */
-} LuaWatch;
-
-typedef struct {
-    struct Bar *bar;
-    const Config *cfg;
-    char name[LUA_WIDGET_NAME_MAX];
-    char opt_type[LUA_OPT_TYPE_MAX];
-    int ref;            /* registry reference to the module table */
-    int tick_ms;
-    char fg[32];
-    int padding;
-    int icon_size;      /* M.icon() icon size (default 16) */
-    int spacing;        /* gap between icon and text (default 4) */
-    char icon[64];      /* cached M.icon() result (icon file name), "" = none */
-    char text[256];     /* cached M.text() result */
-    bool broken;        /* module errored: empty text, no more Lua calls */
-    /* dropdown (filled from M.dropdown()) */
-    bool has_dd;
-    bool dd_known;
-    bool dd_items;      /* true = interactive items style, false = lines style */
-    int dd_w, dd_h;
-    char dd_title[LUA_DROPDOWN_LINE];
-    char dd_lines[LUA_DROPDOWN_MAX][LUA_DROPDOWN_LINE];
-    int dd_nlines;
-    LuaDDItem dd_item[LUA_DROPDOWN_MAX];
-    int dd_nitems;
-    int dd_hover;              /* hovered clickable row, -1 = none */
-    char dd_hover_bg[32];      /* row hover fill ([widget.lua.<name>] hover_bg) */
-    /* panel.watch() children (dynamic array, max LUA_WATCH_MAX entries) */
-    LuaWatch *watches;
-    int nwatches;
-    struct Widget *widget;     /* owning bar widget, for bar_redraw() */
-} LuaWidgetData;
-
-static lua_State *L = NULL;
+lua_State *L = NULL;
 static Ipc *g_lua_ipc = NULL;
-static void refresh_text(LuaWidgetData *d); /* defined with the widget ops */
+void refresh_text(LuaWidgetData *d); /* defined with the widget ops */
+static bool load_module(LuaWidgetData *d, char *err, size_t errlen);
+static void lw_retry(LuaWidgetData *d, struct Widget *w, long long now_ms);
+static void lw_fail(LuaWidgetData *d, const char *what, const char *err);
 /* Live widgets, so the main loop can map a ready watch pipe fd back to its
  * owner. Widgets register on create and unregister on destroy. */
-#define LW_MAX_WIDGETS 32
-static LuaWidgetData *g_widgets[LW_MAX_WIDGETS];
-static int g_nwidgets;
+/* Live widgets, grown dynamically (no fixed widget-count cap). */
+LuaWidgetData **g_widgets = NULL;
+int g_nwidgets = 0;
+static int g_widgets_cap = 0;
 /* The widget whose module function is currently on the Lua stack: panel.watch()
  * registers its pipe against this widget. Set around every Lua call into a
  * module (init/text/icon/dropdown/click/scroll/dropdown item callbacks) and
  * watch callbacks; NULL outside those calls. */
-static LuaWidgetData *g_current = NULL;
+LuaWidgetData *g_current = NULL;
 
 void lua_widget_set_ipc(Ipc *ipc) { g_lua_ipc = ipc; }
 
@@ -181,255 +127,6 @@ static int l_panel_now(lua_State *ls) {
     return 1;
 }
 
-/* panel.exec(cmd) -> string|nil. Runs cmd through /bin/sh -c, reads stdout
- * (capped at LUA_EXEC_MAX bytes), trims trailing CR/LF, returns it as a Lua
- * string. Returns nil on popen failure; never crashes or leaks fds. */
-static int l_panel_exec(lua_State *ls) {
-    const char *cmd = luaL_checkstring(ls, 1);
-    /* popen() already runs the command through /bin/sh -c; pass it verbatim
-     * so commands containing single quotes (e.g. playerctl --format
-     * '{{title}}|{{artist}}') keep working instead of breaking the quoting. */
-    FILE *fp = popen(cmd, "r");
-    if (!fp) { lua_pushnil(ls); return 1; }
-
-    char buf[LUA_EXEC_MAX + 1];
-    size_t total = 0;
-    while (total < LUA_EXEC_MAX) {
-        size_t n = fread(buf + total, 1, LUA_EXEC_MAX - total, fp);
-        if (n == 0) break;
-        total += n;
-    }
-    pclose(fp); /* always closes the pipe; no fd leak */
-    buf[total] = '\0';
-
-    /* Trim trailing CR/LF. */
-    while (total > 0 && (buf[total - 1] == '\n' || buf[total - 1] == '\r'))
-        total--;
-    buf[total] = '\0';
-
-    lua_pushlstring(ls, buf, total);
-    return 1;
-}
-
-/* ------------------------------------------------------------------ */
-/* panel.watch(cmd, callback) — event-driven child processes           */
-/* ------------------------------------------------------------------ */
-
-static void lw_log(const LuaWidgetData *d, const char *what, const char *err);
-
-static void lw_watch_kill(LuaWatch *w) {
-    if (w->pid > 0) kill(w->pid, SIGTERM);
-    w->pid = 0;
-}
-
-/* Spawn `/bin/sh -c cmd` with stdout connected to a pipe; the read end is
- * stored in w (non-blocking). Returns false on pipe/fork failure. The child
- * is auto-reaped (main sets SIGCHLD to SIG_IGN), never waitpid()ed. */
-static bool lw_watch_spawn(LuaWatch *w) {
-    int pfd[2];
-    if (pipe(pfd) < 0) {
-        log_warn("lua: watch: pipe() failed: %s\n", strerror(errno));
-        return false;
-    }
-    pid_t pid = fork();
-    if (pid < 0) {
-        log_warn("lua: watch: fork() failed: %s\n", strerror(errno));
-        close(pfd[0]);
-        close(pfd[1]);
-        return false;
-    }
-    if (pid == 0) {
-        /* Child: stdout -> write end, then exec the shell. */
-        close(pfd[0]);
-        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
-        close(pfd[1]);
-        execl("/bin/sh", "sh", "-c", w->cmd, (char *)NULL);
-        _exit(127);
-    }
-    /* Parent: keep the read end only. */
-    close(pfd[1]);
-    int flags = fcntl(pfd[0], F_GETFL, 0);
-    if (flags >= 0) fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
-    w->fd = pfd[0];
-    w->pid = pid;
-    w->len = 0;
-    w->respawn_at = 0;
-    return true;
-}
-
-/* panel.watch(cmd, callback) -> true | nil.
- * Runs cmd as `/bin/sh -c <cmd>` with stdout piped back; callback is invoked
- * with one line (string, no trailing '\n') per stdout line. The host refreshes
- * the owning widget's text after each batch of lines. Must be called from a
- * module function (g_current is set); returns nil otherwise. */
-static int l_panel_watch(lua_State *ls) {
-    const char *cmd = luaL_checkstring(ls, 1);
-    luaL_checktype(ls, 2, LUA_TFUNCTION);
-    LuaWidgetData *d = g_current;
-    if (!d) {
-        log_warn("lua: panel.watch() called outside a widget module\n");
-        lua_pushnil(ls);
-        return 1;
-    }
-    if (d->nwatches >= LUA_WATCH_MAX) {
-        log_warn("[lua] widget '%s': panel.watch(): too many watches (max %d)\n",
-                 d->name, LUA_WATCH_MAX);
-        lua_pushnil(ls);
-        return 1;
-    }
-    if (!d->watches) {
-        d->watches = calloc(LUA_WATCH_MAX, sizeof(LuaWatch));
-        if (!d->watches) {
-            log_warn("[lua] widget '%s': panel.watch(): out of memory\n", d->name);
-            lua_pushnil(ls);
-            return 1;
-        }
-    }
-    LuaWatch *w = &d->watches[d->nwatches];
-    w->fd = -1;
-    w->pid = 0;
-    w->ref = LUA_NOREF;
-    w->cmd = strdup(cmd);
-    w->len = 0;
-    w->respawn_at = 0;
-    if (!w->cmd) {
-        log_warn("[lua] widget '%s': panel.watch(): out of memory\n", d->name);
-        lua_pushnil(ls);
-        return 1;
-    }
-    w->ref = luaL_ref(ls, LUA_REGISTRYINDEX);
-    if (!lw_watch_spawn(w)) {
-        /* Keep the watch registered: it respawns lazily after ~2 s. */
-        luaL_unref(ls, LUA_REGISTRYINDEX, w->ref);
-        w->ref = LUA_NOREF;
-        free(w->cmd);
-        w->cmd = NULL;
-        d->nwatches--;
-        lua_pushnil(ls);
-        return 1;
-    }
-    d->nwatches++;
-    lua_pushboolean(ls, 1);
-    return 1;
-}
-
-/* ------------------------------------------------------------------ */
-/* Watch plumbing for the main loop (poll fds, line dispatch)          */
-/* ------------------------------------------------------------------ */
-
-static void lw_watch_refresh(LuaWidgetData *d) {
-    if (!d || d->broken) return;
-    /* g_current is already d while watch callbacks run (set in
-     * lua_widget_watch_handle), so a module that calls panel.watch() from a
-     * text callback keeps registering against the same widget. */
-    refresh_text(d);
-    if (d->widget) bar_redraw(d->widget->bar);
-}
-
-/* Close a dead pipe and schedule a lazy respawn. */
-static void lw_watch_mark_dead(LuaWatch *w) {
-    if (w->fd >= 0) close(w->fd);
-    w->fd = -1;
-    w->len = 0;
-    lw_watch_kill(w);
-    w->respawn_at = render_now_ms() + LUA_WATCH_RESPAWN_MS;
-}
-
-/* Invoke the stored callback for one complete line; errors are logged and
- * do not stop the loop. */
-static void lw_watch_call(LuaWidgetData *d, LuaWatch *w,
-                          const char *line, size_t len) {
-    if (w->ref == LUA_NOREF || !L) return;
-    lua_State *ls = L;
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, w->ref);
-    if (!lua_isfunction(ls, -1)) { lua_pop(ls, 1); return; }
-    lua_pushlstring(ls, line, len);
-    g_current = d; /* so panel.watch() inside the callback binds to this widget */
-    int rc = lua_pcall(ls, 1, 0, 0);
-    g_current = NULL;
-    if (rc != LUA_OK) {
-        const char *err = lua_tostring(ls, -1);
-        lua_pop(ls, 1);
-        lw_log(d, "watch callback", err);
-    }
-}
-
-/* Drain one ready watch pipe: read up to 4096 bytes, split into lines, call
- * the callback per line, then refresh the widget once. */
-static void lw_watch_drain(LuaWidgetData *d, LuaWatch *w) {
-    bool dead = false;
-    bool any = false;
-    char buf[1024];
-    size_t total = 0;
-    while (total < 4096) {
-        ssize_t n = read(w->fd, buf, sizeof(buf));
-        if (n > 0) {
-            total += (size_t)n;
-            for (ssize_t i = 0; i < n; i++) {
-                char c = buf[i];
-                if (w->len < sizeof(w->buf) - 1)
-                    w->buf[w->len++] = c;
-                if (c == '\n') {
-                    w->buf[w->len] = '\0';
-                    lw_watch_call(d, w, w->buf, w->len ? w->len - 1 : 0);
-                    w->len = 0;
-                    any = true;
-                }
-            }
-            continue;
-        }
-        if (n == 0) { dead = true; break; }        /* EOF */
-        if (errno != EAGAIN && errno != EWOULDBLOCK) { dead = true; break; }
-        break;                                      /* would block: done */
-    }
-    if (dead) {
-        lw_watch_mark_dead(w);
-    } else if (any) {
-        lw_watch_refresh(d);
-    }
-}
-
-int lua_widget_watch_fds(struct pollfd *fds, int start, int max) {
-    if (!fds || max <= 0) return 0;
-    long long now = render_now_ms();
-    int added = 0;
-    for (int di = 0; di < g_nwidgets && added < max; di++) {
-        LuaWidgetData *d = g_widgets[di];
-        if (!d) continue;
-        for (int wi = 0; wi < d->nwatches && added < max; wi++) {
-            LuaWatch *w = &d->watches[wi];
-            if (w->fd < 0 && w->cmd && now >= w->respawn_at) {
-                if (lw_watch_spawn(w))
-                    log_info("[lua] watch respawned for widget '%s'\n",
-                             d->name);
-                else
-                    w->respawn_at = now + LUA_WATCH_RESPAWN_MS;
-            }
-            if (w->fd >= 0) {
-                fds[start + added].fd = w->fd;
-                fds[start + added].events = POLLIN;
-                fds[start + added].revents = 0;
-                added++;
-            }
-        }
-    }
-    return added;
-}
-
-void lua_widget_watch_handle(int fd, short revents) {
-    (void)revents; /* POLLIN/POLLHUP/POLLERR all funnel through read() */
-    for (int di = 0; di < g_nwidgets; di++) {
-        LuaWidgetData *d = g_widgets[di];
-        for (int wi = 0; wi < d->nwatches; wi++) {
-            LuaWatch *w = &d->watches[wi];
-            if (w->fd == fd) {
-                lw_watch_drain(d, w);
-                return;
-            }
-        }
-    }
-}
-
 static const luaL_Reg panel_funcs[] = {
     {"dispatch", l_panel_dispatch},
     {"query",    l_panel_query},
@@ -437,6 +134,7 @@ static const luaL_Reg panel_funcs[] = {
     {"log",      l_panel_log},
     {"now",      l_panel_now},
     {"watch",    l_panel_watch},
+    {"exec_async", l_panel_exec_async},
     {NULL, NULL},
 };
 
@@ -541,9 +239,27 @@ long lua_widget_memory_kb(void) {
 /* Widget ops                                                          */
 /* ------------------------------------------------------------------ */
 
-static void lw_log(const LuaWidgetData *d, const char *what, const char *err) {
+void lw_log(const LuaWidgetData *d, const char *what, const char *err) {
     log_warn("[lua] widget '%s': %s: %s\n", d->name, what,
             err && *err ? err : "error");
+}
+
+/* Exponential retry backoff: 1s, 2s, 4s, 8s, 16s, 30s (capped). */
+static long long lw_backoff_ms(int failures) {
+    long long ms = 1000;
+    for (int i = 1; i < failures && ms < 30000; i++) ms *= 2;
+    if (ms > 30000) ms = 30000;
+    return ms;
+}
+
+/* Mark the widget broken and schedule a reload: the next tick after the
+ * backoff reloads the module from disk and retries M.text(). This makes
+ * syntax/runtime errors recoverable without restarting mbar. */
+static void lw_fail(LuaWidgetData *d, const char *what, const char *err) {
+    lw_log(d, what, err);
+    d->broken = true;
+    if (d->fail_count < 30) d->fail_count++;
+    d->retry_at = render_now_ms() + lw_backoff_ms(d->fail_count);
 }
 
 /* Push the opts table rebuilt from [widget.lua.<name>] config keys. */
@@ -562,15 +278,16 @@ static void push_opts(lua_State *ls, const LuaWidgetData *d) {
 static void refresh_icon(LuaWidgetData *d);
 
 /* Call M.text(opts); cache the result in d->text. */
-static void refresh_text(LuaWidgetData *d) {
+void refresh_text(LuaWidgetData *d) {
     if (d->broken) { d->text[0] = '\0'; return; }
+    d->fg_style[0] = '\0';
+    d->bg_style[0] = '\0';
     lua_State *ls = L;
     lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
     lua_getfield(ls, -1, "text");
     if (!lua_isfunction(ls, -1)) {
         lua_pop(ls, 2);
-        lw_log(d, "text", "missing or not a function");
-        d->broken = true;
+        lw_fail(d, "text", "missing or not a function");
         d->text[0] = '\0';
         return;
     }
@@ -581,18 +298,48 @@ static void refresh_text(LuaWidgetData *d) {
     if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
         lua_pop(ls, 2);
-        lw_log(d, "text", err);
-        d->broken = true;
+        lw_fail(d, "text", err);
         d->text[0] = '\0';
         return;
     }
+    bool got_text = false;
     if (lua_isstring(ls, -1)) {
-        lua_tostring(ls, -1);
         snprintf(d->text, sizeof(d->text), "%s", lua_tostring(ls, -1));
-    } else {
-        lw_log(d, "text", "did not return a string");
-        d->broken = true;
+        got_text = true;
+    } else if (lua_istable(ls, -1)) {
+        /* Dynamic styling: return { text = "...", fg = "#rrggbb[aa]",
+         * bg = "#rrggbb[aa]" }.  fg/bg are optional; text may be "". */
+        lua_getfield(ls, -1, "text");
+        if (lua_isstring(ls, -1)) {
+            snprintf(d->text, sizeof(d->text), "%s", lua_tostring(ls, -1));
+            got_text = true;
+        }
+        lua_pop(ls, 1);
+        lua_getfield(ls, -1, "fg");
+        if (lua_isstring(ls, -1)) {
+            const char *f = lua_tostring(ls, -1);
+            double r, g, b, a;
+            if (f && parse_color(f, &r, &g, &b, &a))
+                snprintf(d->fg_style, sizeof(d->fg_style), "%s", f);
+        }
+        lua_pop(ls, 1);
+        lua_getfield(ls, -1, "bg");
+        if (lua_isstring(ls, -1)) {
+            const char *f = lua_tostring(ls, -1);
+            double r, g, b, a;
+            if (f && parse_color(f, &r, &g, &b, &a))
+                snprintf(d->bg_style, sizeof(d->bg_style), "%s", f);
+        }
+        lua_pop(ls, 1);
+    }
+    if (!got_text) {
+        lw_fail(d, "text", "did not return a string or {text=...} table");
         d->text[0] = '\0';
+    }
+    if (got_text) {
+        d->broken = false;
+        d->fail_count = 0;
+        d->retry_at = 0;
     }
     lua_pop(ls, 2); /* result + module table */
     refresh_icon(d);
@@ -693,6 +440,7 @@ static void refresh_dropdown(LuaWidgetData *d) {
                 if (lua_istable(ls, -1) && d->dd_nitems < LUA_DROPDOWN_MAX) {
                     LuaDDItem *it = &d->dd_item[d->dd_nitems];
                     it->label[0] = '\0';
+                    it->icon[0] = '\0';
                     it->ref = LUA_NOREF;
                     it->sep = false;
                     lua_getfield(ls, -1, "sep");
@@ -701,6 +449,11 @@ static void refresh_dropdown(LuaWidgetData *d) {
                     lua_getfield(ls, -1, "label");
                     if (lua_isstring(ls, -1))
                         snprintf(it->label, sizeof(it->label), "%s",
+                                 lua_tostring(ls, -1));
+                    lua_pop(ls, 1);
+                    lua_getfield(ls, -1, "icon");
+                    if (lua_isstring(ls, -1))
+                        snprintf(it->icon, sizeof(it->icon), "%s",
                                  lua_tostring(ls, -1));
                     lua_pop(ls, 1);
                     if (!it->sep) {
@@ -753,30 +506,57 @@ static void refresh_dropdown(LuaWidgetData *d) {
 static int lw_measure_op(struct Widget *w, int h) {
     (void)h;
     LuaWidgetData *d = w->data;
-    if (!d->text[0]) refresh_text(d);
+    if (!d->text[0] && !d->broken) refresh_text(d);
+    char ph[64];
+    const char *txt = d->text;
+    if (!txt[0] && d->broken) {
+        snprintf(ph, sizeof(ph), "!%.56s", d->name);
+        txt = ph;
+    }
     PangoLayout *layout = bar_layout(w->bar);
     pango_layout_set_font_description(layout, bar_font(w->bar));
     pango_layout_set_width(layout, -1);
-    pango_layout_set_text(layout, d->text, -1);
-    int pw = 0, ph = 0;
-    pango_layout_get_pixel_size(layout, &pw, &ph);
+    pango_layout_set_text(layout, txt, -1);
+    int pw = 0, ph2 = 0;
+    pango_layout_get_pixel_size(layout, &pw, &ph2);
     return lw_icon_width(d) + pw + d->padding * 2;
 }
 
 static void lw_draw(struct Widget *w, cairo_t *cr, int x, int y, int h) {
     LuaWidgetData *d = w->data;
-    if (!d->text[0]) refresh_text(d);
+    if (!d->text[0] && !d->broken) refresh_text(d);
+    char ph[64];
+    const char *txt = d->text;
+    if (!txt[0] && d->broken) {
+        snprintf(ph, sizeof(ph), "!%.56s", d->name);
+        txt = ph;
+    }
+    const char *fg = d->fg_style[0] ? d->fg_style : d->fg;
+    if (d->bg_style[0]) {
+        double r, g, b, a;
+        if (parse_color(d->bg_style, &r, &g, &b, &a)) {
+            double bx = x + d->bg_margin_x;
+            double by = y + d->bg_margin_y;
+            double bw = w->width - 2.0 * d->bg_margin_x;
+            double bh = h - 2.0 * d->bg_margin_y;
+            if (bw > 0 && bh > 0) {
+                cairo_set_source_rgba(cr, r, g, b, a);
+                draw_rounded_rect(cr, bx, by, bw, bh, d->bg_radius);
+                cairo_fill(cr);
+            }
+        }
+    }
     PangoLayout *layout = bar_layout(w->bar);
     pango_layout_set_font_description(layout, bar_font(w->bar));
     int iw = lw_icon_width(d);
     int tx = x + d->padding;
     if (iw > 0) {
         int isz = d->icon_size > 0 ? d->icon_size : 16;
-        icon_draw(cr, d->icon, isz, tx, y + (h - isz) / 2, d->fg);
+        icon_draw(cr, d->icon, isz, tx, y + (h - isz) / 2, fg);
         tx += iw;
     }
-    draw_text(cr, layout, d->text, tx, y, w->width - d->padding * 2 - iw, h,
-              d->fg, false);
+    draw_text(cr, layout, txt, tx, y, w->width - d->padding * 2 - iw, h,
+              fg, false);
 }
 
 static bool lw_click(struct Widget *w, uint32_t button, int x, int y) {
@@ -797,8 +577,7 @@ static bool lw_click(struct Widget *w, uint32_t button, int x, int y) {
         if (rc != LUA_OK) {
             const char *err = lua_tostring(ls, -1);
             lua_pop(ls, 2);
-            lw_log(d, "click", err);
-            d->broken = true;
+            lw_fail(d, "click", err);
             return false;
         }
         handled = lua_toboolean(ls, -1);
@@ -837,8 +616,7 @@ static void lw_scroll(struct Widget *w, int axis, int delta) {
     if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
         lua_pop(ls, 2);
-        lw_log(d, "scroll", err);
-        d->broken = true;
+        lw_fail(d, "scroll", err);
     } else {
         lua_pop(ls, 1); /* module table */
         refresh_text(d);
@@ -848,9 +626,16 @@ static void lw_scroll(struct Widget *w, int axis, int delta) {
 
 static void lw_tick(struct Widget *w, long long now_ms) {
     LuaWidgetData *d = w->data;
-    if (d->broken) return;
+    if (d->broken) {
+        if (now_ms < d->retry_at) {
+            w->next_tick = d->retry_at;
+            return;
+        }
+        lw_retry(d, w, now_ms);
+        return;
+    }
     refresh_text(d);
-    w->next_tick = now_ms + d->tick_ms;
+    w->next_tick = d->broken ? d->retry_at : now_ms + d->tick_ms;
 }
 
 static void lw_dd_size(struct Widget *w, int *width, int *height) {
@@ -937,8 +722,17 @@ static void lw_dd_draw(struct Widget *w, cairo_t *cr, int width, int height) {
             draw_rounded_rect(cr, 8, y + 1, width - 16, LUA_DD_ITEM_H - 2, 6);
             cairo_fill(cr);
         }
-        draw_text(cr, layout, it->label, 12, y, width - 24, LUA_DD_ITEM_H,
-                  "#d4d4d4", false);
+        if (it->icon[0]) {
+            int isz = 16;
+            icon_draw(cr, it->icon, isz, 12,
+                      y + (LUA_DD_ITEM_H - isz) / 2, "#d4d4d4");
+            draw_text(cr, layout, it->label, 12 + isz + 8, y,
+                      width - (12 + isz + 8) - 12, LUA_DD_ITEM_H,
+                      "#d4d4d4", false);
+        } else {
+            draw_text(cr, layout, it->label, 12, y, width - 24, LUA_DD_ITEM_H,
+                      "#d4d4d4", false);
+        }
         y += LUA_DD_ITEM_H;
     }
 }
@@ -963,8 +757,8 @@ static bool lw_dd_click(struct Widget *w, uint32_t button, int x, int y) {
     if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
         lua_pop(ls, 1);
-        lw_log(d, "dropdown callback", err);
-        return true; /* keep the menu alive; just no refresh */
+        lw_fail(d, "dropdown callback", err);
+        return true; /* keep the menu alive; retry reload on the next tick */
     }
     /* Re-fetch the menu so device lists/volume labels refresh live, and
      * refresh the bar text too: dropdown actions (e.g. volume +5%) change
@@ -988,17 +782,7 @@ static void lw_destroy(struct Widget *w) {
             break;
         }
     }
-    for (int i = 0; i < d->nwatches; i++) {
-        LuaWatch *w = &d->watches[i];
-        if (w->fd >= 0) close(w->fd);
-        if (w->pid > 0) kill(w->pid, SIGTERM);
-        if (w->ref != LUA_NOREF && L)
-            luaL_unref(L, LUA_REGISTRYINDEX, w->ref);
-        free(w->cmd);
-    }
-    free(d->watches);
-    d->watches = NULL;
-    d->nwatches = 0;
+    lua_children_stop(d);
     dd_unref_items(d);
     if (d->ref != LUA_NOREF && L) luaL_unref(L, LUA_REGISTRYINDEX, d->ref);
     free(d);
@@ -1035,6 +819,100 @@ static bool load_module(LuaWidgetData *d, char *err, size_t errlen) {
     return true;
 }
 
+/* Module name used by require() (dashes become underscores). */
+static void lw_modname(const LuaWidgetData *d, char *out, size_t outlen) {
+    snprintf(out, outlen, "%s", d->name);
+    for (char *p = out; *p; p++) if (*p == '-') *p = '_';
+}
+
+/* Drop package.loaded[name] so a reload re-reads the .lua file from disk. */
+static void lw_forget_module(const LuaWidgetData *d) {
+    if (!L) return;
+    char modname[LUA_WIDGET_NAME_MAX + 8];
+    lw_modname(d, modname, sizeof(modname));
+    lua_getglobal(L, "package");
+    if (!lua_istable(L, -1)) { lua_pop(L, 1); return; }
+    lua_getfield(L, -1, "loaded");
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        lua_setfield(L, -2, modname);
+    }
+    lua_pop(L, 2);
+}
+
+/* Call M.init(opts) and M.tick_ms() for a freshly loaded module. */
+static void lw_call_init_and_tick(LuaWidgetData *d) {
+    lua_State *ls = L;
+    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
+    lua_getfield(ls, -1, "init");
+    if (lua_isfunction(ls, -1)) {
+        push_opts(ls, d);
+        g_current = d;
+        int rc = lua_pcall(ls, 1, 0, 0);
+        g_current = NULL;
+        if (rc != LUA_OK) {
+            const char *e = lua_tostring(ls, -1);
+            lua_pop(ls, 2);
+            lw_fail(d, "init", e);
+        } else {
+            lua_pop(ls, 1);
+        }
+    } else {
+        lua_pop(ls, 2);
+    }
+
+    if (d->broken) return;
+    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
+    lua_getfield(ls, -1, "tick_ms");
+    if (lua_isfunction(ls, -1)) {
+        g_current = d;
+        int rc = lua_pcall(ls, 0, 1, 0);
+        g_current = NULL;
+        if (rc == LUA_OK && lua_isnumber(ls, -1)) {
+            int t = (int)lua_tointeger(ls, -1);
+            if (t < 100) t = 100;
+            if (t > 60000) t = 60000;
+            d->tick_ms = t;
+        }
+        lua_pop(ls, 1);
+    }
+    lua_pop(ls, 1);
+}
+
+/* Reload the module from disk after an error and retry M.text(). If the file
+ * is still broken, lw_fail() keeps the backoff running (1s..30s). */
+static void lw_retry(LuaWidgetData *d, struct Widget *w, long long now_ms) {
+    if (d->ref != LUA_NOREF && L) {
+        luaL_unref(L, LUA_REGISTRYINDEX, d->ref);
+        d->ref = LUA_NOREF;
+    }
+    lua_children_stop(d);
+    dd_unref_items(d);
+    lw_forget_module(d);
+    d->has_dd = false;
+    d->dd_known = false;
+    d->dd_nlines = 0;
+    d->dd_nitems = 0;
+    d->dd_title[0] = '\0';
+    d->dd_hover = -1;
+    d->broken = false;
+    char err[256] = "";
+    if (!load_module(d, err, sizeof(err))) {
+        lw_fail(d, "reload", err);
+        if (w) {
+            if (w->bar) bar_redraw(w->bar);
+            w->next_tick = d->retry_at;
+        }
+        return;
+    }
+    lw_call_init_and_tick(d);
+    if (!d->broken) refresh_text(d);
+    if (w) {
+        if (w->bar) bar_redraw(w->bar);
+        w->next_tick = d->broken ? d->retry_at : now_ms + d->tick_ms;
+    }
+}
+
 struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
                                  const char *name) {
     if (!name || !name[0]) return NULL;
@@ -1064,62 +942,30 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
     if (d->icon_size > 64) d->icon_size = 64;
     d->spacing = widget_opt_int(cfg, d->opt_type, "spacing", 4);
     if (d->spacing < 0) d->spacing = 0;
+    d->bg_radius = widget_opt_int(cfg, d->opt_type, "bg_radius", 4);
+    if (d->bg_radius < 0) d->bg_radius = 0;
+    if (d->bg_radius > 32) d->bg_radius = 32;
+    d->bg_margin_x = widget_opt_int(cfg, d->opt_type, "bg_margin_x", 0);
+    if (d->bg_margin_x < 0) d->bg_margin_x = 0;
+    if (d->bg_margin_x > 32) d->bg_margin_x = 32;
+    d->bg_margin_y = widget_opt_int(cfg, d->opt_type, "bg_margin_y", 0);
+    if (d->bg_margin_y < 0) d->bg_margin_y = 0;
+    if (d->bg_margin_y > 32) d->bg_margin_y = 32;
     d->dd_hover = -1;
     snprintf(d->dd_hover_bg, sizeof(d->dd_hover_bg), "%s",
              widget_opt_str(cfg, d->opt_type, "hover_bg", "#ffffff1a"));
 
     char err[256] = "";
     if (!load_module(d, err, sizeof(err))) {
-        log_warn("[lua] widget '%s': %s\n", name, err);
-        free(d); free(w);
-        return NULL;
-    }
-
-    lua_State *ls = L;
-
-    /* M.init(opts) — optional, called once. g_current is set so a module
-     * calling panel.watch() from init() registers against this widget. */
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
-    lua_getfield(ls, -1, "init");
-    if (lua_isfunction(ls, -1)) {
-        push_opts(ls, d);
-        g_current = d;
-        int rc = lua_pcall(ls, 1, 0, 0);
-        g_current = NULL;
-        if (rc != LUA_OK) {
-            const char *e = lua_tostring(ls, -1);
-            lua_pop(ls, 2);
-            log_warn("[lua] widget '%s': init: %s\n", name,
-                    e ? e : "error");
-            d->broken = true;
-        } else {
-            lua_pop(ls, 1); /* module table */
-        }
+        lw_fail(d, "load", err);
     } else {
-        lua_pop(ls, 2);
+        lw_call_init_and_tick(d);
     }
-
-    /* M.tick_ms() — optional, evaluated once, clamped to 100..60000. */
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
-    lua_getfield(ls, -1, "tick_ms");
-    if (lua_isfunction(ls, -1)) {
-        g_current = d;
-        int rc = lua_pcall(ls, 0, 1, 0);
-        g_current = NULL;
-        if (rc == LUA_OK && lua_isnumber(ls, -1)) {
-            int t = (int)lua_tointeger(ls, -1);
-            if (t < 100) t = 100;
-            if (t > 60000) t = 60000;
-            d->tick_ms = t;
-        }
-        lua_pop(ls, 1);
-    }
-    lua_pop(ls, 1); /* module table */
 
     snprintf(w->name, sizeof(w->name), "lua:%s", name);
     w->bar = bar;
     w->data = d;
-    w->next_tick = render_now_ms() + d->tick_ms;
+    w->next_tick = d->broken ? d->retry_at : render_now_ms() + d->tick_ms;
 
     static const struct WidgetOps ops = {
         .measure = lw_measure_op,
@@ -1138,11 +984,19 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
 
     /* Register in the live-widget table so the main loop can map a ready
      * watch pipe fd back to this widget. */
-    if (g_nwidgets < LW_MAX_WIDGETS) {
+    if (g_nwidgets >= g_widgets_cap) {
+        int nc = g_widgets_cap ? g_widgets_cap * 2 : 16;
+        LuaWidgetData **ng = realloc(g_widgets, (size_t)nc * sizeof(*ng));
+        if (ng) {
+            g_widgets = ng;
+            g_widgets_cap = nc;
+        }
+    }
+    if (g_nwidgets < g_widgets_cap) {
         g_widgets[g_nwidgets++] = d;
     } else {
-        log_warn("[lua] widget '%s': too many lua widgets (max %d), "
-                 "panel.watch() polling disabled\n", name, LW_MAX_WIDGETS);
+        log_warn("[lua] widget '%s': out of memory registering widget; "
+                 "panel.watch()/exec_async() polling disabled\n", name);
     }
     return w;
 }

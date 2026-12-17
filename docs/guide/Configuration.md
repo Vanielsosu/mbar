@@ -13,7 +13,7 @@ values.
 `FILE`:
 
 ```text
-2026-12-16 02:40:23 [INFO] [startup] mbar 0.6.1 starting (log opened)
+2026-12-16 02:40:23 [INFO] [startup] mbar 0.7.0 starting (log opened)
 2026-12-16 02:40:23 [WARN] mbar: warning: IPC watch 'watch all-clients' unavailable, falling back to polling
 2026-12-16 03:10:23 [MEM] periodic: rss=18240 kB data=9024 kB
 2026-12-16 03:10:23 [INFO] [cache] icons=42 lua=310 kB
@@ -38,6 +38,30 @@ values.
   is not created; if the file cannot be opened a message is printed to stderr
   and file logging stays disabled.
 - Without `--log`, nothing is written to any log file.
+
+## Reloading (SIGHUP)
+
+Send `SIGHUP` to reload the configuration file and all Lua modules **in place**:
+
+```sh
+kill -HUP "$(pidof mbar)"
+```
+
+- The new config is parsed and validated first; if it is invalid, the error is
+  logged (`mbar: reload: ... (keeping current config)`) and the running
+  configuration stays in place.
+- On success the bars are destroyed and recreated from the new config, the
+  Lua state is restarted and the current compositor state is re-applied.
+- The compositor IPC connection, tray host/observer state, notification history
+  (and notification server), toast queue and the wallpaper process survive the
+  reload, so notification history is kept.
+- Toast and wallpaper options are read when those subsystems start: structural
+  changes under `[toast]` or `[wallpaper]` require a full restart. Lua widget
+  modules are re-read from disk on every reload.
+- `SIGUSR1` remains the on-demand memory report (see above); `SIGINT`/
+  `SIGTERM` still exit cleanly.
+- Bars are recreated only for outputs that currently exist; if a monitor is
+  gone, its bar is not recreated by that reload.
 
 The file has three kinds of sections:
 

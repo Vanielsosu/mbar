@@ -23,7 +23,6 @@
 #include <stddef.h>
 
 #define MAX_BARS 8
-#define MAX_WIDGETS_PER_SIDE 16
 #define MAX_WIDGET_TYPES 24
 #define MAX_WIDGET_OPTS 16
 #define MAX_WALLPAPER_MONITORS 8
@@ -35,10 +34,11 @@ typedef struct {
     char position[16];              /* top | bottom */
     int  height;
     char layer[16];                 /* top | bottom | overlay */
-    char left[MAX_WIDGETS_PER_SIDE][32];
-    char center[MAX_WIDGETS_PER_SIDE][32];
-    char right[MAX_WIDGETS_PER_SIDE][32];
+    char **left;                    /* dyn array of widget names */
+    char **center;
+    char **right;
     int  nleft, ncenter, nright;
+    int  left_cap, center_cap, right_cap;
     char background[32];
     int  padding;
     int  spacing;
@@ -142,6 +142,7 @@ typedef struct {
 
 bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen);
 bool config_validate(const Config *cfg, char *err, size_t errlen);
+void config_clear_widget_lists(Config *cfg);
 
 const char *config_widget_opt(const Config *cfg, const char *type, const char *key);
 int  config_widget_int(const Config *cfg, const char *type, const char *key, int dflt);

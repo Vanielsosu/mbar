@@ -225,6 +225,26 @@ static void test_config(void) {
               "config_validate(config-hover.toml) succeeds (%s)", err);
     }
 
+    /* Widget lists are dynamic: >16 per side and >48 total must survive. */
+    ConfigStore many;
+    ok = config_load(&many, "tests/fixtures/config-many.toml", err, sizeof(err));
+    CHECK(ok, "config_load(config-many.toml) succeeds (%s)", err);
+    if (ok) {
+        const BarCfg *mb = &many.cfg.bars[0];
+        CHECK(mb->nleft == 20 && mb->ncenter == 10 && mb->nright == 20,
+              "config-many keeps all 50 widgets (left=%d center=%d right=%d)",
+              mb->nleft, mb->ncenter, mb->nright);
+        CHECK(mb->nleft >= 20 && strcmp(mb->left[19], "clock") == 0,
+              "config-many left[19] parsed as clock (\"%s\")",
+              mb->nleft >= 20 ? mb->left[19] : "");
+        CHECK(mb->nright >= 20 && strcmp(mb->right[19], "clock") == 0,
+              "config-many right[19] parsed as clock (\"%s\")",
+              mb->nright >= 20 ? mb->right[19] : "");
+        CHECK(config_validate(&many.cfg, err, sizeof(err)),
+              "config_validate(config-many.toml) succeeds (%s)", err);
+        config_clear_widget_lists(&many.cfg);
+    }
+
     /* Invalid fixture: bar height 4 is outside 8..512, so config_load()
      * must fail with a non-empty error message. */
     ConfigStore bad;

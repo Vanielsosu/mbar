@@ -1027,3 +1027,138 @@ restore` / `hidden on another tag`).
   `packaging/nfpm.yaml`, `rpm/mbar.spec` (Version + 0.6.1-1 changelog entry),
   `debian/changelog` (new 0.6.1-1 entry) and the install package names in
   README/Installation docs.
+
+### 12.14 Bundled layout.lua module (0.7.0)
+
+- New `modules/layout.lua`: per-tag MangoWM layout switcher. `M.text(opts)`
+  shows the full layout name of the active tag on the focused monitor (or
+  `opts.monitor`), mapping the `get all-monitors` `layout` symbol (`DW`, `F`,
+  ...) through `get layouts` (`dwindle`, `fair`, ...); `?` when unavailable.
+- Interactions: left click cycles `opts.layouts` (default
+  `tile,scroller,monocle,grid,deck,dwindle,fair`) via
+  `panel.dispatch("setlayout," .. name)`; scroll up/down cycles forward/back;
+  right click returns false so the bar opens the drop-down (width 180, title
+  `Layout — tag N`, one row per layout, current marked `● name`, callbacks run
+  `setlayout,<name>`).
+- `M.init()` registers `panel.watch("mmsg watch all-monitors", ...)` so changes
+  to the active tag/layout refresh immediately; `tick_ms()` 300 ms stays as
+  fallback. (`panel.watch()` runs commands through `/bin/sh`, so the `mmsg`
+  prefix is required; `panel.query()` prepends `mmsg` itself.) Verified against
+  MangoWM 0.19.14 (`setlayout` is comma-separated; the original module used a
+  space and raw button numbers `1`/`3` instead of `panel.BTN_LEFT`/
+  `panel.BTN_RIGHT`, and showed symbols instead of names).
+- Icon: `M.icon(opts)` returns nil unless `show_icon = true`; by default it
+  follows the current layout and maps `tile/scroller/monocle/grid/deck/dwindle/
+  fair` to `layout-tile.png`, `layout-scroller.png`, `layout-monocle.png`,
+  `layout-grid.png`, `layout-deck.png`, `layout-dwindle.png` and
+  `layout-fair.png` (unknown layouts fall back to `layout.png`); `icon = "..."`
+  pins a fixed icon instead. Dropdown rows carry the same icon via the new
+  optional `icon` field on Lua `items` rows (`LuaDDItem.icon`, `icon_draw` at
+  16 px to the left of the label), so the right-click menu shows each layout's
+  glyph.
+- `icon_only = true` (default false): `M.text` returns `""` and the per-layout
+  icon is shown even without `show_icon = true`; click/scroll/drop-down keep
+  working (saves bar space). All icons are 256x256 RGBA white glyphs (rendered
+  at `icon_size`, default 16 px): `icons/layout.png` was generated locally with
+  Qwen-Image via ComfyUI and processed to the Variant-B filled-white style; the
+  seven per-layout panes were drawn as crisp vector shapes in the same style
+  (each ~1.5-2.4 KB, supersampled, rounded panes on the shared 26 px padding).
+- Docs: `docs/guide/Lua-layout.md` + `.wiki/Lua-layout.md`; `Lua-Widgets` tables,
+  `.wiki/_Sidebar.md`, `Home`/`docs/guide/README.md`, `README.md`,
+  `config/config.toml` comment + `[widget.lua.layout]` example updated.
+- Tests: `tests/lua/test_modules.lua` adds a `layout` scenario (monitor
+  selection, symbol mapping, click/scroll dispatch, right click false,
+  drop-down marker/callback, `M.init` watch, custom `layouts`, per-layout icon
+  map + unknown fallback, dropdown row icons, icon_only) — 203 Lua checks pass
+  (C suite later grew to 174 with the 0.7.0 config-list tests).
+
+### 12.15 0.7.0 — dynamic Lua styling/errors, SIGHUP reload, split architecture, dynamic caps, CI and backend scope
+
+- **Non-blocking Lua API (`panel.exec_async`)**: `panel.exec_async(cmd, cb)`
+  forks `/bin/sh -c cmd`, reads stdout through a non-blocking pipe polled by the
+  main loop (64 KiB cap, trailing CR/LF trimmed) and invokes `cb(stdout)` at
+  EOF; `panel.exec`/`panel.watch`/`exec_async` child plumbing now lives in new
+  `src/lua_children.c` with structs/constants shared via
+  `src/lua_widget_internal.h`; watches/exec jobs are dynamic arrays that double
+  from 4 (`lua_children_stop` kills/unrefs everything on destroy/reload), and
+  `lua_widget_watch_fd_count()` lets `src/main.c` size its `pollfd` array
+  dynamically (old `LUA_WATCH_MAX_FDS`, `LUA_WATCH_MAX`, `LUA_EXEC_ASYNC_MAX`
+  removed).
+- **Dynamic Lua text styling**: `M.text(opts)` may return a table
+  `{ text = "...", fg = "#rrggbb[aa]", bg = "#rrggbb[aa]" }` (text required;
+  colours validated by `parse_color`, invalid ignored). `fg` overrides text and
+  icon colour; `bg` fills a rounded pill behind the widget. New host options
+  `bg_radius` (4, 0..32), `bg_margin_x`/`bg_margin_y` (0, 0..32) in
+  `[widget.lua.<name>]`; styles reset on each `text()` call.
+- **Recoverable Lua errors**: `lw_fail()` logs `[lua] widget '<name>': <phase>:
+  <error>`, marks `broken`, increments `fail_count` (cap 30) and schedules
+  `retry_at` with `lw_backoff_ms`: 1 s, 2 s, 4 s, 8 s, 16 s, then 30 s. While
+  broken the widget shows `!<name>` (via `snprintf(ph, sizeof(ph), "!%.56s",
+  d->name)`) and ignores click/scroll. `lw_tick` waits for `retry_at` then
+  `lw_retry()` unrefs the module, stops children, clears drop-down state,
+  forgets `package.loaded[<name>]`, reloads the `.lua` file, runs
+  init/tick/text and redraws. Initial load failure creates a broken widget
+  instead of aborting; success resets `broken/fail_count/retry_at`. Error
+  paths cover loading, `text`, `click`, `scroll`, `dropdown` and row callbacks.
+- **Live reload (`SIGHUP`)**: `src/main.c` handles `SIGHUP` (`g_reload_requested`
+  flag processed at the top of the poll loop): parses/validates a new config
+  into `ConfigStore new_store`; on failure logs `mbar: reload: %s (keeping
+  current config)`. On success: `destroy_bars`, `lua_widget_shutdown`,
+  `config_clear_widget_lists(&g_store.cfg)`, assign `g_store`/`g_cfg`, reload
+  icons/theme, `create_bars`, re-apply cached `g_keyboard_layout`, re-apply
+  IPC state and refresh bars. Compositor IPC connection, tray, notification
+  history/server, toasts and wallpaper keep running; `[toast]`/`[wallpaper]`
+  structural changes still require a restart. **Live-test bug fixed**: the
+  reload path freed the main `pollfd` array without clearing `fds`/`fds_cap`,
+  so a config with enough watch fds (the real user config) reused freed memory
+  and segfaulted right after the reload log line; now `fds = NULL; fds_cap = 0;`
+  after `free(fds)` and the next loop grows a fresh array (verified with the
+  full user config: process alive, both bars recreated, 0 warnings).
+- **Architecture split**: `src/tray.c` metadata/icon/resolve block moved to new
+  `src/tray_icon.c` with shared structs/prototypes in `src/tray_internal.h`;
+  `tray.c` keeps SNI host/observer discovery, menu glue and item table
+  (`TrayState.items` dynamic, `MAX_ITEMS` removed; `tray_item_icon_at`
+  exported). `src/lua_widget.c` keeps widget/module lifecycle, styling and
+  drop-down rendering; child-process/Lua-call helpers moved to
+  `src/lua_children.c`. `src/lua_widget.h` exposes
+  `lua_widget_watch_fd_count()`.
+- **Dynamic caps**: `BarCfg.left/center/right` are now `char **` with
+  `nleft/ncenter/nright` + capacities (`side_append` / dynamic
+  `parse_string_array`, `config_clear_widget_lists`), removing
+  `MAX_WIDGETS_PER_SIDE 16`; `Bar.widgets` is a growing `Widget **` (remove
+  `MAX_BAR_WIDGETS 48`); Lua widget registry (`g_widgets`) grows via realloc
+  (remove `LW_MAX_WIDGETS 32`); watch/exec arrays grow; main pollfd array grows;
+  tray item array grows. Remaining fixed bounds: `LUA_DROPDOWN_MAX 32` rows,
+  `TRAY_MAX_PIXMAPS 64`. `Makefile` now declares header dependencies
+  (`HDR := $(wildcard src/*.h src/widgets/*.h)`, `$(OBJ): $(HDR)`,
+  `$(TESTBIN): $(HDR)`) so struct layout changes cannot leave stale objects.
+- **Wayland-standard backend scope**: new `docs/guide/Backends.md` + wiki page
+  documenting the MangoWM IPC backend (`mmsg` streams/commands), mapping of
+  `ext-workspace-v1` and `zwlr_foreign_toplevel_management_v1`, why neither is
+  shipped in 0.7.0, compatibility matrix, future `BackendOps` design and steps
+  to add a backend.
+- **CI**: new `.github/workflows/ci.yml` (push main/PR/manual: warning-free
+  build check, `make test`, `mbar -v`, `mbar -p -c config/config.toml`; second
+  job builds and tests with `make SANITIZE=1` and ASan/UBSan env);
+  `.github/workflows/release.yml` on `v*` tags checks VERSION == tag, builds
+  dist + packages (nfpm deb/rpm, Arch package in `archlinux:base-devel`
+  container), writes `SHA256SUMS` and publishes a GitHub Release with
+  `--generate-notes`. `Makefile` gains `SANITIZE=1` (`-fsanitize=address,undefined
+  -fno-omit-frame-pointer -fno-sanitize-recover=all` in CFLAGS, sanitizer flags
+  in LIBS) and includes `.github` in the `dist` tarball.
+- **Tests**: new `tests/fixtures/config-many.toml` (20/10/20 widgets on one
+  bar) with 5 C checks in `tests/test_unit.c` (load, counts, left[19]/right[19],
+  validate, clear) — C suite **174 passed, 0 failed**; Lua suite **203 passed,
+  0 failed**. Sanitizer build/tests (`ASAN_OPTIONS=detect_leaks=0
+  UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 make SANITIZE=1 test`) pass
+  C 174 / Lua 203. Live host checks: 12 watches/widget, 41 widgets + 74 watches
+  on one bar (fds=85, `w12`×6 + `w-changed` + clock rendered), dynamic styling
+  pill, broken-module placeholder `!errtest` recovering to `recovered`, SIGHUP
+  reload adding a new date widget and re-reading modified `styletest.lua`
+  (`reloaded`).
+- **Docs**: `Lua-Widgets` (dynamic styling, error recovery/reloading, dynamic
+  watch limits, 0.7.0 changes), `Configuration` (SIGHUP reload section),
+  `Backends`, `README` (features, What's new in 0.7.0, Backends link, 0.7.0
+  package names), `docs/guide/README.md`/`.wiki/Home.md`/`_Sidebar.md`,
+  `config/config.toml` comments/header, `docs/ARCHITECTURE.md` layout/refactor
+  notes, `docs/SPEC.md` 12.15; `.wiki` synced.

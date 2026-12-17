@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.6.1
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -46,6 +46,18 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Fri Dec 18 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.7.0-1
+- Dynamic Lua text styling via `M.text` tables (`fg`, `bg`, pill options
+  `bg_radius`, `bg_margin_x`, `bg_margin_y`).
+- Recoverable Lua errors: placeholder `!<name>`, exponential retry backoff
+  (1 s..30 s) with module reload from disk.
+- `SIGHUP` reloads the config file and Lua modules in place (bars recreated;
+  compositor state, tray, notifications and wallpaper kept).
+- `panel.exec_async(cmd, cb)` non-blocking shell commands; dynamic widget
+  lists, Lua registry, watch/exec arrays, poll fds and tray items.
+- Split `tray_icon.c` and `lua_children.c` out of `tray.c`/`lua_widget.c`.
+- New Backends guide page (MangoWM IPC + Wayland-standard scope); GitHub
+  Actions CI and tag release workflows; docs/tests updated.
 * Tue Dec 16 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.6.1-1
 - Event-driven Lua widgets: `panel.watch(cmd, callback)` helper watches (max 8
   per widget, respawn 2 s after exit, polling remains as fallback); audio

@@ -49,16 +49,31 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   avatars clipped to a circle); notification-centre rows show 28 px avatars with
   a two-line body preview. Disable it if you run dunst/mako/swaync.
 - **Lua scripting** — `lua:<name>` widgets can call shell commands
-  (`panel.exec`), watch helper commands for events (`panel.watch(cmd,
-  callback)`), dispatch compositor commands and build interactive drop-down
-  menus with per-item callbacks (clickable rows highlight on hover;
-  `[widget.lua.<name>] hover_bg` changes the fill). Bundled examples include
+  (`panel.exec`, non-blocking `panel.exec_async(cmd, callback)` for slow
+  commands), watch helper commands for events (`panel.watch(cmd, callback)`),
+  dispatch compositor commands and build interactive drop-down menus with
+  per-item callbacks (clickable rows highlight on hover;
+  `[widget.lua.<name>] hover_bg` changes the fill). `M.text(opts)` may return
+  `{ text=..., fg=..., bg=... }` for per-state colours and a rounded background
+  pill (`bg_radius`, `bg_margin_x`, `bg_margin_y`). Bundled examples include
   PulseAudio/PipeWire volume and microphone widgets (scroll ±5%, event-driven),
   a NetworkManager status/connection picker built on `nmcli` (event-driven), an
   MPRIS media widget (`mpris.lua`, `playerctl` or `gdbus`, active-player
   selection, event-driven), an application launcher (`launcher.lua`, `cmd` >
-  `launcher`/`launcher_args` > `rofi`) and a power/session menu (`power.lua`,
-  with optional battery percentage). Each bundled module has its own wiki page.
+  `launcher`/`launcher_args` > `rofi`), a per-tag MangoWM layout switcher
+  (`layout.lua`, `setlayout` via click/scroll/drop-down, `watch all-monitors`)
+  and a power/session menu (`power.lua`, with optional battery percentage).
+  Each bundled module has its own wiki page.
+- **Recovery & live reload** — a Lua module that errors shows a `!<name>`
+  placeholder and retries with exponential backoff (1 s → 30 s), reloading the
+  file from disk each time, so fixing the module recovers the widget without a
+  restart. `kill -HUP "$(pidof mbar)"` reloads the config file and all Lua
+  modules in place; compositor state, tray, notification history and wallpaper
+  survive the reload.
+- **Dynamic limits** — bar widget lists, the Lua widget registry, watch/
+  `exec_async` children and polled file descriptors grow on demand, and the
+  tray's SNI item table is dynamic; no fixed 16-widget-per-side, 32-widget or
+  8-watch caps.
 - **Diagnostics** — `mbar --log FILE` appends timestamped `[WARN]`, `[INFO]`
   and `[MEM]` lines: startup/shutdown, a memory report every 30 minutes and on
   `SIGUSR1`, plus icon-cache and Lua heap counts; the file rotates to `FILE.1`
@@ -71,8 +86,37 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   notifications, network, audio, media, launcher, power, taskbar fallback, ...).
   The bundled default set in [icons/](icons/) covers caffeine, keyboard, wifi,
   ethernet, offline, bell, volume, mute, mic, mic_mute, play, pause, launcher,
-  power and a generic app fallback.
+  layout, layout-{tile,scroller,monocle,grid,deck,dwindle,fair}, power and a
+  generic app fallback.
 - **TOML configuration**, no rebuild needed to rearrange the bar.
+
+## What's new in 0.7.0
+
+- **Dynamic Lua styling** — `M.text(opts)` can return
+  `{ text=..., fg=..., bg=... }` to colour a widget per state and draw a rounded
+  background pill (`bg_radius`, `bg_margin_x`, `bg_margin_y` options).
+- **Recoverable Lua errors** — syntax/runtime errors show `!<name>` and retry
+  with exponential backoff (1 s, 2 s, 4 s, 8 s, 16 s, then 30 s), reloading the
+  module from disk on each retry and resuming on success.
+- **Live reload** — `SIGHUP` re-reads `config.toml` and all Lua modules in
+  place (bars recreated; compositor state, tray, notifications and wallpaper
+  kept); invalid new configs are rejected with the old config left running.
+- **Dynamic capacities** — no fixed widget-per-side, bar-widget, Lua widget or
+  per-widget watch limits; poll fds, child arrays and tray items grow on demand.
+- **Cleaner architecture** — Lua child-process plumbing moved to
+  `src/lua_children.c`; tray/metadata/icon resolution moved to
+  `src/tray_icon.c`; shared internals in `lua_widget_internal.h` /
+  `tray_internal.h`.
+- **Backend scope** — new [Backends](docs/guide/Backends.md) page documents the
+  MangoWM IPC backend and why Wayland-standard `ext-workspace-v1` /
+  `zwlr_foreign_toplevel_management_v1` backends are not shipped in 0.7.0
+  (plus the mapping and steps to add them).
+- **CI** — GitHub Actions workflows build and test on every push/PR and run an
+  ASan/UBSan test build (`make SANITIZE=1`); tag pushes `v*` build the tarball,
+  `.deb`, `.rpm`, Arch package and `SHA256SUMS` and publish a GitHub Release.
+- **Docs** — Lua widget guide covers styling/recovery/watch limits, the
+  configuration guide covers SIGHUP reload, and every guide page is mirrored in
+  the wiki.
 
 ## What's new in 0.6.1
 
@@ -111,19 +155,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.6.1-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.7.0-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.6.1_amd64.deb
+sudo apt install ./mbar_0.7.0_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.6.1-1.x86_64.rpm
+sudo dnf install ./mbar-0.7.0-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 
@@ -167,7 +211,7 @@ the file to `FILE.1` at 2 MiB. Warnings keep going to stderr as well.
 Full documentation lives in the **[wiki](https://github.com/Vanielsosu/mbar/wiki)**
 (also as markdown in [docs/guide](docs/guide/README.md)):
 Installation, Configuration, Widgets, Lua widgets, Toasts, Notifications,
-Tray, Wallpaper, Troubleshooting, Development. Internal module layout and
+Tray, Wallpaper, Backends, Troubleshooting, Development. Internal module layout and
 extraction notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Dependencies

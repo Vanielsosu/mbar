@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.6.1
+VERSION := 0.7.0
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
@@ -10,10 +10,17 @@ CFLAGS := -Wall -Wextra -O2 -g -std=c11 -D_GNU_SOURCE -Isrc \
           $(shell pkg-config --cflags $(PKGS))
 LIBS := $(shell pkg-config --libs $(PKGS)) -lm
 
+# `make SANITIZE=1` builds with AddressSanitizer + UndefinedBehaviorSanitizer.
+# Used by the GitHub Actions sanitizer job (`make SANITIZE=1 test`).
+ifeq ($(SANITIZE),1)
+CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
+LIBS += -fsanitize=address,undefined
+endif
+
 SRC := src/main.c src/bar.c src/widget.c src/config.c src/ipc.c src/log.c \
-       src/render.c src/theme.c src/capture.c src/wayland.c src/icon.c src/notify.c src/toast.c src/tray.c \
+       src/render.c src/theme.c src/capture.c src/wayland.c src/icon.c src/notify.c src/toast.c src/tray.c src/tray_icon.c \
        src/dbusmenu.c \
-       src/wallpaper.c src/lua_widget.c src/widgets/taglist.c src/widgets/taskbar.c \
+       src/wallpaper.c src/lua_widget.c src/lua_children.c src/widgets/taglist.c src/widgets/taskbar.c \
        src/widgets/tray.c src/widgets/clock.c src/widgets/date.c \
        src/widgets/weather.c src/widgets/sysmon.c \
        src/widgets/notifications.c src/widgets/caffeine.c \
@@ -21,6 +28,7 @@ SRC := src/main.c src/bar.c src/widget.c src/config.c src/ipc.c src/log.c \
        src/wlr-layer-shell-unstable-v1-protocol.c \
        src/idle-inhibit-unstable-v1-protocol.c
 OBJ := $(SRC:.c=.o)
+HDR := $(wildcard src/*.h src/widgets/*.h)
 BIN := mbar
 
 # Unit-test binary: plain assert-style tests, no external framework.
@@ -34,6 +42,11 @@ $(BIN): $(OBJ)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# Header dependencies: any header change rebuilds every object, so struct
+# layout edits (config.h, bar.h, widget.h) never leave stale objects behind.
+$(OBJ): $(HDR)
+$(TESTBIN): $(HDR)
 
 $(TESTBIN): tests/test_unit.c $(TEST_SRC)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
@@ -76,7 +89,7 @@ DISTFILE := $(DISTNAME).tar.gz
 dist: clean
 	rm -rf $(DISTNAME) $(DISTFILE)
 	mkdir -p $(DISTNAME)
-	cp -a Makefile README.md LICENSE .gitignore config icons modules protocols src \
+	cp -a Makefile README.md LICENSE .gitignore .github config icons modules protocols src \
 	      tests docs debian rpm packaging $(DISTNAME)/
 	# Normalise permissions: a git checkout creates 644/755 files, while a
 	# local working tree may be 600/700, and tar records the modes, so the

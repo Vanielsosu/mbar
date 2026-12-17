@@ -23,11 +23,12 @@
 #include "wayland.h"
 #include "widgets/keyboard.h"
 
-#define VERSION "0.6.1"
+#define VERSION "0.7.0"
 #define MAX_PANEL_BARS 64
 
 static volatile sig_atomic_t running = 1;
 static volatile sig_atomic_t g_mem_requested = 0;
+static volatile sig_atomic_t g_reload_requested = 0;
 
 struct Ctx {
     Bar *bars[MAX_PANEL_BARS];
@@ -43,6 +44,14 @@ static void on_signal(int sig) {
 static void on_sigusr1(int sig) {
     (void)sig;
     g_mem_requested = 1;
+}
+
+/* SIGHUP: reload the config file and all Lua modules in place (bars are
+ * recreated against the same running process; compositor state, tray,
+ * notifications and wallpaper keep running). */
+static void on_sighup(int sig) {
+    (void)sig;
+    g_reload_requested = 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -83,10 +92,13 @@ static void apply_state(struct Ctx *ctx, long long now) {
 
 /* "watch keyboardlayout" push: {"layout":"English (US)"}. Pushed to every
  * bar's keyboard widget immediately, without waiting for interval_ms. */
+static char g_keyboard_layout[64];
+
 static void on_keyboardlayout(const char *json, void *ud) {
     struct Ctx *ctx = ud;
     char layout[64];
     if (!ipc_parse_keyboardlayout(json, layout, sizeof(layout))) return;
+    snprintf(g_keyboard_layout, sizeof(g_keyboard_layout), "%s", layout);
     for (int i = 0; i < ctx->nbars; i++)
         bar_apply_keyboard_layout(ctx->bars[i], layout);
 }
@@ -117,6 +129,42 @@ static IpcWatch *watch_open(const char *stream) {
     return w;
 }
 
+static void destroy_bars(struct Ctx *ctx) {
+    for (int i = 0; i < ctx->nbars; i++) bar_destroy(ctx->bars[i]);
+    ctx->nbars = 0;
+}
+
+static void create_bars(struct Ctx *ctx, const Config *cfg, Ipc *ipc, Wl *wl) {
+    int nout = wayland_output_count(wl);
+    for (int b = 0; b < cfg->nbar; b++) {
+        const BarCfg *bc = &cfg->bars[b];
+        if (!bc->output[0] || !strcmp(bc->output, "all")) {
+            for (int o = 0; o < nout && ctx->nbars < MAX_PANEL_BARS; o++) {
+                const WlOutputInfo *oi = wayland_output(wl, o);
+                Bar *bar = bar_create(cfg, bc, oi->name, ipc, wl);
+                if (bar) ctx->bars[ctx->nbars++] = bar;
+            }
+            if (nout == 0) {
+                Bar *bar = bar_create(cfg, bc, "", ipc, wl);
+                if (bar) ctx->bars[ctx->nbars++] = bar;
+            }
+        } else {
+            bool found = false;
+            for (int o = 0; o < nout; o++)
+                if (!strcmp(wayland_output(wl, o)->name, bc->output)) found = true;
+            if (!found)
+                log_warn("mbar: bar-%d: monitor '%s' not found, "
+                                "using compositor default output\n", b + 1, bc->output);
+            if (ctx->nbars < MAX_PANEL_BARS) {
+                Bar *bar = bar_create(cfg, bc, bc->output[0] ? bc->output : "", ipc, wl);
+                if (bar) ctx->bars[ctx->nbars++] = bar;
+            }
+        }
+    }
+    if (ctx->nbars == 0)
+        log_warn("mbar: warning: no bars created\n");
+}
+
 static void usage(const char *argv0) {
     printf("usage: %s [-c config.toml] [-p] [--log file]\n", argv0);
     printf("  -c FILE   path to configuration (default: $XDG_CONFIG_HOME/mbar/config.toml)\n");
@@ -135,6 +183,11 @@ static const char *default_config(void) {
                  getenv("HOME") ? getenv("HOME") : ".");
     return path;
 }
+
+/* Kept at file scope so pointers handed to toast/wallpaper (and bars) stay
+ * valid across a SIGHUP reload (the struct is updated in place). */
+static ConfigStore g_store;
+static Config g_cfg;
 
 int main(int argc, char **argv) {
     const char *config_path = NULL;
@@ -163,18 +216,16 @@ int main(int argc, char **argv) {
     /* Open the log file early so config errors are logged too. */
     if (log_path) log_open(log_path);
 
-    ConfigStore store;
-    Config cfg;
     char err[512];
-    if (!config_load(&store, config_path, err, sizeof(err))) {
+    if (!config_load(&g_store, config_path, err, sizeof(err))) {
         log_warn("mbar: %s\n", err);
         return 1;
     }
-    cfg = store.cfg;
-    icon_set_path(cfg.icons_path);
-    theme_load(cfg.theme);
+    g_cfg = g_store.cfg;
+    icon_set_path(g_cfg.icons_path);
+    theme_load(g_cfg.theme);
     if (check_only) {
-        if (!config_validate(&cfg, err, sizeof(err))) {
+        if (!config_validate(&g_cfg, err, sizeof(err))) {
             log_warn("mbar: %s\n", err);
             return 1;
         }
@@ -188,6 +239,7 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGCHLD, SIG_IGN);
     signal(SIGUSR1, on_sigusr1);
+    signal(SIGHUP, on_sighup);
 
     if (log_enabled())
         log_info("[startup] mbar %s starting (log opened)", VERSION);
@@ -206,44 +258,19 @@ int main(int argc, char **argv) {
     lua_widget_set_ipc(ipc);
 
     struct Ctx ctx = {0};
-    int nout = wayland_output_count(wl);
-    for (int b = 0; b < cfg.nbar; b++) {
-        const BarCfg *bc = &cfg.bars[b];
-        if (!bc->output[0] || !strcmp(bc->output, "all")) {
-            for (int o = 0; o < nout && ctx.nbars < MAX_PANEL_BARS; o++) {
-                const WlOutputInfo *oi = wayland_output(wl, o);
-                Bar *bar = bar_create(&cfg, bc, oi->name, ipc, wl);
-                if (bar) ctx.bars[ctx.nbars++] = bar;
-            }
-            if (nout == 0) {
-                Bar *bar = bar_create(&cfg, bc, "", ipc, wl);
-                if (bar) ctx.bars[ctx.nbars++] = bar;
-            }
-        } else {
-            bool found = false;
-            for (int o = 0; o < nout; o++)
-                if (!strcmp(wayland_output(wl, o)->name, bc->output)) found = true;
-            if (!found)
-                log_warn("mbar: bar-%d: monitor '%s' not found, "
-                                "using compositor default output\n", b + 1, bc->output);
-            if (ctx.nbars < MAX_PANEL_BARS) {
-                Bar *bar = bar_create(&cfg, bc, bc->output[0] ? bc->output : "", ipc, wl);
-                if (bar) ctx.bars[ctx.nbars++] = bar;
-            }
-        }
-    }
-    if (ctx.nbars == 0)
-        log_warn("mbar: warning: no bars created\n");
+    create_bars(&ctx, &g_cfg, ipc, wl);
+    struct pollfd *fds = NULL;
+    int fds_cap = 0;
 
-    Notify *notify = notify_init(&cfg.notifications, err, sizeof(err));
+    Notify *notify = notify_init(&g_cfg.notifications, err, sizeof(err));
     if (notify) {
         notify_set_global(notify);
         notify_set_callback(notify, redraw_all, &ctx);
-    } else if (cfg.notifications.enabled) {
+    } else if (g_cfg.notifications.enabled) {
         log_warn("mbar: notifications: %s\n", err);
     }
 
-    Toast *toast = (notify && cfg.toast.enabled) ? toast_init(&cfg, wl) : NULL;
+    Toast *toast = (notify && g_cfg.toast.enabled) ? toast_init(&g_cfg, wl) : NULL;
 
     int tray = tray_init(err, sizeof(err));
     if (tray >= 0)
@@ -251,8 +278,8 @@ int main(int argc, char **argv) {
     else
         log_warn("mbar: tray: %s\n", err);
 
-    Wallpaper *wp = wallpaper_init(&cfg, wl, err, sizeof(err));
-    if (!wp && cfg.wallpaper.enabled)
+    Wallpaper *wp = wallpaper_init(&g_cfg, wl, err, sizeof(err));
+    if (!wp && g_cfg.wallpaper.enabled)
         log_warn("mbar: wallpaper: %s\n", err);
 
     long long now = render_now_ms();
@@ -267,7 +294,7 @@ int main(int argc, char **argv) {
     keyboard_watch_set_active(watch_kb != NULL);
     long long watch_retry_at = 0;
     bool polling = (watch_mon == NULL || watch_cli == NULL || watch_kb == NULL);
-    long long next_refresh = now + cfg.refresh_interval_ms;
+    long long next_refresh = now + g_cfg.refresh_interval_ms;
     long long next_mem_log = now + 30LL * 60LL * 1000LL;
 
     int wl_fd = wayland_fd(wl);
@@ -275,6 +302,38 @@ int main(int argc, char **argv) {
     int tdbus_fd = tray >= 0 ? tray_fd() : -1;
 
     while (running) {
+        if (g_reload_requested) {
+            g_reload_requested = 0;
+            ConfigStore new_store;
+            char rerr[512];
+            now = render_now_ms();
+            if (!config_load(&new_store, config_path, rerr, sizeof(rerr)) ||
+                !config_validate(&new_store.cfg, rerr, sizeof(rerr))) {
+                log_warn("mbar: reload: %s (keeping current config)\n", rerr);
+            } else {
+                destroy_bars(&ctx);
+                free(fds);
+                fds = NULL;
+                fds_cap = 0;
+                lua_widget_shutdown();
+                config_clear_widget_lists(&g_store.cfg);
+                g_store = new_store;
+                g_cfg = g_store.cfg;
+                icon_set_path(g_cfg.icons_path);
+                theme_load(g_cfg.theme);
+                create_bars(&ctx, &g_cfg, ipc, wl);
+                if (g_keyboard_layout[0])
+                    for (int i = 0; i < ctx.nbars; i++)
+                        bar_apply_keyboard_layout(ctx.bars[i], g_keyboard_layout);
+                g_state_dirty = true;
+                apply_state(&ctx, now);
+                for (int i = 0; i < ctx.nbars; i++) bar_refresh(ctx.bars[i], now);
+                next_refresh = now + g_cfg.refresh_interval_ms;
+                log_info("[reload] configuration and Lua modules reloaded (SIGHUP)");
+                if (!log_enabled())
+                    fprintf(stderr, "mbar: reloaded config and Lua modules\n");
+            }
+        }
         /* Register as the Wayland reader before poll(); a blocking poll() must
          * never sit between prepare_read and read_events or the compositor
          * connection stalls. */
@@ -307,9 +366,21 @@ int main(int argc, char **argv) {
             if (ms < timeout) timeout = (int)ms;
         }
 
-        /* Lua widget watch pipes (panel.watch) are polled alongside the
-         * compositor/D-Bus fds; they may appear or disappear at runtime. */
-        struct pollfd fds[6 + LUA_WATCH_MAX_FDS];
+        /* Lua widget watch pipes (panel.watch/exec_async) are polled
+         * alongside the compositor/D-Bus fds; they may appear or disappear
+         * at runtime, so the pollfd array grows dynamically (no fixed cap). */
+        int need_fds = 6 + lua_widget_watch_fd_count();
+        if (need_fds > fds_cap) {
+            int nc = fds_cap ? fds_cap : 16;
+            while (nc < need_fds) nc *= 2;
+            struct pollfd *nf = realloc(fds, (size_t)nc * sizeof(*nf));
+            if (!nf) {
+                log_warn("mbar: out of memory growing pollfd array\n");
+                break;
+            }
+            fds = nf;
+            fds_cap = nc;
+        }
         int nfds = 0;
         int i_wl = nfds;
         fds[nfds].fd = wl_fd;
@@ -354,7 +425,7 @@ int main(int argc, char **argv) {
 
         /* Lua widget watch pipes: also respawns dead watches lazily. */
         int i_lw = nfds;
-        int n_lw = lua_widget_watch_fds(fds, nfds, LUA_WATCH_MAX_FDS);
+        int n_lw = lua_widget_watch_fds(fds, nfds, fds_cap - nfds);
         nfds += n_lw;
 
         int rc = poll(fds, (nfds_t)nfds, timeout);
@@ -440,7 +511,7 @@ int main(int argc, char **argv) {
         if (polling) {
             if (now >= next_refresh) {
                 for (int i = 0; i < ctx.nbars; i++) bar_refresh(ctx.bars[i], now);
-                next_refresh = now + cfg.refresh_interval_ms;
+                next_refresh = now + g_cfg.refresh_interval_ms;
             }
             if ((!watch_mon || !watch_cli || !watch_kb) && now >= watch_retry_at) {
                 if (!watch_mon) watch_mon = ipc ? watch_open("watch all-monitors") : NULL;
@@ -459,7 +530,7 @@ int main(int argc, char **argv) {
         wallpaper_tick(wp, now);
         if (notify) notify_tick(notify, now);
         if (toast) {
-            toast_set_output(toast, toast_output_name(&cfg));
+            toast_set_output(toast, toast_output_name(&g_cfg));
             toast_sync(toast, now);
         }
     }

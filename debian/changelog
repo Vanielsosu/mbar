@@ -1,3 +1,26 @@
+mbar (0.7.0-1) unstable; urgency=medium
+
+  * Dynamic Lua text styling: `M.text(opts)` may return
+    `{ text=..., fg=..., bg=... }` for per-state colours and a rounded
+    background pill (`bg_radius`, `bg_margin_x`, `bg_margin_y`).
+  * Recoverable Lua errors: a failed module shows `!<name>` and retries with
+    exponential backoff (1 s, 2 s, 4 s, 8 s, 16 s, then 30 s), reloading the
+    module from disk; a successful `text()` resumes the widget.
+  * `SIGHUP` reloads config.toml and all Lua modules in place, rebuilding bars
+    while keeping compositor state, tray, notifications and wallpaper; an
+    invalid new config keeps the old config running.
+  * `panel.exec_async(cmd, callback)` runs slow shell commands without
+    blocking the bar (64 KiB stdout cap).
+  * Split tray metadata/icon resolution into `tray_icon.c` and Lua child
+    process plumbing into `lua_children.c`; dynamic widget lists, Lua widget
+    registry, watch/exec arrays, poll fds and tray items (no fixed caps).
+  * Wayland-standard backend scope documented on a new Backends guide page;
+    GitHub Actions CI (build/tests and ASan/UBSan) plus a tag release workflow.
+  * Docs, config sample, tests (174 C / 203 Lua checks) and packaging updated
+    for 0.7.0.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Fri, 18 Dec 2026
+
 mbar (0.6.1-1) unstable; urgency=medium
 
   * Event-driven Lua widgets: new `panel.watch(cmd, callback)` runs helper

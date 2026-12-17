@@ -19,8 +19,6 @@
 #include "widgets/keyboard.h"
 #include "widgets/widget_int.h"
 
-#define MAX_BAR_WIDGETS 48
-
 struct Bar {
     const Config *cfg;
     BarCfg bcfg;
@@ -32,8 +30,9 @@ struct Bar {
     BarState state;
     char monitor_name[64];
 
-    Widget *widgets[MAX_BAR_WIDGETS];
+    Widget **widgets;   /* dynamically grown widget list */
     int nwidgets;
+    int widgets_cap;
     int nleft;      /* first nleft entries are the left section */
     Widget *hover;  /* widget under the pointer, for hover drop-downs */
     bool ptr_inside;/* pointer is currently over the bar surface */
@@ -672,6 +671,18 @@ static void bar_leave(WlSurface *s, void *ud) {
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
 
+static void bar_add_widget(Bar *bar, Widget *w) {
+    if (!w) return;
+    if (bar->nwidgets >= bar->widgets_cap) {
+        int nc = bar->widgets_cap ? bar->widgets_cap * 2 : 16;
+        Widget **nw = realloc(bar->widgets, (size_t)nc * sizeof(Widget *));
+        if (!nw) return;
+        bar->widgets = nw;
+        bar->widgets_cap = nc;
+    }
+    bar->widgets[bar->nwidgets++] = w;
+}
+
 Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
                 Ipc *ipc, Wl *wl) {
     Bar *bar = calloc(1, sizeof(*bar));
@@ -694,21 +705,19 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
     snprintf(fd, sizeof(fd), "%s", cfg->font_icon);
     bar->icon_font = pango_font_description_from_string(fd);
 
-    /* widgets: left, center, right */
-    int total = bcfg->nleft + bcfg->ncenter + bcfg->nright;
-    if (total > MAX_BAR_WIDGETS) total = MAX_BAR_WIDGETS;
-    for (int i = 0; i < bcfg->nleft && bar->nwidgets < MAX_BAR_WIDGETS; i++) {
+    /* widgets: left, center, right (dynamic list, no fixed cap) */
+    for (int i = 0; i < bcfg->nleft; i++) {
         Widget *w = widget_create(bcfg->left[i], bar);
-        if (w) bar->widgets[bar->nwidgets++] = w;
+        if (w) bar_add_widget(bar, w);
     }
     bar->nleft = bar->nwidgets;
-    for (int i = 0; i < bcfg->ncenter && bar->nwidgets < MAX_BAR_WIDGETS; i++) {
+    for (int i = 0; i < bcfg->ncenter; i++) {
         Widget *w = widget_create(bcfg->center[i], bar);
-        if (w) { w->align_center = true; bar->widgets[bar->nwidgets++] = w; }
+        if (w) { w->align_center = true; bar_add_widget(bar, w); }
     }
-    for (int i = 0; i < bcfg->nright && bar->nwidgets < MAX_BAR_WIDGETS; i++) {
+    for (int i = 0; i < bcfg->nright; i++) {
         Widget *w = widget_create(bcfg->right[i], bar);
-        if (w) bar->widgets[bar->nwidgets++] = w;
+        if (w) bar_add_widget(bar, w);
     }
 
     int layer = 2;
@@ -754,6 +763,7 @@ void bar_destroy(Bar *bar) {
     if (!bar) return;
     bar_dropdown_close(bar);
     for (int i = 0; i < bar->nwidgets; i++) widget_free(bar->widgets[i]);
+    free(bar->widgets);
     if (bar->dd.cs) cairo_surface_destroy(bar->dd.cs);
     if (bar->dd.cr) cairo_destroy(bar->dd.cr);
     if (bar->dd.layout) g_object_unref(bar->dd.layout);

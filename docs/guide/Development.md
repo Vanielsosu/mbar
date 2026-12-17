@@ -12,14 +12,15 @@
 | `src/ipc.c/.h` | MangoWM IPC: queries, dispatch, live watch streams |
 | `src/render.c/.h` | cairo/pango helpers, colour parsing, image loading |
 | `src/icon.c/.h` | icon-theme lookup with cache |
-| `src/tray.c/.h` + `src/dbusmenu.c/.h` | StatusNotifierWatcher host / observer, `com.canonical.dbusmenu` menus |
+| `src/tray.c/.h` + `src/tray_icon.c` + `src/dbusmenu.c/.h` | StatusNotifierWatcher host / observer, SNI metadata/icon resolution, `com.canonical.dbusmenu` menus |
 | `src/capture.c/.h` | screen-region capture for taskbar previews (uses `grim`) |
 | `src/notify.c/.h` + `src/toast.c/.h` | notification server, history, popup toasts |
 | `src/wallpaper.c/.h` | wallpaper engine |
-| `src/lua_widget.c/.h` | custom Lua widgets |
+| `src/lua_widget.c/.h` + `src/lua_children.c` | custom Lua widgets: lifecycle/styling/drop-down and non-blocking child processes (`panel.exec`/`watch`/`exec_async`) |
 | `protocols/` | bundled `wlr-layer-shell` and `idle-inhibit` protocol XML (MIT) |
 | `docs/SPEC.md` | implementation specification (contracts, requirements) |
-| `docs/guide/` | this user guide (also published as the GitHub wiki) |
+| `docs/guide/` | this user guide (also published as the GitHub wiki); includes [Backends](Backends.md) scope |
+| `.github/workflows/` | GitHub Actions: CI build/tests + ASan/UBSan job, tag release artifacts |
 | `modules/` | bundled Lua widget examples |
 | `tests/` | C unit tests (`tests/test_unit.c`) and offline Lua module tests (`tests/lua/test_modules.lua`) |
 
@@ -62,6 +63,31 @@ mtimes, entry order), so its checksum can be pinned in `PKGBUILD`.
 Version lives in `Makefile` (`VERSION`), `PKGBUILD` (`pkgver`), `rpm/mbar.spec`
 (`Version`), `packaging/nfpm.yaml` (`version`), `debian/changelog` and
 `src/main.c` (`VERSION`).
+
+## Continuous integration
+
+GitHub Actions workflows live in `.github/workflows/`:
+
+- `ci.yml` (push to `main`, pull requests, manual): warning-free build,
+  `make test`, `./mbar -v` and `./mbar -p -c config/config.toml`; a second job
+  builds and runs the tests with `make SANITIZE=1` (ASan/UBSan).
+- `release.yml` (tag push `v*`): checks `VERSION` matches the tag, builds
+  `make dist`, `.deb`/`.rpm` (nfpm) and the Arch package (in an
+  `archlinux:base-devel` container), writes `SHA256SUMS` and publishes a GitHub
+  Release.
+
+Local sanitizer run:
+
+```sh
+make SANITIZE=1 clean && make SANITIZE=1
+ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 \
+UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+make SANITIZE=1 test
+```
+
+Runtime diagnostics: `--log FILE`, memory reports every 30 min and on
+`SIGUSR1` (see [Configuration](Configuration.md#diagnostics-and-file-logging---log));
+live reload with `SIGHUP` (see [Configuration](Configuration.md#reloading-sighup)).
 
 ## Code style
 

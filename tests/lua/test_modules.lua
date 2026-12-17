@@ -94,7 +94,7 @@ panel = {
 local modules = {
     "hello", "clock_extra", "cpu_temp", "pomodoro",
     "quickmenu", "audio", "audio_mic", "network",
-    "mpris", "launcher", "power",
+    "mpris", "launcher", "power", "layout",
 }
 
 -- Find the repo root: the test lives in tests/lua/, modules in modules/.
@@ -1018,6 +1018,230 @@ do
             check(#exec_calls > before,
                   "power: session callbacks issue exec calls")
         end
+    end
+end
+
+-- --------------------------------------------------------------------
+-- layout: per-tag MangoWM layout switcher.
+-- --------------------------------------------------------------------
+
+do
+    local layout = loaded["layout"]
+    if layout then
+        local saved_query = panel.query
+        local saved_dispatch = panel.dispatch
+        local dispatches = {}
+
+        local mon_json = '{"monitors":['
+            .. '{"name":"DP-1","active":false,"layout_symbol":"DW",'
+            .. '"tags":[{"index":1,"is_active":true,"layout":"DW","client_count":0},'
+            .. '{"index":2,"is_active":false,"layout":"F","client_count":0}]},'
+            .. '{"name":"DP-2","active":true,"layout_symbol":"F",'
+            .. '"tags":[{"index":1,"is_active":false,"layout":"DW","client_count":0},'
+            .. '{"index":2,"is_active":true,"layout":"F","client_count":0}]}]}'
+        local layouts_json = '{"layouts":['
+            .. '{"symbol":"T","name":"tile"},'
+            .. '{"symbol":"S","name":"scroller"},'
+            .. '{"symbol":"M","name":"monocle"},'
+            .. '{"symbol":"G","name":"grid"},'
+            .. '{"symbol":"K","name":"deck"},'
+            .. '{"symbol":"DW","name":"dwindle"},'
+            .. '{"symbol":"F","name":"fair"}]}'
+
+        panel.query = function(cmd)
+            if cmd == "get all-monitors" then return mon_json end
+            if cmd == "get layouts" then return layouts_json end
+            return ""
+        end
+        panel.dispatch = function(cmd)
+            dispatches[#dispatches + 1] = cmd
+            return true
+        end
+
+        -- Active monitor is DP-2, whose active tag 2 uses symbol "F".
+        check(layout.text({}) == "fair",
+              "layout: M.text maps symbol F to 'fair' on the active monitor (got: %s)",
+              tostring(layout.text({})))
+        -- Explicit monitor option picks DP-1, active tag 1 uses "DW".
+        check(layout.text({ monitor = "DP-1" }) == "dwindle",
+              "layout: M.text({monitor='DP-1'}) maps DW to 'dwindle' (got: %s)",
+              tostring(layout.text({ monitor = "DP-1" })))
+
+        check(layout.icon({}) == nil,
+              "layout: M.icon({}) == nil (hidden by default)")
+        -- The last text query was DP-1 (dwindle) -> its layout icon.
+        check(layout.icon({ show_icon = true }) == "layout-dwindle",
+              "layout: M.icon follows the current layout (got: %s)",
+              tostring(layout.icon({ show_icon = true })))
+        check(layout.icon({ show_icon = true, icon = "custom" }) == "custom",
+              "layout: M.icon honours the icon option")
+        layout.text({})
+        check(layout.icon({ show_icon = true }) == "layout-fair",
+              "layout: active-monitor fair -> layout-fair (got: %s)",
+              tostring(layout.icon({ show_icon = true })))
+
+        -- icon_only: empty text and the per-layout icon without show_icon.
+        check(layout.text({ icon_only = true }) == "",
+              "layout: icon_only makes M.text return '' (got: %s)",
+              tostring(layout.text({ icon_only = true })))
+        check(layout.icon({ icon_only = true }) == "layout-fair",
+              "layout: icon_only implies the per-layout icon (got: %s)",
+              tostring(layout.icon({ icon_only = true })))
+        check(layout.icon({ icon_only = true, icon = "custom" }) == "custom",
+              "layout: icon_only honours the icon option")
+        check(layout.text({}) == "fair",
+              "layout: text is back to 'fair' without icon_only")
+
+        -- Every default layout maps to an existing distinct icon file.
+        local icon_cases = {
+            { sym = "T",  name = "tile" },
+            { sym = "S",  name = "scroller" },
+            { sym = "M",  name = "monocle" },
+            { sym = "G",  name = "grid" },
+            { sym = "K",  name = "deck" },
+            { sym = "DW", name = "dwindle" },
+            { sym = "F",  name = "fair" },
+        }
+        local all_icons = true
+        local seen_icons = {}
+        for _, c in ipairs(icon_cases) do
+            local j = mon_json:gsub('"is_active":true,"layout":"F"',
+                                    '"is_active":true,"layout":"' .. c.sym .. '"', 1)
+            panel.query = function(cmd)
+                if cmd == "get all-monitors" then return j end
+                if cmd == "get layouts" then return layouts_json end
+                return ""
+            end
+            layout.text({})
+            local ic = layout.icon({ show_icon = true })
+            if ic ~= ("layout-" .. c.name) then
+                all_icons = false
+            end
+            seen_icons[ic] = true
+            local f = io.open(root .. "icons/" .. tostring(ic) .. ".png", "rb")
+            if not f then
+                all_icons = false
+            else
+                f:close()
+            end
+        end
+        check(all_icons,
+              "layout: 7 layouts map to layout-<name> icons that exist")
+        local unique = 0
+        for _ in pairs(seen_icons) do unique = unique + 1 end
+        check(unique == 7, "layout: 7 layouts use 7 distinct icons (got: %d)",
+              unique)
+
+        -- Unknown layout falls back to the generic layout.png icon.
+        local j_unknown = mon_json:gsub('"is_active":true,"layout":"F"',
+                                        '"is_active":true,"layout":"CT"', 1)
+        panel.query = function(cmd)
+            if cmd == "get all-monitors" then return j_unknown end
+            if cmd == "get layouts" then return layouts_json end
+            return ""
+        end
+        layout.text({})
+        check(layout.icon({ show_icon = true }) == "layout",
+              "layout: unknown layout falls back to icons/layout.png (got: %s)",
+              tostring(layout.icon({ show_icon = true })))
+
+        panel.query = function(cmd)
+            if cmd == "get all-monitors" then return mon_json end
+            if cmd == "get layouts" then return layouts_json end
+            return ""
+        end
+        layout.text({})
+
+        -- Left click cycles the current layout and uses comma-separated IPC.
+        check(layout.click(0x110, 0, 0, {}) == true,
+              "layout: left click is handled")
+        check(dispatches[#dispatches] == "setlayout,tile",
+              "layout: left click on fair cycles to 'setlayout,tile' (got: %s)",
+              tostring(dispatches[#dispatches]))
+        check(layout.click(0x111, 0, 0, {}) == false,
+              "layout: right click returns false (opens dropdown)")
+
+        dispatches = {}
+        panel.dispatch = function(cmd)
+            dispatches[#dispatches + 1] = cmd
+            return true
+        end
+        check(layout.scroll(-1, { monitor = "DP-1" }) == true,
+              "layout: scroll down is handled")
+        check(dispatches[#dispatches] == "setlayout,deck",
+              "layout: scroll down on dwindle goes to 'setlayout,deck' (got: %s)",
+              tostring(dispatches[#dispatches]))
+
+        local ok, dd = pcall(layout.dropdown, {})
+        check(ok and type(dd) == "table" and type(dd.items) == "table",
+              "layout: dropdown returns a table")
+        if ok and type(dd) == "table" and type(dd.items) == "table" then
+            check(dd.title == "Layout — tag 2",
+                  "layout: dropdown title names the active tag (got: %s)",
+                  tostring(dd.title))
+            check(#dd.items == 7,
+                  "layout: dropdown lists all 7 default layouts (got: %d)",
+                  #dd.items)
+            local marked, tile_cb = nil, nil
+            local icons_ok = true
+            local want_icons = {
+                ["  tile"] = "layout-tile",
+                ["  scroller"] = "layout-scroller",
+                ["  monocle"] = "layout-monocle",
+                ["  grid"] = "layout-grid",
+                ["  deck"] = "layout-deck",
+                ["  dwindle"] = "layout-dwindle",
+                ["● fair"] = "layout-fair",
+            }
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and row.label == "● fair" then
+                    marked = row
+                end
+                if type(row) == "table" and row.label == "  tile" then
+                    tile_cb = row.callback
+                end
+                if type(row) == "table" then
+                    local want = want_icons[row.label]
+                    if want and row.icon ~= want then icons_ok = false end
+                end
+            end
+            check(marked ~= nil, "layout: dropdown marks the current layout '● fair'")
+            check(tile_cb ~= nil, "layout: dropdown has a '  tile' row")
+            check(icons_ok,
+                  "layout: dropdown rows carry their per-layout icon names")
+            if tile_cb then
+                dispatches = {}
+                local cb_ok = pcall(tile_cb)
+                check(cb_ok and dispatches[#dispatches] == "setlayout,tile",
+                      "layout (dropdown): row callback runs 'setlayout,tile'")
+            end
+        end
+
+        -- M.init registers the event-driven monitor watch.
+        local mon_watch = nil
+        for _, w in ipairs(watches) do
+            if w.cmd == "mmsg watch all-monitors" then mon_watch = w end
+        end
+        if type(layout.init) == "function" then
+            layout.init({})
+            mon_watch = nil
+            for _, w in ipairs(watches) do
+                if w.cmd == "mmsg watch all-monitors" then mon_watch = w end
+            end
+        end
+        check(mon_watch ~= nil,
+              "layout: M.init registers an 'mmsg watch all-monitors' watch")
+
+        -- Custom layouts list overrides the cycle set and trims entries.
+        dispatches = {}
+        check(layout.click(0x110, 0, 0, { layouts = "tile, fair" }) == true,
+              "layout: click with custom layouts is handled")
+        check(dispatches[#dispatches] == "setlayout,tile",
+              "layout: custom layouts cycle works (got: %s)",
+              tostring(dispatches[#dispatches]))
+
+        panel.query = saved_query
+        panel.dispatch = saved_dispatch
     end
 end
 

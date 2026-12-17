@@ -62,20 +62,34 @@ static void unquote(const char *raw, char *out, size_t n) {
     }
 }
 
-/* Parse a TOML array of strings: ["a", "b", ...]. Returns count. */
-static int parse_string_array(const char *raw, char arr[][32], int max) {
-    int n = 0;
-    if (!raw) return 0;
+/* Append one entry to a dynamically grown name list. */
+static void side_append(char ***arr, int *n, int *cap, const char *item) {
+    if (*n >= *cap) {
+        int nc = *cap ? *cap * 2 : 8;
+        char **na = realloc(*arr, (size_t)nc * sizeof(char *));
+        if (!na) return;
+        *arr = na;
+        *cap = nc;
+    }
+    char *s = strdup(item);
+    if (!s) return;
+    (*arr)[(*n)++] = s;
+}
+
+/* Parse a TOML array of strings: ["a", "b", ...] into a dynamic list.
+ * Replaces any previous contents of *arr. */
+static void parse_string_array(const char *raw, char ***arr, int *n, int *cap) {
+    *n = 0;
+    if (!raw) return;
     while (*raw && isspace((unsigned char)*raw)) raw++;
-    if (*raw != '[') return 0;
+    if (*raw != '[') return;
     raw++;
-    while (*raw && n < max) {
+    while (*raw) {
         while (*raw && (isspace((unsigned char)*raw) || *raw == ',')) raw++;
         if (*raw == ']' || !*raw) break;
         char item[64] = {0};
         unquote(raw, item, sizeof(item));
-        set_str(arr[n], 32, item);
-        n++;
+        side_append(arr, n, cap, item);
         /* advance past the item */
         if (*raw == '"' || *raw == '\'') {
             char q = *raw++;
@@ -85,7 +99,21 @@ static int parse_string_array(const char *raw, char arr[][32], int max) {
             while (*raw && *raw != ',' && *raw != ']') raw++;
         }
     }
-    return n;
+}
+
+/* Free the per-bar widget name lists. Safe on a zeroed Config. */
+void config_clear_widget_lists(Config *cfg) {
+    if (!cfg) return;
+    for (int i = 0; i < cfg->nbar && i < MAX_BARS; i++) {
+        BarCfg *b = &cfg->bars[i];
+        for (int j = 0; j < b->nleft; j++) free(b->left[j]);
+        for (int j = 0; j < b->ncenter; j++) free(b->center[j]);
+        for (int j = 0; j < b->nright; j++) free(b->right[j]);
+        free(b->left); free(b->center); free(b->right);
+        b->left = b->center = b->right = NULL;
+        b->nleft = b->ncenter = b->nright = 0;
+        b->left_cap = b->center_cap = b->right_cap = 0;
+    }
 }
 
 static bool parse_bool(const char *v) {
@@ -241,9 +269,9 @@ static void bar_set(BarCfg *b, const char *section, const char *key, const char 
     else if (strcmp(key, "position") == 0) set_str(b->position, sizeof(b->position), val);
     else if (strcmp(key, "height") == 0) b->height = parse_int(val);
     else if (strcmp(key, "layer") == 0) set_str(b->layer, sizeof(b->layer), val);
-    else if (strcmp(key, "left") == 0) b->nleft = parse_string_array(val, b->left, MAX_WIDGETS_PER_SIDE);
-    else if (strcmp(key, "center") == 0) b->ncenter = parse_string_array(val, b->center, MAX_WIDGETS_PER_SIDE);
-    else if (strcmp(key, "right") == 0) b->nright = parse_string_array(val, b->right, MAX_WIDGETS_PER_SIDE);
+    else if (strcmp(key, "left") == 0) parse_string_array(val, &b->left, &b->nleft, &b->left_cap);
+    else if (strcmp(key, "center") == 0) parse_string_array(val, &b->center, &b->ncenter, &b->center_cap);
+    else if (strcmp(key, "right") == 0) parse_string_array(val, &b->right, &b->nright, &b->right_cap);
     else if (strcmp(key, "background") == 0) set_str(b->background, sizeof(b->background), val);
     else if (strcmp(key, "padding") == 0) b->padding = parse_int(val);
     else if (strcmp(key, "spacing") == 0) b->spacing = parse_int(val);
@@ -456,12 +484,12 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
         cfg->bars[0].nleft == 0 && cfg->bars[0].ncenter == 0 &&
         cfg->bars[0].nright == 0) {
         BarCfg *b = &cfg->bars[0];
-        set_str(b->left[b->nleft++], 32, "taglist");
-        set_str(b->center[b->ncenter++], 32, "taskbar");
-        set_str(b->right[b->nright++], 32, "clock");
-        set_str(b->right[b->nright++], 32, "date");
-        set_str(b->right[b->nright++], 32, "sysmon");
-        set_str(b->right[b->nright++], 32, "tray");
+        side_append(&b->left, &b->nleft, &b->left_cap, "taglist");
+        side_append(&b->center, &b->ncenter, &b->center_cap, "taskbar");
+        side_append(&b->right, &b->nright, &b->right_cap, "clock");
+        side_append(&b->right, &b->nright, &b->right_cap, "date");
+        side_append(&b->right, &b->nright, &b->right_cap, "sysmon");
+        side_append(&b->right, &b->nright, &b->right_cap, "tray");
     }
 
     if (!config_validate(cfg, err, errlen)) return false;

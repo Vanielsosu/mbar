@@ -52,13 +52,21 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
   fallback, ...) and Lua `M.icon()` can use `icon = "name"` from it. A default
   icon set ships in `icons/` and `/usr/share/mbar/icons/` (caffeine, keyboard,
   wifi, ethernet, offline, bell, volume, mute, mic, mic_mute, app, play, pause,
-  launcher, power).
-- **Lua widgets** for anything else — text, `panel.exec` shell calls, event
-  watches via `panel.watch(cmd, callback)` and interactive drop-down menus with
-  per-item callbacks (rows highlight on hover, configurable with `hover_bg`).
+  launcher, layout, layout-{tile,scroller,monocle,grid,deck,dwindle,fair},
+  power).
+- **Lua widgets** for anything else — text, `panel.exec` shell calls,
+  non-blocking `panel.exec_async(cmd, callback)`, event watches via
+  `panel.watch(cmd, callback)` and interactive drop-down menus with per-item
+  callbacks (rows highlight on hover, configurable with `hover_bg`).
+  `M.text(opts)` can also return `{ text=..., fg=..., bg=... }` for per-state
+  colours and a rounded background pill; a module error shows `!<name>` and
+  retries with exponential backoff (1 s → 30 s), reloading from disk.
+  `SIGHUP` reloads the config and all Lua modules in place; compositor state,
+  tray, notification history and wallpaper survive the reload.
   Bundled examples cover audio, NetworkManager, MPRIS media controls
-  (`mpris.lua`), an application launcher (`launcher.lua`) and a power/session
-  menu (`power.lua`); every bundled module has its own page under
+  (`mpris.lua`), an application launcher (`launcher.lua`), a per-tag MangoWM
+  layout switcher (`layout.lua`, `setlayout` via click/scroll/drop-down) and a
+  power/session menu (`power.lua`); every bundled module has its own page under
   [Lua Widgets](Lua-Widgets.md).
 
 ## Documentation pages
@@ -71,6 +79,7 @@ cairo, pango, gdk-pixbuf and libdbus at runtime).
 - [Notifications](Notifications.md)
 - [Tray](Tray.md)
 - [Wallpaper](Wallpaper.md)
+- [Backends](Backends.md)
 - [Troubleshooting](Troubleshooting.md)
 - [Development](Development.md)
 - [Architecture](../ARCHITECTURE.md)
@@ -100,6 +109,7 @@ See **[Installation](Installation.md)** for other distributions and
 | [Notifications](Notifications.md) | notification server, history, centre |
 | [Tray](Tray.md) | StatusNotifierItem support and troubleshooting |
 | [Wallpaper](Wallpaper.md) | folder cycling, effects, per-monitor config |
+| [Backends](Backends.md) | MangoWM IPC backend and Wayland-standard scope |
 | [Troubleshooting](Troubleshooting.md) | common issues and debug logging |
 | [Development](Development.md) | source layout, tests, packaging |
 | [Credits](Credits.md) | third-party code, licenses, GPL compatibility |

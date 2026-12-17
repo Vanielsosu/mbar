@@ -1,0 +1,17 @@
+# Valid config with more than 16 widgets per side and more than 48 total:
+# the bar widget lists must grow dynamically with no fixed cap.
+
+[general]
+font = "sans 10"
+font_icon = "sans 10"
+icons-path = "icons"
+theme = "none"
+refresh_interval_ms = 1000
+
+[bar-1]
+position = "top"
+height = 32
+layer = "top"
+left = ["clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock"]
+center = ["clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock"]
+right = ["clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock", "clock"]

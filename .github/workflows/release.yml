@@ -1,0 +1,93 @@
+name: Release
+
+# Triggered by pushing a version tag, e.g. `git tag v0.7.0 && git push origin v0.7.0`.
+# Builds the reproducible source tarball plus Arch, Debian and RPM packages,
+# writes SHA256SUMS and publishes a GitHub Release with all assets.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release assets
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev \
+            libwayland-dev libdbus-1-dev liblua5.3-dev lua5.3
+
+      - name: Install nfpm (deb/rpm packaging)
+        run: |
+          curl -sSLo nfpm.tar.gz \
+            https://github.com/goreleaser/nfpm/releases/download/v2.42.0/nfpm_2.42.0_Linux_x86_64.tar.gz
+          tar -xzf nfpm.tar.gz nfpm
+          sudo install -m 0755 nfpm /usr/local/bin/nfpm
+          rm -f nfpm nfpm.tar.gz
+
+      - name: Check tag matches Makefile VERSION
+        run: |
+          VERSION=$(sed -n 's/^VERSION := //p' Makefile)
+          echo "VERSION=$VERSION"
+          test "v$VERSION" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != Makefile VERSION $VERSION"; exit 1; }
+
+      - name: Build and test
+        run: |
+          make
+          make test
+
+      - name: Build reproducible source tarball
+        run: make dist
+
+      - name: Rebuild binary for packaging
+        # `make dist` depends on `clean`, so the binary and objects are gone.
+        run: make
+
+      - name: Build .deb and .rpm with nFPM
+        run: |
+          VERSION=$(sed -n 's/^VERSION := //p' Makefile)
+          nfpm package -f packaging/nfpm.yaml -p deb --target "mbar_${VERSION}_amd64.deb"
+          nfpm package -f packaging/nfpm.yaml -p rpm --target "mbar-${VERSION}-1.x86_64.rpm"
+          ls -l mbar*.deb mbar*.rpm
+
+      - name: Build Arch package (makepkg in archlinux:base-devel)
+        run: |
+          docker run --rm -v "$PWD":/ws -w /ws archlinux:base-devel bash -euxc '
+            pacman -Syu --noconfirm --needed \
+              wayland cairo pango gdk-pixbuf2 dbus lua >/dev/null
+            useradd -m builder
+            chown -R builder /ws
+            su builder -c "make pkg"
+          '
+          ls -l mbar-*.pkg.tar.zst
+
+      - name: Generate SHA256SUMS
+        run: |
+          VERSION=$(sed -n 's/^VERSION := //p' Makefile)
+          files=(mbar-${VERSION}.tar.gz "mbar_${VERSION}_amd64.deb" "mbar-${VERSION}-1.x86_64.rpm" "mbar-${VERSION}-1-x86_64.pkg.tar.zst")
+          for f in "${files[@]}"; do test -f "$f" || { echo "missing $f"; ls -l; exit 1; }; done
+          sha256sum "${files[@]}" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(sed -n 's/^VERSION := //p' Makefile)
+          gh release create "$GITHUB_REF_NAME" \
+            --title "mbar ${VERSION}" \
+            --generate-notes \
+            "mbar-${VERSION}.tar.gz" \
+            "mbar_${VERSION}_amd64.deb" \
+            "mbar-${VERSION}-1.x86_64.rpm" \
+            "mbar-${VERSION}-1-x86_64.pkg.tar.zst" \
+            SHA256SUMS

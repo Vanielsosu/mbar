@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev \
+            libwayland-dev libdbus-1-dev liblua5.3-dev lua5.3
+
+      - name: Build (fail on compiler warnings)
+        run: |
+          set -o pipefail
+          make 2>&1 | tee build.log
+          if grep -E "warning:|error:" build.log; then
+            echo "compiler warnings/errors found"; exit 1
+          fi
+
+      - name: Run test suite (C unit tests + Lua module contract tests)
+        run: make test
+
+      - name: Version and config smoke test
+        run: |
+          ./mbar -v
+          ./mbar -p -c config/config.toml
+
+  sanitizers:
+    name: ASan + UBSan (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev \
+            libwayland-dev libdbus-1-dev liblua5.3-dev lua5.3
+
+      - name: Build with AddressSanitizer + UndefinedBehaviorSanitizer
+        run: make clean && make SANITIZE=1
+
+      - name: Run tests under sanitizers
+        env:
+          # Pre-existing leaks in long-lived config/icon caches are not the
+          # target of this job; it checks memory errors and UB.
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: make SANITIZE=1 test

@@ -1,4 +1,4 @@
-# mbar 0.6.1 configuration
+# mbar 0.7.0 configuration
 
 [general]
 font = "JetBrainsMono Nerd Font 12"
@@ -198,6 +198,13 @@ icon_size = 16
 
 # Custom Lua widgets: "lua:<name>" bar entries load <dir>/<name>.lua.
 # Any key in [widget.lua.<name>] reaches the module as opts.<key>.
+# Host options for every Lua widget: padding (10), fg ("#d4d4d4"), icon_size
+# (16, clamped 8..64), spacing (4), bg_radius (4, clamped 0..32) and
+# bg_margin_x / bg_margin_y (0, clamped 0..32) for the background pill returned
+# by M.text {text=..., fg=..., bg=...}, and hover_bg ("#ffffff1a") for
+# clickable drop-down rows. A module error shows "!<name>" and retries with
+# exponential backoff (1s..30s), reloading the module from disk; SIGHUP reloads
+# config.toml and all Lua modules in place (tray/notifications survive).
 [lua]
 # dir = "~/.config/mbar/widgets"   # default: $XDG_CONFIG_HOME/mbar/widgets
                                    # or $HOME/.config/mbar/widgets
@@ -209,8 +216,10 @@ icon_size = 16
 # (MPRIS media controls through playerctl or gdbus; updates from
 # `playerctl -F status`, active-player selection), launcher.lua (rofi or
 # custom launcher with favorites), power.lua (Lock/Log out/Suspend/Reboot/
-# Shutdown and optional battery percentage), cpu_temp.lua, clock_extra.lua,
-# pomodoro.lua, quickmenu.lua, hello.lua.
+# Shutdown and optional battery percentage), layout.lua (per-tag MangoWM
+# layout switcher: left click / wheel cycles `setlayout`, right click opens the
+# layout list; updates from `mmsg watch all-monitors`), cpu_temp.lua,
+# clock_extra.lua, pomodoro.lua, quickmenu.lua, hello.lua.
 # Modules can also show a named icon file via M.icon(opts): set show_icon
 # and optionally override the icon names. Clickable drop-down rows highlight
 # on hover; set hover_bg per widget (default "#ffffff1a") to change the row
@@ -227,6 +236,11 @@ icon_size = 16
 # [widget.lua.audio_mic]
 # show_icon = true
 # icon = "mic"             # muted default: "mic_mute"
+# [widget.lua.layout]
+# layouts = "tile,scroller,monocle,grid,deck,dwindle,fair"
+# monitor = ""             # optional monitor name; empty = focused monitor
+# show_icon = true         # per-layout icon: icons/layout-<layout>.png (fallback layout.png)
+# icon_only = true         # show only the icon (no layout text; implies show_icon)
 # [widget.lua.network]
 # show_icon = true
 # icon_wifi = "wifi"       # defaults: "wifi" / "ethernet" / "offline"

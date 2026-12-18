@@ -504,8 +504,9 @@ static void test_bar_autohide_allowed(void) {
 /* ------------------------------------------------------------------ */
 
 static void test_ipc(void) {
-    IpcMonitor mons[4];
-    IpcClient clis[4];
+    IpcMonitor *mons = NULL;
+    IpcClient *clis = NULL;
+    int mon_cap = 0, cli_cap = 0;
     int count = -1;
 
     /* --- clients --- */
@@ -522,7 +523,7 @@ static void test_ipc(void) {
         " \"is_focused\":false,\"is_visible\":true,\"is_urgent\":true,"
         " \"is_floating\":true,\"is_fullscreen\":false,\"is_minimized\":false}"
         "]}";
-    bool ok = ipc_parse_clients(clients_json, clis, 4, &count);
+    bool ok = ipc_parse_clients(clients_json, &clis, &count, &cli_cap);
     CHECK(ok && count == 2, "ipc_parse_clients: 2 clients (ok=%d count=%d)",
           ok, count);
     if (ok && count == 2) {
@@ -562,7 +563,7 @@ static void test_ipc(void) {
         " \"hide_clients\":0,\"layout_symbol\":\" \","
         " \"tags\":[],\"active_tags\":[]}"
         "]}";
-    ok = ipc_parse_monitors(mons_json, mons, 4, &count);
+    ok = ipc_parse_monitors(mons_json, &mons, &count, &mon_cap);
     CHECK(ok && count == 2, "ipc_parse_monitors: 2 monitors (ok=%d count=%d)",
           ok, count);
     if (ok && count == 2) {
@@ -591,7 +592,8 @@ static void test_ipc(void) {
         " {\"index\":2,\"is_active\":false,\"is_urgent\":false,"
         "  \"layout\":\" \",\"client_count\":0}]}"
         "]}";
-    ok = ipc_parse_tags(tags_json, mons, 4, &count);
+    free(mons); mons = NULL; mon_cap = 0;
+    ok = ipc_parse_tags(tags_json, &mons, &count, &mon_cap);
     CHECK(ok && count == 1, "ipc_parse_tags: 1 monitor entry (ok=%d count=%d)",
           ok, count);
     if (ok && count == 1) {
@@ -604,10 +606,46 @@ static void test_ipc(void) {
     }
 
     /* --- malformed input must fail cleanly --- */
-    ok = ipc_parse_clients("not json", clis, 4, &count);
+    ok = ipc_parse_clients("not json", &clis, &count, &cli_cap);
     CHECK(!ok, "ipc_parse_clients(\"not json\") -> false");
-    ok = ipc_parse_monitors("{\"nope\":1}", mons, 4, &count);
+    ok = ipc_parse_monitors("{\"nope\":1}", &mons, &count, &mon_cap);
     CHECK(!ok, "ipc_parse_monitors(missing key) -> false");
+
+    /* --- dynamic growth: more monitors/clients than the old fixed caps --- */
+    {
+        char big[8192];
+        size_t off = (size_t)snprintf(big, sizeof(big), "{\"monitors\":[");
+        for (int i = 0; i < 12; i++)
+            off += (size_t)snprintf(big + off, sizeof(big) - off,
+                "%s{\"name\":\"M%d\",\"active\":%s,\"width\":%d}",
+                i ? "," : "", i, i == 0 ? "true" : "false", 1000 + i);
+        snprintf(big + off, sizeof(big) - off, "]}");
+        IpcMonitor *bigmon = NULL;
+        int bcap = 0, n = -1;
+        bool bok = ipc_parse_monitors(big, &bigmon, &n, &bcap);
+        CHECK(bok && n == 12 && bcap >= 12 && bigmon &&
+              strcmp(bigmon[11].name, "M11") == 0 &&
+              bigmon[11].width == 1011,
+              "ipc_parse_monitors dynamic growth: 12 monitors (ok=%d n=%d cap=%d)",
+              bok, n, bcap);
+        free(bigmon);
+        off = (size_t)snprintf(big, sizeof(big), "{\"clients\":[");
+        for (int i = 0; i < 70; i++)
+            off += (size_t)snprintf(big + off, sizeof(big) - off,
+                "%s{\"id\":%d,\"title\":\"C%d\",\"tags\":[1]}",
+                i ? "," : "", i + 1, i);
+        snprintf(big + off, sizeof(big) - off, "]}");
+        IpcClient *bigcli = NULL;
+        int ccap = 0;
+        n = -1;
+        bok = ipc_parse_clients(big, &bigcli, &n, &ccap);
+        CHECK(bok && n == 70 && ccap >= 70 && bigcli &&
+              bigcli[69].id == 70 && strcmp(bigcli[69].title, "C69") == 0 &&
+              bigcli[69].tag_count == 1 && bigcli[69].tags[0] == 1,
+              "ipc_parse_clients dynamic growth: 70 clients (ok=%d n=%d cap=%d)",
+              bok, n, ccap);
+        free(bigcli);
+    }
 
     /* --- keyboardlayout ({"layout":"English (US)"}) --- */
     char kb[64];
@@ -646,6 +684,8 @@ static void test_ipc(void) {
     CHECK(!kbok, "ipc_parse_keyboardlayout(NULL out) -> false");
     kbok = ipc_parse_keyboardlayout("{\"layout\":\"X\"}", kb, 0);
     CHECK(!kbok, "ipc_parse_keyboardlayout(outlen=0) -> false");
+    free(mons);
+    free(clis);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1099,6 +1139,18 @@ static void test_statebus(void) {
     /* Unsubscribe stops delivery. */
     statebus_unsubscribe(bus, ia);
     CHECK(statebus_subscriber_count(bus) == 1, "statebus: unsubscribe removes entry");
+    CHECK(statebus_topic_bit("monitors") == STATEBUS_TOPIC_MONITORS,
+          "statebus: topic name monitors maps to MONITORS bit");
+    CHECK(statebus_topic_bit("clients") == STATEBUS_TOPIC_CLIENTS &&
+          statebus_topic_bit("keyboard") == STATEBUS_TOPIC_KEYBOARD &&
+          statebus_topic_bit("tray") == STATEBUS_TOPIC_TRAY &&
+          statebus_topic_bit("notify") == STATEBUS_TOPIC_NOTIFY &&
+          statebus_topic_bit("theme") == STATEBUS_TOPIC_THEME &&
+          statebus_topic_bit("config") == STATEBUS_TOPIC_CONFIG,
+          "statebus: every built-in topic name maps to its bit");
+    CHECK(statebus_topic_bit("workspaces") == 0 &&
+          statebus_topic_bit(NULL) == 0,
+          "statebus: custom/unknown topic names map to 0");
     statebus_publish(bus, STATEBUS_TOPIC_MONITORS);
     CHECK(a.calls == 1 && b.calls == 3, "statebus: unsubscribed sink not called");
 

@@ -181,9 +181,14 @@ int  config_widget_int(const Config *cfg, const char *type, const char *key, int
 bool config_widget_bool(const Config *cfg, const char *type, const char *key, bool dflt);
 const char *config_widget_str(const Config *cfg, const char *type, const char *key, const char *dflt);
 
+/* Look up the option table of widget type `type` (NULL when unknown).
+ * Used by lua_widget.c to build the module `opts` table without a fixed
+ * option-count cap. */
+const WidgetTypeCfg *config_widget_type(const Config *cfg, const char *type);
+
 /* Copy up to `max` key/value pairs of the widget type `type` into the
  * caller-provided arrays. Returns the number written, or -1 when the type
- * is unknown. Used by lua_widget.c to build the module `opts` table. */
+ * is unknown. */
 int config_widget_keys(const Config *cfg, const char *type,
                        const char **keys, const char **vals, int max);
 

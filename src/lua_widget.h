@@ -31,6 +31,12 @@ long lua_widget_memory_kb(void);
  * May be called with NULL (dispatch then always returns false). */
 void lua_widget_set_ipc(Ipc *ipc);
 
+/* Give the Lua host the StateBus used by mbar.subscribe()/mbar.publish().
+ * May be called with NULL (mbar.publish() then only reaches Lua subscribers,
+ * and no C state events are forwarded to Lua). */
+struct StateBus;
+void lua_widget_set_bus(struct StateBus *bus);
+
 /* Create a widget for the bar entry "lua:<name>"; returns NULL on error
  * (module missing / not loadable) and logs the reason to stderr. */
 struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,

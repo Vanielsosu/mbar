@@ -865,6 +865,14 @@ const char *config_widget_str(const Config *cfg, const char *type,
     return v ? v : dflt;
 }
 
+const WidgetTypeCfg *config_widget_type(const Config *cfg, const char *type) {
+    if (!cfg || !type) return NULL;
+    for (int i = 0; i < cfg->nwidget_types; i++)
+        if (strcmp(cfg->widgets[i].name, type) == 0)
+            return &cfg->widgets[i];
+    return NULL;
+}
+
 int config_widget_keys(const Config *cfg, const char *type,
                        const char **keys, const char **vals, int max) {
     if (!cfg || !type || !keys || !vals || max <= 0) return -1;

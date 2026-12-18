@@ -108,14 +108,14 @@ static bool lw_watch_spawn(LuaWatch *w) {
 /* panel.watch(cmd, callback) -> true | nil.
  * Runs cmd as `/bin/sh -c <cmd>` with stdout piped back; callback is invoked
  * with one line (string, no trailing '\n') per stdout line. The host refreshes
- * the owning widget's text after each batch of lines. Must be called from a
- * module function (g_current is set); returns nil otherwise. */
+ * the owning widget's text after each batch of lines. The owning widget comes
+ * from the closure upvalue (per-widget environment); returns nil without one. */
 int l_panel_watch(lua_State *ls) {
     const char *cmd = luaL_checkstring(ls, 1);
     luaL_checktype(ls, 2, LUA_TFUNCTION);
-    LuaWidgetData *d = g_current;
+    LuaWidgetData *d = lw_ctx_data(ls);
     if (!d) {
-        log_warn("lua: panel.watch() called outside a widget module\n");
+        log_warn("lua: panel.watch() called without a widget module context\n");
         lua_pushnil(ls);
         return 1;
     }
@@ -167,15 +167,15 @@ int l_panel_watch(lua_State *ls) {
  * Runs cmd as `/bin/sh -c <cmd>` with stdout piped back (non-blocking); the
  * callback is invoked exactly once in the main loop when stdout reaches EOF,
  * with the accumulated output (capped at LUA_EXEC_MAX bytes, trailing CR/LF
- * trimmed) as one Lua string. At most LUA_EXEC_ASYNC_MAX jobs are pending
- * per widget. Must be called from a module function (g_current is set);
- * returns nil otherwise, or on pipe/fork/alloc failure. */
+ * trimmed) as one Lua string. Jobs are kept in a dynamic per-widget array
+ * (no fixed cap); the owning widget comes from the closure upvalue. Returns
+ * nil without a widget context, or on pipe/fork/alloc failure. */
 int l_panel_exec_async(lua_State *ls) {
     const char *cmd = luaL_checkstring(ls, 1);
     luaL_checktype(ls, 2, LUA_TFUNCTION);
-    LuaWidgetData *d = g_current;
+    LuaWidgetData *d = lw_ctx_data(ls);
     if (!d) {
-        log_warn("lua: panel.exec_async() called outside a widget module\n");
+        log_warn("lua: panel.exec_async() called without a widget module context\n");
         lua_pushnil(ls);
         return 1;
     }
@@ -197,7 +197,7 @@ int l_panel_exec_async(lua_State *ls) {
     e->pid = 0;
     e->ref = LUA_NOREF;
     e->cmd = strdup(cmd);
-    e->len = 0;
+    bytebuf_init(&e->out);
     if (!e->cmd) {
         log_warn("[lua] widget '%s': panel.exec_async(): out of memory\n",
                  d->name);
@@ -257,9 +257,9 @@ int l_panel_exec_async(lua_State *ls) {
 
 static void lw_watch_refresh(LuaWidgetData *d) {
     if (!d || d->broken) return;
-    /* g_current is already d while watch callbacks run (set in
-     * lua_widget_watch_handle), so a module that calls panel.watch() from a
-     * text callback keeps registering against the same widget. */
+    /* Module callbacks resolve panel.* and mbar.* through their per-widget
+     * environment, so a text/watch callback that calls panel.watch() keeps
+     * registering against the same widget. */
     refresh_text(d);
     if (d->widget) bar_redraw(d->widget->bar);
 }
@@ -277,14 +277,12 @@ static void lw_watch_mark_dead(LuaWatch *w) {
  * do not stop the loop. */
 static void lw_watch_call(LuaWidgetData *d, LuaWatch *w,
                           const char *line, size_t len) {
-    if (w->ref == LUA_NOREF || !L) return;
-    lua_State *ls = L;
+    lua_State *ls = lua_host()->L;
+    if (w->ref == LUA_NOREF || !ls) return;
     lua_rawgeti(ls, LUA_REGISTRYINDEX, w->ref);
     if (!lua_isfunction(ls, -1)) { lua_pop(ls, 1); return; }
     lua_pushlstring(ls, line, len);
-    g_current = d; /* so panel.watch() inside the callback binds to this widget */
     int rc = lua_pcall(ls, 1, 0, 0);
-    g_current = NULL;
     if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
         lua_pop(ls, 1);
@@ -294,12 +292,14 @@ static void lw_watch_call(LuaWidgetData *d, LuaWatch *w,
 
 /* Drain one ready watch pipe: read up to 4096 bytes, split into lines, call
  * the callback per line, then refresh the widget once. */
-static void lw_watch_drain(LuaWidgetData *d, LuaWatch *w) {
+static void lw_watch_drain(LuaWidgetData *d, int wi) {
+    LuaWatch *w = &d->watches[wi];
     bool dead = false;
     bool any = false;
     char buf[1024];
     size_t total = 0;
     while (total < 4096) {
+        w = &d->watches[wi]; /* a watch callback may grow the array */
         ssize_t n = read(w->fd, buf, sizeof(buf));
         if (n > 0) {
             total += (size_t)n;
@@ -310,6 +310,7 @@ static void lw_watch_drain(LuaWidgetData *d, LuaWatch *w) {
                 if (c == '\n') {
                     w->buf[w->len] = '\0';
                     lw_watch_call(d, w, w->buf, w->len ? w->len - 1 : 0);
+                    w = &d->watches[wi];
                     w->len = 0;
                     any = true;
                 }
@@ -321,7 +322,7 @@ static void lw_watch_drain(LuaWidgetData *d, LuaWatch *w) {
         break;                                      /* would block: done */
     }
     if (dead) {
-        lw_watch_mark_dead(w);
+        lw_watch_mark_dead(&d->watches[wi]);
     } else if (any) {
         lw_watch_refresh(d);
     }
@@ -336,17 +337,16 @@ static void lw_watch_drain(LuaWidgetData *d, LuaWatch *w) {
 
 /* Invoke one finished job's callback with its accumulated output and release
  * the callback reference. Errors are logged and do not crash the loop.
- * g_current is set so the callback may call panel.exec_async() again. */
+ * The callback runs in its module's per-widget environment, so it may call
+ * panel.exec_async() again. */
 static void lw_exec_invoke(LuaWidgetData *d, int ref,
                            const char *buf, size_t len) {
-    if (ref == LUA_NOREF || !L) return;
-    lua_State *ls = L;
+    lua_State *ls = lua_host()->L;
+    if (ref == LUA_NOREF || !ls) return;
     lua_rawgeti(ls, LUA_REGISTRYINDEX, ref);
     if (lua_isfunction(ls, -1)) {
         lua_pushlstring(ls, buf, len);
-        g_current = d;
         int rc = lua_pcall(ls, 1, 0, 0);
-        g_current = NULL;
         if (rc != LUA_OK) {
             const char *err = lua_tostring(ls, -1);
             lua_pop(ls, 1);
@@ -364,8 +364,10 @@ static void lw_exec_free(LuaWidgetData *d, int idx) {
     LuaExecAsync *e = &d->execs[idx];
     if (e->fd >= 0) close(e->fd);
     if (e->pid > 0) kill(e->pid, SIGTERM);
-    if (e->ref != LUA_NOREF && L) luaL_unref(L, LUA_REGISTRYINDEX, e->ref);
+    if (e->ref != LUA_NOREF && lua_host()->L)
+        luaL_unref(lua_host()->L, LUA_REGISTRYINDEX, e->ref);
     free(e->cmd);
+    bytebuf_free(&e->out);
     if (idx < d->nexecs - 1)
         memmove(&d->execs[idx], &d->execs[idx + 1],
                 (size_t)(d->nexecs - idx - 1) * sizeof(LuaExecAsync));
@@ -380,39 +382,49 @@ static void lw_exec_drain(LuaWidgetData *d, int idx) {
     LuaExecAsync *e = &d->execs[idx];
     bool dead = false;
     bool capped = false;
-    while (e->len < LUA_EXEC_MAX) {
-        ssize_t n = read(e->fd, e->buf + e->len, LUA_EXEC_MAX - e->len);
-        if (n > 0) { e->len += (size_t)n; continue; }
+    char buf[4096];
+    while (e->out.len < LUA_EXEC_MAX) {
+        size_t room = LUA_EXEC_MAX - e->out.len;
+        size_t want = room < sizeof(buf) ? room : sizeof(buf);
+        ssize_t n = read(e->fd, buf, want);
+        if (n > 0) {
+            if (!bytebuf_append_capped(&e->out, buf, (size_t)n,
+                                       LUA_EXEC_MAX)) {
+                dead = true; /* out of memory: finish with what we have */
+                break;
+            }
+            continue;
+        }
         if (n == 0) { dead = true; break; } /* EOF */
         if (errno != EAGAIN && errno != EWOULDBLOCK) { dead = true; break; }
         break; /* would block: keep the job for the next poll */
     }
     /* Buffer full: finish the job with truncated output instead of leaving a
      * permanently readable fd (which would spin the main loop). */
-    if (!dead && e->len >= LUA_EXEC_MAX) {
+    if (!dead && e->out.len >= LUA_EXEC_MAX) {
         capped = true;
         dead = true;
     }
     if (!dead) return;
     /* Trim trailing CR/LF. */
-    while (e->len > 0 && (e->buf[e->len - 1] == '\n' ||
-                          e->buf[e->len - 1] == '\r'))
-        e->len--;
+    while (e->out.len > 0 && (e->out.data[e->out.len - 1] == '\n' ||
+                              e->out.data[e->out.len - 1] == '\r'))
+        e->out.len--;
+    if (e->out.data) e->out.data[e->out.len] = '\0';
     if (e->fd >= 0) { close(e->fd); e->fd = -1; }
     if (capped && e->pid > 0) kill(e->pid, SIGTERM);
     e->pid = 0; /* child exited (its stdout hit EOF) or was killed on cap */
-    /* Copy the result and take the callback reference, then free the job
+    /* Detach the ByteBuf and take the callback reference, then free the job
      * slot BEFORE invoking the callback: the callback may call
      * panel.exec_async() again, which appends to d->execs, and the freed
      * slot must already count as free for that to succeed. */
-    char out[LUA_EXEC_MAX + 1];
-    size_t len = e->len;
-    memcpy(out, e->buf, len);
-    out[len] = '\0';
+    ByteBuf out = e->out;
+    bytebuf_init(&e->out);
     int ref = e->ref;
     e->ref = LUA_NOREF; /* ownership transferred to lw_exec_invoke() */
     lw_exec_free(d, idx);
-    lw_exec_invoke(d, ref, out, len);
+    lw_exec_invoke(d, ref, bytebuf_cstr(&out), out.len);
+    bytebuf_free(&out);
     lw_watch_refresh(d);
 }
 
@@ -422,8 +434,8 @@ void lua_children_stop(LuaWidgetData *d) {
         LuaWatch *w = &d->watches[i];
         if (w->fd >= 0) close(w->fd);
         if (w->pid > 0) kill(w->pid, SIGTERM);
-        if (w->ref != LUA_NOREF && L)
-            luaL_unref(L, LUA_REGISTRYINDEX, w->ref);
+        if (w->ref != LUA_NOREF && lua_host()->L)
+            luaL_unref(lua_host()->L, LUA_REGISTRYINDEX, w->ref);
         free(w->cmd);
     }
     free(d->watches);
@@ -434,9 +446,10 @@ void lua_children_stop(LuaWidgetData *d) {
         LuaExecAsync *e = &d->execs[i];
         if (e->fd >= 0) close(e->fd);
         if (e->pid > 0) kill(e->pid, SIGTERM);
-        if (e->ref != LUA_NOREF && L)
-            luaL_unref(L, LUA_REGISTRYINDEX, e->ref);
+        if (e->ref != LUA_NOREF && lua_host()->L)
+            luaL_unref(lua_host()->L, LUA_REGISTRYINDEX, e->ref);
         free(e->cmd);
+        bytebuf_free(&e->out);
     }
     free(d->execs);
     d->execs = NULL;
@@ -446,8 +459,9 @@ void lua_children_stop(LuaWidgetData *d) {
 
 int lua_widget_watch_fd_count(void) {
     int n = 0;
-    for (int di = 0; di < g_nwidgets; di++) {
-        LuaWidgetData *d = g_widgets[di];
+    LuaHost *h = lua_host();
+    for (int di = 0; di < h->nwidgets; di++) {
+        LuaWidgetData *d = h->widgets[di];
         if (!d) continue;
         for (int wi = 0; wi < d->nwatches; wi++)
             if (d->watches[wi].fd >= 0) n++;
@@ -461,8 +475,9 @@ int lua_widget_watch_fds(struct pollfd *fds, int start, int max) {
     if (!fds || max <= 0) return 0;
     long long now = render_now_ms();
     int added = 0;
-    for (int di = 0; di < g_nwidgets && added < max; di++) {
-        LuaWidgetData *d = g_widgets[di];
+    LuaHost *h = lua_host();
+    for (int di = 0; di < h->nwidgets && added < max; di++) {
+        LuaWidgetData *d = h->widgets[di];
         if (!d) continue;
         for (int wi = 0; wi < d->nwatches && added < max; wi++) {
             LuaWatch *w = &d->watches[wi];
@@ -497,12 +512,13 @@ int lua_widget_watch_fds(struct pollfd *fds, int start, int max) {
 
 void lua_widget_watch_handle(int fd, short revents) {
     (void)revents; /* POLLIN/POLLHUP/POLLERR all funnel through read() */
-    for (int di = 0; di < g_nwidgets; di++) {
-        LuaWidgetData *d = g_widgets[di];
+    LuaHost *h = lua_host();
+    for (int di = 0; di < h->nwidgets; di++) {
+        LuaWidgetData *d = h->widgets[di];
         for (int wi = 0; wi < d->nwatches; wi++) {
             LuaWatch *w = &d->watches[wi];
             if (w->fd == fd) {
-                lw_watch_drain(d, w);
+                lw_watch_drain(d, wi);
                 return;
             }
         }

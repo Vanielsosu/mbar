@@ -19,10 +19,13 @@ typedef struct StateBus StateBus;
 
 typedef struct {
     const char *monitor_name;
-    IpcMonitor monitors[8];
+    /* Dynamic per-bar state copies (grown on demand; freed in bar_destroy). */
+    IpcMonitor *monitors;
     int monitor_count;
-    IpcClient clients[64];
+    int monitors_cap;
+    IpcClient *clients;
     int client_count;
+    int clients_cap;
     long long now_ms;
 } BarState;
 

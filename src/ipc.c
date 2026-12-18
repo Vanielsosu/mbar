@@ -508,13 +508,26 @@ static void js_active_tags(const char *obj, int *out, int *count) {
     }
 }
 
+/* Grow a dynamic output array (doubling from 8) so parse helpers never
+ * truncate at a fixed element cap. */
+static bool grow_output(void **ptr, int *cap, int need, size_t elem_size) {
+    if (need <= *cap) return true;
+    int nc = *cap ? *cap : 8;
+    while (nc < need) nc *= 2;
+    void *np = realloc(*ptr, (size_t)nc * elem_size);
+    if (!np) return false;
+    *ptr = np;
+    *cap = nc;
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Parse monitors                                                      */
 /* ------------------------------------------------------------------ */
 
-bool ipc_parse_monitors(const char *json, IpcMonitor *out, int max, int *count) {
-    *count = 0;
-    if (!json || max <= 0) return false;
+bool ipc_parse_monitors(const char *json, IpcMonitor **out, int *count, int *cap) {
+    if (count) *count = 0;
+    if (!json || !out || !count || !cap) return false;
     const char *arr = js_get(json, "monitors");
     if (!arr) return false;
     arr = js_ws(arr);
@@ -522,23 +535,25 @@ bool ipc_parse_monitors(const char *json, IpcMonitor *out, int max, int *count) 
     const char *cur = arr + 1, *el;
     while ((el = js_next_elem(&cur))) {
         if (*el != '{') { cur = js_skip(el); continue; }
-        if (*count < max) {
-            IpcMonitor *m = &out[*count];
-            memset(m, 0, sizeof(*m));
-            js_str(el, "name", m->name, sizeof(m->name));
-            m->active = js_bool(el, "active");
-            m->x = js_int(el, "x");
-            m->y = js_int(el, "y");
-            m->width = js_int(el, "width");
-            m->height = js_int(el, "height");
-            m->scale = js_int_round(el, "scale");
-            m->tag_num = js_int(el, "tag_num");
-            m->hide_clients = js_int(el, "hide_clients");
-            js_str(el, "layout_symbol", m->layout_symbol, sizeof(m->layout_symbol));
-            js_tags(el, m->tags, &m->tag_count);
-            js_active_tags(el, m->active_tags, &m->active_tag_count);
-            (*count)++;
+        if (!grow_output((void **)out, cap, *count + 1, sizeof(**out))) {
+            cur = js_skip(el);
+            continue;
         }
+        IpcMonitor *m = &(*out)[*count];
+        memset(m, 0, sizeof(*m));
+        js_str(el, "name", m->name, sizeof(m->name));
+        m->active = js_bool(el, "active");
+        m->x = js_int(el, "x");
+        m->y = js_int(el, "y");
+        m->width = js_int(el, "width");
+        m->height = js_int(el, "height");
+        m->scale = js_int_round(el, "scale");
+        m->tag_num = js_int(el, "tag_num");
+        m->hide_clients = js_int(el, "hide_clients");
+        js_str(el, "layout_symbol", m->layout_symbol, sizeof(m->layout_symbol));
+        js_tags(el, m->tags, &m->tag_count);
+        js_active_tags(el, m->active_tags, &m->active_tag_count);
+        (*count)++;
         cur = js_skip(el);
     }
     return true;
@@ -548,9 +563,9 @@ bool ipc_parse_monitors(const char *json, IpcMonitor *out, int max, int *count) 
 /* Parse clients                                                       */
 /* ------------------------------------------------------------------ */
 
-bool ipc_parse_clients(const char *json, IpcClient *out, int max, int *count) {
-    *count = 0;
-    if (!json || max <= 0) return false;
+bool ipc_parse_clients(const char *json, IpcClient **out, int *count, int *cap) {
+    if (count) *count = 0;
+    if (!json || !out || !count || !cap) return false;
     const char *arr = js_get(json, "clients");
     if (!arr) return false;
     arr = js_ws(arr);
@@ -558,40 +573,42 @@ bool ipc_parse_clients(const char *json, IpcClient *out, int max, int *count) {
     const char *cur = arr + 1, *el;
     while ((el = js_next_elem(&cur))) {
         if (*el != '{') { cur = js_skip(el); continue; }
-        if (*count < max) {
-            IpcClient *c = &out[*count];
-            memset(c, 0, sizeof(*c));
-            c->id = js_int(el, "id");
-            c->pid = js_int(el, "pid");
-            js_str(el, "title", c->title, sizeof(c->title));
-            js_str(el, "appid", c->appid, sizeof(c->appid));
-            js_str(el, "monitor", c->monitor, sizeof(c->monitor));
-            c->x = js_int(el, "x");
-            c->y = js_int(el, "y");
-            c->width = js_int(el, "width");
-            c->height = js_int(el, "height");
-            c->is_focused = js_bool(el, "is_focused");
-            c->is_visible = js_bool(el, "is_visible");
-            c->is_urgent = js_bool(el, "is_urgent");
-            c->is_floating = js_bool(el, "is_floating");
-            c->is_fullscreen = js_bool(el, "is_fullscreen");
-            c->is_minimized = js_bool(el, "is_minimized");
-            /* client tags are a plain array of tag ids */
-            const char *tags = js_get(el, "tags");
-            if (tags) {
-                tags = js_ws(tags);
-                if (*tags == '[') {
-                    const char *tc = tags + 1, *tel;
-                    while ((tel = js_next_elem(&tc))) {
-                        if (*tel == '{') { tc = js_skip(tel); continue; }
-                        if (c->tag_count < 32)
-                            c->tags[c->tag_count++] = (int)strtol(tel, NULL, 10);
-                        tc = js_skip(tel);
-                    }
+        if (!grow_output((void **)out, cap, *count + 1, sizeof(**out))) {
+            cur = js_skip(el);
+            continue;
+        }
+        IpcClient *c = &(*out)[*count];
+        memset(c, 0, sizeof(*c));
+        c->id = js_int(el, "id");
+        c->pid = js_int(el, "pid");
+        js_str(el, "title", c->title, sizeof(c->title));
+        js_str(el, "appid", c->appid, sizeof(c->appid));
+        js_str(el, "monitor", c->monitor, sizeof(c->monitor));
+        c->x = js_int(el, "x");
+        c->y = js_int(el, "y");
+        c->width = js_int(el, "width");
+        c->height = js_int(el, "height");
+        c->is_focused = js_bool(el, "is_focused");
+        c->is_visible = js_bool(el, "is_visible");
+        c->is_urgent = js_bool(el, "is_urgent");
+        c->is_floating = js_bool(el, "is_floating");
+        c->is_fullscreen = js_bool(el, "is_fullscreen");
+        c->is_minimized = js_bool(el, "is_minimized");
+        /* client tags are a plain array of tag ids */
+        const char *tags = js_get(el, "tags");
+        if (tags) {
+            tags = js_ws(tags);
+            if (*tags == '[') {
+                const char *tc = tags + 1, *tel;
+                while ((tel = js_next_elem(&tc))) {
+                    if (*tel == '{') { tc = js_skip(tel); continue; }
+                    if (c->tag_count < 32)
+                        c->tags[c->tag_count++] = (int)strtol(tel, NULL, 10);
+                    tc = js_skip(tel);
                 }
             }
-            (*count)++;
         }
+        (*count)++;
         cur = js_skip(el);
     }
     return true;
@@ -619,9 +636,9 @@ bool ipc_parse_keyboardlayout(const char *json, char *out, size_t outlen) {
 /* Parse tags (all-tags response)                                      */
 /* ------------------------------------------------------------------ */
 
-bool ipc_parse_tags(const char *json, IpcMonitor *out, int max, int *count) {
-    *count = 0;
-    if (!json || max <= 0) return false;
+bool ipc_parse_tags(const char *json, IpcMonitor **out, int *count, int *cap) {
+    if (count) *count = 0;
+    if (!json || !out || !count || !cap) return false;
     const char *arr = js_get(json, "all_tags");
     if (!arr) return false;
     arr = js_ws(arr);
@@ -629,13 +646,15 @@ bool ipc_parse_tags(const char *json, IpcMonitor *out, int max, int *count) {
     const char *cur = arr + 1, *el;
     while ((el = js_next_elem(&cur))) {
         if (*el != '{') { cur = js_skip(el); continue; }
-        if (*count < max) {
-            IpcMonitor *m = &out[*count];
-            memset(m, 0, sizeof(*m));
-            js_str(el, "monitor", m->name, sizeof(m->name));
-            js_tags(el, m->tags, &m->tag_count);
-            (*count)++;
+        if (!grow_output((void **)out, cap, *count + 1, sizeof(**out))) {
+            cur = js_skip(el);
+            continue;
         }
+        IpcMonitor *m = &(*out)[*count];
+        memset(m, 0, sizeof(*m));
+        js_str(el, "monitor", m->name, sizeof(m->name));
+        js_tags(el, m->tags, &m->tag_count);
+        (*count)++;
         cur = js_skip(el);
     }
     return true;

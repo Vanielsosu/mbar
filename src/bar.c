@@ -520,6 +520,10 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
 
     bar->state.monitor_count = 0;
     bar->state.client_count = 0;
+    bar->state.monitors = NULL;
+    bar->state.monitors_cap = 0;
+    bar->state.clients = NULL;
+    bar->state.clients_cap = 0;
     bar_subscribe(bar);
     return bar;
 }
@@ -533,6 +537,8 @@ void bar_destroy(Bar *bar) {
     bar_dd_destroy(bar);
     for (int i = 0; i < bar->nwidgets; i++) widget_free(bar->widgets[i]);
     free(bar->widgets);
+    free(bar->state.monitors);
+    free(bar->state.clients);
     bar_layout_free(&bar->lay);
     if (bar->cs) cairo_surface_destroy(bar->cs);
     if (bar->cr) cairo_destroy(bar->cr);
@@ -547,24 +553,53 @@ void bar_destroy(Bar *bar) {
 /* Refresh / tick                                                      */
 /* ------------------------------------------------------------------ */
 
+static bool bar_state_grow(void **ptr, int *cap, int need, size_t elem) {
+    if (need <= *cap) return true;
+    int nc = *cap ? *cap : 8;
+    while (nc < need) nc *= 2;
+    void *np = realloc(*ptr, (size_t)nc * elem);
+    if (!np) return false;
+    *ptr = np;
+    *cap = nc;
+    return true;
+}
+
 void bar_apply_state(Bar *bar, const IpcMonitor *monitors, int monitor_count,
                      const IpcClient *clients, int client_count, long long now_ms) {
     if (!bar) return;
     bar->state.now_ms = now_ms;
     bool mon_changed = false, cli_changed = false;
+    if (monitor_count < 0) monitor_count = 0;
+    if (client_count < 0) client_count = 0;
     if (monitor_count != bar->state.monitor_count ||
-        memcmp(bar->state.monitors, monitors,
-               sizeof(monitors[0]) * (size_t)monitor_count) != 0) {
-        memcpy(bar->state.monitors, monitors, sizeof(monitors[0]) * (size_t)monitor_count);
-        bar->state.monitor_count = monitor_count;
-        mon_changed = true;
+        (monitor_count > 0 &&
+         memcmp(bar->state.monitors, monitors,
+                sizeof(monitors[0]) * (size_t)monitor_count) != 0)) {
+        if (bar_state_grow((void **)&bar->state.monitors,
+                           &bar->state.monitors_cap, monitor_count,
+                           sizeof(monitors[0])) &&
+            monitor_count >= 0) {
+            if (monitor_count > 0)
+                memcpy(bar->state.monitors, monitors,
+                       sizeof(monitors[0]) * (size_t)monitor_count);
+            bar->state.monitor_count = monitor_count;
+            mon_changed = true;
+        }
     }
     if (client_count != bar->state.client_count ||
-        memcmp(bar->state.clients, clients,
-               sizeof(clients[0]) * (size_t)client_count) != 0) {
-        memcpy(bar->state.clients, clients, sizeof(clients[0]) * (size_t)client_count);
-        bar->state.client_count = client_count;
-        cli_changed = true;
+        (client_count > 0 &&
+         memcmp(bar->state.clients, clients,
+                sizeof(clients[0]) * (size_t)client_count) != 0)) {
+        if (bar_state_grow((void **)&bar->state.clients,
+                           &bar->state.clients_cap, client_count,
+                           sizeof(clients[0])) &&
+            client_count >= 0) {
+            if (client_count > 0)
+                memcpy(bar->state.clients, clients,
+                       sizeof(clients[0]) * (size_t)client_count);
+            bar->state.client_count = client_count;
+            cli_changed = true;
+        }
     }
     if (mon_changed) bar_state_changed(bar, STATEBUS_TOPIC_MONITORS);
     if (cli_changed) bar_state_changed(bar, STATEBUS_TOPIC_CLIENTS);
@@ -572,21 +607,23 @@ void bar_apply_state(Bar *bar, const IpcMonitor *monitors, int monitor_count,
 
 void bar_refresh(Bar *bar, long long now_ms) {
     if (!bar || !bar->ipc) return;
-    IpcMonitor mon[8];
-    int nmon = 0;
+    IpcMonitor *mon = NULL;
+    int nmon = 0, mon_cap = 0;
     char *json = NULL;
     if (ipc_query(bar->ipc, "get all-monitors", &json)) {
-        ipc_parse_monitors(json, mon, 8, &nmon);
+        ipc_parse_monitors(json, &mon, &nmon, &mon_cap);
         free(json);
     }
-    IpcClient cli[64];
-    int ncli = 0;
+    IpcClient *cli = NULL;
+    int ncli = 0, cli_cap = 0;
     json = NULL;
     if (ipc_query(bar->ipc, "get all-clients", &json)) {
-        ipc_parse_clients(json, cli, 64, &ncli);
+        ipc_parse_clients(json, &cli, &ncli, &cli_cap);
         free(json);
     }
     bar_apply_state(bar, mon, nmon, cli, ncli, now_ms);
+    free(mon);
+    free(cli);
 }
 
 bool bar_should_autohide(const Bar *bar, long long now) {

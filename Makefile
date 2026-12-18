@@ -17,7 +17,7 @@ CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-rec
 LIBS += -fsanitize=address,undefined
 endif
 
-SRC := src/main.c src/core/arena.c src/core/reactor.c src/core/statebus.c src/core/dbus_glue.c src/core/app.c \
+SRC := src/main.c src/core/arena.c src/core/bytebuf.c src/core/reactor.c src/core/statebus.c src/core/dbus_glue.c src/core/app.c \
        src/bar.c src/bar_layout.c src/bar_autohide.c src/bar_dropdown.c \
        src/widget.c src/config.c src/ipc.c src/log.c \
        src/render.c src/theme.c src/capture.c src/wayland.c src/icon.c src/notify.c src/toast.c src/tray.c src/tray_icon.c \
@@ -34,14 +34,15 @@ BIN := mbar
 
 # Unit-test binary: plain assert-style tests, no external framework.
 TESTBIN := tests/test_unit
-TEST_SRC := src/config.c src/core/arena.c src/core/statebus.c src/bar_layout.c src/bar_autohide.c \
+TEST_SRC := src/config.c src/core/arena.c src/core/bytebuf.c src/core/statebus.c src/bar_layout.c src/bar_autohide.c \
             src/icon.c src/ipc.c src/render.c src/theme.c src/log.c
 CORETEST := tests/core_selftest
+BYTETEST := tests/bytebuf_selftest
 
 # Header dependencies are generated per object (-MMD -MP): editing a header
 # rebuilds only the objects/tests that include it, so struct layout edits
 # never leave stale objects behind without forcing a full rebuild.
-DEPS := $(OBJ:.o=.d) tests/test_unit.d $(CORETEST).d
+DEPS := $(OBJ:.o=.d) tests/test_unit.d $(CORETEST).d $(BYTETEST).d
 
 all: $(BIN)
 
@@ -58,11 +59,16 @@ $(TESTBIN): tests/test_unit.c $(TEST_SRC)
 $(CORETEST): tests/core_selftest.c src/core/arena.c src/core/reactor.c
 	$(CC) $(CFLAGS) -MMD -MP -o $@ tests/core_selftest.c src/core/arena.c src/core/reactor.c $(LIBS)
 
+# Standalone checks for the heap byte buffer (core/bytebuf.c).
+$(BYTETEST): tests/bytebuf_selftest.c src/core/bytebuf.c
+	$(CC) $(CFLAGS) -MMD -MP -o $@ tests/bytebuf_selftest.c src/core/bytebuf.c $(LIBS)
+
 # Build everything, then run the C unit tests and the Lua module contract
 # tests. Idempotent: safe to run twice in a row without a full rebuild.
-test: $(BIN) $(TESTBIN) $(CORETEST)
+test: $(BIN) $(TESTBIN) $(CORETEST) $(BYTETEST)
 	./$(TESTBIN)
 	./$(CORETEST)
+	./$(BYTETEST)
 	@LUA=$$(command -v lua5.3 || command -v lua); \
 	if [ -z "$$LUA" ]; then \
 	  echo "make test: no lua5.3/lua interpreter found"; exit 1; \
@@ -72,7 +78,7 @@ test: $(BIN) $(TESTBIN) $(CORETEST)
 # `rm -f $(BIN)` guards against a directory with the same name (e.g. a nested
 # git clone inside a checkout that is itself called "mbar").
 clean:
-	rm -f $(OBJ) $(TESTBIN) $(CORETEST) $(DEPS)
+	rm -f $(OBJ) $(TESTBIN) $(CORETEST) $(BYTETEST) $(DEPS)
 	@if [ -f $(BIN) ]; then rm -f $(BIN); fi
 
 install: $(BIN)

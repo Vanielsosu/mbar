@@ -38,4 +38,8 @@ void statebus_publish(StateBus *bus, uint32_t topics);
 /* Number of active subscriptions (test/diagnostic helper). */
 int statebus_subscriber_count(const StateBus *bus);
 
+/* Map a topic name ("monitors", "clients", "keyboard", "tray", "notify",
+ * "theme", "config") to its STATEBUS_TOPIC_* bit; 0 for custom names. */
+uint32_t statebus_topic_bit(const char *name);
+
 #endif

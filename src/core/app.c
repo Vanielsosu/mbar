@@ -54,10 +54,12 @@ typedef struct App {
     DbusGlue *tray_glue;
 
     /* Compositor state shared by all bars (fed by IPC watch streams). */
-    IpcMonitor monitors[8];
+    IpcMonitor *monitors;
     int monitor_count;
-    IpcClient clients[64];
+    int monitors_cap;
+    IpcClient *clients;
     int client_count;
+    int clients_cap;
     bool state_dirty;
     char keyboard_layout[64];
 
@@ -132,7 +134,7 @@ static const char *toast_output_name(App *a) {
 static void app_on_monitors(const char *json, void *ud) {
     App *a = ud;
     int n = 0;
-    if (ipc_parse_monitors(json, a->monitors, 8, &n)) {
+    if (ipc_parse_monitors(json, &a->monitors, &n, &a->monitors_cap)) {
         a->monitor_count = n;
         a->state_dirty = true;
         app_publish(a, STATEBUS_TOPIC_MONITORS);
@@ -142,7 +144,7 @@ static void app_on_monitors(const char *json, void *ud) {
 static void app_on_clients(const char *json, void *ud) {
     App *a = ud;
     int n = 0;
-    if (ipc_parse_clients(json, a->clients, 64, &n)) {
+    if (ipc_parse_clients(json, &a->clients, &n, &a->clients_cap)) {
         a->client_count = n;
         a->state_dirty = true;
         app_publish(a, STATEBUS_TOPIC_CLIENTS);
@@ -373,6 +375,7 @@ static void app_reload(App *a) {
      * replaced: tear them down first, then swap the arena. */
     destroy_bars(a);
     lua_widget_shutdown();
+    lua_widget_set_bus(a->bus);
     ConfigArena old = a->config;
     a->config = newcfg;
     config_arena_destroy(&old);
@@ -642,6 +645,8 @@ static void app_cleanup(App *a) {
     wayland_destroy(a->wl);
     if (a->reactor) reactor_destroy(a->reactor);
     if (a->sigfd >= 0) close(a->sigfd);
+    free(a->monitors);
+    free(a->clients);
     config_arena_destroy(&a->config);
 }
 
@@ -701,6 +706,7 @@ int app_run(ConfigArena *config, const char *config_path) {
     a.bus = statebus_new();
     if (!a.bus)
         log_warn("mbar: warning: cannot create state bus; bars will redraw fully\n");
+    lua_widget_set_bus(a.bus);
     create_bars(&a);
 
     a.notify = notify_init(&app_cfg(&a)->notifications, err, sizeof(err));

@@ -88,10 +88,13 @@ void ipc_watch_free(IpcWatch *w);
 const char *ipc_socket_path(void);
 
 /* Parse helpers: extract monitors/clients/tags from JSON strings.
- * These use a minimal JSON walker (no external dep). */
-bool ipc_parse_monitors(const char *json, IpcMonitor *out, int max, int *count);
-bool ipc_parse_clients(const char *json, IpcClient *out, int max, int *count);
-bool ipc_parse_tags(const char *json, IpcMonitor *out, int max, int *count);
+ * These use a minimal JSON walker (no external dep). The output array is
+ * grown on demand (`*out` and `*cap` track the malloc'd array; `*count` is
+ * the number of parsed entries). There is no fixed element cap; callers free
+ * `*out` when done. */
+bool ipc_parse_monitors(const char *json, IpcMonitor **out, int *count, int *cap);
+bool ipc_parse_clients(const char *json, IpcClient **out, int *count, int *cap);
+bool ipc_parse_tags(const char *json, IpcMonitor **out, int *count, int *cap);
 
 /* Extract the string value of the top-level "layout" key from a
  * "get keyboardlayout" / "watch keyboardlayout" JSON object, e.g.

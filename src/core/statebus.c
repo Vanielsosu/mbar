@@ -93,3 +93,15 @@ void statebus_publish(StateBus *bus, uint32_t topics) {
 int statebus_subscriber_count(const StateBus *bus) {
     return bus ? bus->count : 0;
 }
+
+uint32_t statebus_topic_bit(const char *name) {
+    if (!name) return 0;
+    if (strcmp(name, "monitors") == 0) return STATEBUS_TOPIC_MONITORS;
+    if (strcmp(name, "clients") == 0) return STATEBUS_TOPIC_CLIENTS;
+    if (strcmp(name, "keyboard") == 0) return STATEBUS_TOPIC_KEYBOARD;
+    if (strcmp(name, "tray") == 0) return STATEBUS_TOPIC_TRAY;
+    if (strcmp(name, "notify") == 0) return STATEBUS_TOPIC_NOTIFY;
+    if (strcmp(name, "theme") == 0) return STATEBUS_TOPIC_THEME;
+    if (strcmp(name, "config") == 0) return STATEBUS_TOPIC_CONFIG;
+    return 0;
+}

@@ -16,3 +16,4 @@ SHA256SUMS
 # Generated header dependencies (-MMD)
 *.d
 tests/core_selftest
+tests/bytebuf_selftest

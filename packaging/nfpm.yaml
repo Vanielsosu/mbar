@@ -26,6 +26,7 @@ overrides:
   deb:
     suggests:
       - grim
+      - librsvg2-common
       - pulseaudio-utils | pipewire-pulse
       - network-manager
     depends:
@@ -55,6 +56,7 @@ overrides:
   rpm:
     recommends:
       - grim
+      - librsvg2
       - NetworkManager
     depends:
       - wayland

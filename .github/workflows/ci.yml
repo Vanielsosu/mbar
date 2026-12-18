@@ -23,6 +23,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config \
             libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev \
+            librsvg2-common \
             libwayland-dev libdbus-1-dev liblua5.3-dev lua5.3
 
       - name: Build (fail on compiler warnings)
@@ -53,6 +54,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config \
             libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev \
+            librsvg2-common \
             libwayland-dev libdbus-1-dev liblua5.3-dev lua5.3
 
       - name: Build with AddressSanitizer + UndefinedBehaviorSanitizer

@@ -21,6 +21,7 @@ Requires:       gdk-pixbuf2
 Requires:       dbus-libs
 Requires:       lua
 Recommends:     grim
+Recommends:     librsvg2
 Recommends:     NetworkManager
 
 %description

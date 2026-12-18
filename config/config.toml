@@ -1,4 +1,4 @@
-# mbar 0.7.0 configuration
+# mbar 0.8.0 configuration
 
 [general]
 font = "JetBrainsMono Nerd Font 12"
@@ -208,6 +208,12 @@ icon_size = 16
 [lua]
 # dir = "~/.config/mbar/widgets"   # default: $XDG_CONFIG_HOME/mbar/widgets
                                    # or $HOME/.config/mbar/widgets
+# Lua modules run in a per-widget environment and can use the scriptable
+# StateBus: mbar.subscribe(topic, fn) reacts to state events, and
+# mbar.publish(topic, payload) feeds custom state to other modules. Built-in
+# topics: monitors, clients, keyboard, tray, notify, theme, config. Any other
+# topic name is a custom channel (e.g. publish workspace state from hyprctl or
+# swaymsg in one module and consume it in another). See docs/guide/Lua-Widgets.md.
 
 # Bundled examples worth trying: audio.lua and audio_mic.lua (volume/mute and
 # device selection through pactl; interactive drop-down menus; scroll ±5%;

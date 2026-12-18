@@ -8,9 +8,10 @@ mbar needs a compositor data source for:
 - keyboard layout (current layout name)
 - actions (select tag, focus client, set layout, focus monitor)
 
-This page explains which backend 0.7.0 ships, why, and what a Wayland-standard
-backend would need. **The only implemented backend in 0.7.0 is MangoWM IPC
-(`mmsg`).** Alternative backends are documented scope, not shipped code.
+This page explains which backend 0.8.0 ships, why, and what a Wayland-standard
+backend would need. **The only implemented backend in 0.8.0 is MangoWM IPC
+(`mmsg`), now behind the `CompositorBackend` seam.** Alternative backends are
+documented scope, not shipped code.
 
 ## Current backend: MangoWM IPC
 
@@ -18,24 +19,30 @@ All state arrives through `mmsg`:
 
 | Data | Command | Used by |
 | --- | --- | --- |
-| monitors, tags, active client, keyboard layout | `watch all-monitors` / `get all-monitors` | `src/main.c`, `src/widgets/taglist.c`, `src/widgets/keyboard.c`, `modules/layout.lua` |
-| clients | `watch all-clients` | `src/main.c`, `src/widgets/taskbar.c` |
-| keyboard layout stream | `watch keyboardlayout` | `src/widgets/keyboard.c` |
+| monitors, tags, active client, keyboard layout | `watch all-monitors` / `get all-monitors` | `src/core/app.c`, `src/widgets/taglist.c`, `src/widgets/keyboard.c`, `modules/layout.lua` |
+| clients | `watch all-clients` | `src/core/app.c`, `src/widgets/taskbar.c` |
+| keyboard layout stream | `watch keyboardlayout` | `src/core/app.c`, `src/widgets/keyboard.c` |
 | actions | `mmsg dispatch <command>` | taglist, taskbar, `modules/layout.lua`, Lua `panel.dispatch` |
 
 Relevant source files:
 
-- `src/ipc.c` / `src/ipc.h` — the IPC client, state structs and JSON parsing
-  (`Ipc`, `ipc_new`, `ipc_fd`, `ipc_send`, `ipc_add_monitor`,
-  `ipc_add_client`, `ipc_remove_client`).
-- `src/main.c` — opens the watches (`watch all-monitors`,
-  `watch all-clients`, `watch keyboardlayout`), polls their file descriptors,
-  applies state and triggers redraws; SIGHUP reload keeps the compositor
-  connection.
+- `src/platform/mango_ipc.c` / `src/platform/mango_ipc.h` — the MangoWM IPC
+  client (transport, reconnect-on-demand queries), the state structs and JSON
+  parsing (`IpcMonitor`, `IpcClient`, `IpcTag`), and the `"mango"`
+  `CompositorBackendOps` implementation (`mango_backend_create`).
+- `src/platform/backend.h` — the `CompositorBackend` vtable seam (see below).
+- `src/core/app.c` — creates the backend (`App.backend`), opens the watches
+  (`watch all-monitors`, `watch all-clients`, `watch keyboardlayout`) through
+  the backend, registers their descriptors on the Reactor, applies parsed state,
+  and publishes StateBus topics; SIGHUP reload keeps the compositor connection.
+- `src/bar.c` — receives the backend from `App` (`bar_create(..., backend, ...)`,
+  `bar_backend()`), routes `taglist`/`taskbar` actions through
+  `backend_dispatch`, and watches through `backend_watch_*`.
 - `src/widgets/taglist.c`, `src/widgets/taskbar.c`,
   `src/widgets/keyboard.c` — consume the parsed state.
 - Lua API: `panel.query("get all-monitors")` and
-  `panel.watch("watch all-monitors", fn)`, plus `panel.dispatch(...)`;
+  `panel.watch("watch all-monitors", fn)`, plus `panel.dispatch(...)`; all
+  three go through the same backend (`lua_widget_set_backend`).
   `modules/layout.lua` is a complete example.
 
 Widgets are written against the parsed state, not against `mmsg` output, so a
@@ -44,7 +51,7 @@ kinds of events. The main coupling is MangoWM-specific semantics: tags 1-9
 with `symbol`, `name`, `layout`, `layout_symbol`, commands such as `view,`,
 `setlayout,` and `focusmon,`.
 
-## Why 0.7.0 stays MangoWM-only
+## Why 0.8.0 still ships only MangoWM IPC
 
 Implementing another backend is not just a different JSON parser:
 
@@ -55,8 +62,9 @@ Implementing another backend is not just a different JSON parser:
   protocol XML generated into C (like the layer-shell protocols already in
   `protocols/` and `src/`), a dispatch loop for protocol events, and live
   testing against real compositors. That was out of scope for the 0.7.0
-  release, so this release documents the scope instead of shipping a
-  half-tested backend.
+  release, which documented the scope instead of shipping a half-tested
+  backend. 0.8.0 adds the seam that makes such a backend pluggable without
+  touching widgets, but still ships only MangoWM IPC.
 
 ## What a Wayland-standard backend would map
 
@@ -88,18 +96,50 @@ does not report live layout changes. A future backend would keep a
 compositor-specific source (or document the keyboard widget as
 MangoWM-only).
 
-### Backend selection and internal shape
+### The `CompositorBackend` seam (0.8.0)
 
-Future design (not in 0.7.0): a `BackendOps` table — init, poll fds, dispatch,
-state query, action dispatch — with the current `ipc.c` implementation as
-`"mango"`. Config could add `[general] backend = "mango"` with optional
-`"ext-workspace"` / `"wlr-foreign-toplevel"` and/or runtime probing. The Lua
-API (`panel.query`, `panel.watch`, `panel.dispatch`) should stay stable, with
-backend-neutral JSON keys.
+The seam lives in `src/platform/backend.h`. A `CompositorBackend` is an opaque
+context plus a `CompositorBackendOps` vtable; inline wrappers are NULL-safe and
+return `false`/`NULL`/`-1` when a hook is missing. Hooks:
+
+| Hook | Purpose |
+| --- | --- |
+| `name` | backend identifier (`"mango"`) |
+| `open(err, errlen)` | open the connection, or an object ready to reconnect; may return `NULL` |
+| `close(ctx)` | release the context |
+| `query(ctx, cmd, out)` | one-shot query, returns JSON in `*out` |
+| `dispatch(ctx, cmd)` | run an action |
+| `watch_open(ctx, stream)` | open a persistent event stream |
+| `watch_fd(watch)` | file descriptor of that stream |
+| `watch_drain(watch, cb, ud)` | read and dispatch pending JSON lines |
+| `watch_close(watch)` | close a stream |
+| `parse_monitors(json, out, count, cap)` | fill/grow the `IpcMonitor` array |
+| `parse_clients(json, out, count, cap)` | fill/grow the `IpcClient` array |
+| `parse_keyboardlayout(json, out, outlen)` | extract the current layout name |
+
+The data model (`IpcMonitor`, `IpcClient`, `IpcTag` and their free helpers)
+stays in `src/platform/mango_ipc.h` and is shared by all backends: a backend
+maps its own protocol state onto these records. Widgets still consume that
+model, so implementing a backend never touches widget code.
+
+`mango_backend_create(err, sizeof err)` is the first and only implementation.
+`src/core/app.c` creates it at startup into `App.backend` and destroys it on
+shutdown; `bar_create` receives the same pointer and exposes `bar_backend()`.
+Core code never calls `mmsg` directly: queries go through `backend_query`,
+actions through `backend_dispatch`, streams through
+`backend_watch_open`/`_fd`/`_drain`/`_close`, and state payloads through
+`backend_parse_*`. Watch descriptors are registered on the Reactor, so backend
+events share the single poll loop. The backend object survives a SIGHUP reload
+(the bars are rebuilt with the same pointer). `CompositorBackend *` is
+non-owning for bars/widgets/Lua.
+
+There is **no `[general] backend` key and no runtime probe yet**: exactly one
+implementation is compiled in and hard-wired in `app_create`. The Lua API
+(`panel.query`, `panel.watch`, `panel.dispatch`) is backend-neutral already.
 
 ## Compatibility matrix
 
-| Compositor | 0.7.0 backend | Tags / workspaces | Taskbar | Layout actions |
+| Compositor | 0.8.0 backend | Tags / workspaces | Taskbar | Layout actions |
 | --- | --- | --- | --- | --- |
 | MangoWM | MangoWM IPC | yes | yes | yes (`setlayout`) |
 | Compositors with `wlr-foreign-toplevel` | not implemented | no | taskbar only (future) | no |
@@ -109,23 +149,37 @@ backend-neutral JSON keys.
 MangoWM exposes its own IPC; mbar does not rely on MangoWM implementing
 `ext-workspace` or `wlr-foreign-toplevel`.
 
-## Scope for 0.7.0 and adding a backend
+## Scope for 0.8.0 and adding a backend
 
-Shipped in 0.7.0: MangoWM IPC backend, documented scope above, dynamic
-widget/watch capacities and non-blocking Lua child processes.
+Shipped in 0.8.0: the `CompositorBackend` seam, with MangoWM IPC as the first
+backend; the documented Wayland-standard scope above remains future work.
 
-Adding a backend later would require:
+Adding a backend now:
 
-1. Protocol XML in `protocols/` plus code generation (or hand-written bindings
-   for `ext-workspace` / `wlr-foreign-toplevel`), added to `src/` and `SRC` in
-   the Makefile.
-2. A backend module implementing init, fds, dispatch, state fill and actions,
-   selected by config and/or runtime probe.
-3. Updates to widgets that rely on MangoWM-specific fields (layout symbol,
-   tag assignment per client); unsupported fields should degrade gracefully
-   instead of hiding the widget.
-4. Unit tests for the state mapping and live verification on the target
-   compositor; then a docs update replacing this "not implemented" note.
+1. Implement a `CompositorBackendOps` table plus `CompositorBackend` context,
+   modelled on `src/platform/mango_ipc.c`; map protocol state into
+   `IpcMonitor` / `IpcClient` / `IpcTag` and implement `watch_open`/`watch_fd`/
+   `watch_drain` (the app opens the stream names `watch all-monitors`,
+   `watch all-clients`, `watch keyboardlayout`), `query`, `dispatch`, and the
+   three `parse_*` hooks.
+2. Add any protocol XML under `protocols/` plus code generation, or hand-write
+   bindings; place the new `src/platform/<backend>.{c,h}` in the Makefile
+   (`WAYLAND_SRC` / `libmbar_wayland.a`, so the generated protocol code and
+   platform sources stay together). Implement factory
+   `CompositorBackend *<backend>_backend_create(char*, size_t)` and a destroy
+   helper.
+3. Select it in `app_create` (`src/core/app.c`) — currently
+   `a.backend = mango_backend_create(...)` — and, if config selection is added,
+   key on a new `[general]` option and probe the environment. The destructor
+   `compositor_backend_destroy` already frees any `CompositorBackend`.
+4. If the new backend cannot provide a field (layout symbol, tag assignment),
+   leave those records empty so existing widgets degrade gracefully instead of
+   being removed.
+5. Add unit tests for the parse/mapping hooks, live-test on the target
+   compositor, and update this page. For a quick prototype without C and
+   compositor-specific bindings, publish state from a Lua module with
+   `mbar.publish(topic, payload)` and consume it with `mbar.subscribe` (see
+   [Lua-Widgets](Lua-Widgets.md)); only built-in topic names reach the C widgets.
 
-See also: [Architecture](Architecture), [Configuration](Configuration),
-[Lua-Widgets](Lua-Widgets).
+See also: [Architecture](../ARCHITECTURE.md), [Configuration](Configuration.md),
+[Lua-Widgets](Lua-Widgets.md).

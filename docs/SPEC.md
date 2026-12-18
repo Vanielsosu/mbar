@@ -1162,3 +1162,202 @@ restore` / `hidden on another tag`).
   package names), `docs/guide/README.md`/`.wiki/Home.md`/`_Sidebar.md`,
   `config/config.toml` comments/header, `docs/ARCHITECTURE.md` layout/refactor
   notes, `docs/SPEC.md` 12.15; `.wiki` synced.
+
+### 12.16 0.8.0 — Reactor/StateBus architecture, transactional config, Lua host upgrade, static archives and CompositorBackend seam
+
+The 0.8.0 refactor was done in five phases (commits `72356d2`, `58340d8`,
+`e4fe5e1`, `65b9fb9`, `5ab633a`). The C/Lua test counts quoted in 12.15 remain
+historical.
+
+**Phase 0 — build deps, config rollback, uniform widgets**
+
+- `Makefile` generates per-object header dependencies with `-MMD -MP` and
+  includes them with `-include $(DEPS)`; the full-rebuild `HDR` variable is
+  gone. `.gitignore` ignores `*.d`.
+- `config_load()` is transactional: a failed parse/validation frees the
+  previously accumulated dynamic bar/widget lists, and a duplicated `left=` key
+  replaces the old value instead of leaking it.
+- `Widget.name` widened to `WIDGET_NAME_MAX 80` (fits `"lua:"` plus a 64-byte
+  module name).
+- `widget_create()` is uniform: `lua:*` goes through the same factory and has
+  `ops->init` called exactly once (Lua widgets use `lw_init_op()` in
+  `src/lua_widget.c`).
+- `bar_request_redraw()` was removed; `bar_redraw()` is the single redraw API.
+- Tests grew 174 → 184 C checks (rollback/leak regressions, new fixture
+  `tests/fixtures/config-invalid.toml` and others).
+
+**Phase 1 — core: arena, Reactor, ConfigArena, thin main**
+
+- New `src/core/arena.{h,c}`: 16-byte-aligned bump allocator in 16 KiB blocks
+  (`arena_init/destroy/alloc/alloc0/realloc/strdup/strndup/printf/bytes_used`).
+- New `src/core/reactor.{h,c}`: one poll loop, signalfd, a timerfd with a
+  min-heap (timers sleep to the earliest deadline; no hardcoded 250 ms
+  wakeups), dynamic extra pollfds (`reactor_set_extra_fds`), callbacks may add
+  or remove watches while the loop runs, and `prepare`/`after`/`cancel` hooks
+  for Wayland read prepare/cleanup; `reactor_now_ms()` is the monotonic clock.
+- New `src/core/dbus_glue.{h,c}`: bridges libdbus watch and timeout functions
+  into the Reactor for the notification and tray connections.
+- New `src/core/app.{h,c}` owns `struct App` (dynamic bars array, dynamic
+  monitors/clients, notification, toast, tray, wallpaper, StateBus, watcher
+  streams, timers, signalfd). `src/main.c` is now a thin CLI (`-c`, `-p`, `-v`,
+  `--log`); `src/version.h` holds `MBAR_VERSION`.
+- Configuration is arena-backed: `ConfigArena { Arena arena; Config cfg; }`,
+  `config_load(ConfigArena *, path, err, errlen)`, `config_validate()`,
+  `config_diff(old, new) -> unsigned` with bits `CONFIG_DIFF_BARS`, `GENERAL`,
+  `THEME`, `LUA`, `TOAST`, `WALLPAPER`, `NOTIFICATIONS`. A failed `SIGHUP`
+  reload destroys the candidate arena and keeps the current config
+  (`mbar: reload: %s (keeping current config)`). Removed `ConfigStore`, `g_cfg`
+  aliasing, `MAX_BARS`, fixed `MAX_WIDGET_TYPES`,
+  `MAX_WALLPAPER_MONITORS` and `vals[][64]` (dynamic arrays now).
+- `SIGHUP` reload is diff-based: bars and Lua always rebuilt; `[notifications]`
+  enable/disable handled at runtime (history preserved while notifications stay
+  enabled); `[toast]` uses `toast_reload()` (self-contained config copy);
+  `[wallpaper]` recreated on a `WALLPAPER` diff; services no longer hold
+  `const Config *` pointers into the arena. `src/toast.{h,c}`,
+  `src/notify.{h,c}` (`notify_connection()`), `src/tray.{h,c}`
+  (`tray_connection()`) and `src/wallpaper.c` (cfg pointer dropped) were
+  updated. SIGHUP keeps the compositor, tray, notification history and
+  wallpaper process, and logs `[reload] configuration and Lua modules reloaded
+  (SIGHUP)`.
+- Signals arrive through `signalfd` (`SIGINT`/`SIGTERM`/`SIGUSR1`/`SIGHUP`);
+  `SIGUSR1` prints the memory report; Lua watch/exec children reset the signal
+  mask before `exec` (`src/lua_children.c`) so blocked signals are not
+  inherited.
+- Tests 184 → 195 C checks, plus `tests/core_selftest` (100 checks; links
+  `arena.c` and `reactor.c`).
+
+**Phase 2 — StateBus, pure bar components, selective redraw**
+
+- New `src/core/statebus.{h,c}`: dynamic topic subscription registry with
+  topics `STATEBUS_TOPIC_MONITORS`, `CLIENTS`, `KEYBOARD`, `TRAY`, `NOTIFY`,
+  `THEME`, `CONFIG`, `ALL`; publication delivers only matching bits and
+  callbacks may unsubscribe.
+- `WidgetOps` gained `uint32_t topics`: taglist subscribes `MONITORS`, taskbar
+  `CLIENTS`, tray `TRAY`, notifications `NOTIFY`, keyboard `KEYBOARD`; the rest
+  leave it 0. Bars subscribe to
+  `MONITORS|CLIENTS|KEYBOARD|TRAY|NOTIFY`.
+- New `src/bar_layout.{h,c}`: pure layout engine (`BarLayoutSpec`, `LayoutBox`,
+  `bar_layout_compute`, `bar_layout_hit`, `bar_layout_free`) with explicit
+  left/center/right arrays, deterministic proportional center shrinking and
+  headless unit tests.
+- New `src/bar_autohide.{h,c}`: pure autohide state machine (`enabled`, `hidden`,
+  `hide_at`; enter/motion/leave/poll/arm/cancel/should_hide/hide/show).
+- New `src/bar_dropdown.c`: popup surface lifecycle, grab and deferred close
+  extracted from `bar.c`; `src/bar_internal.h` holds `struct Bar` and internal
+  prototypes.
+- `src/bar.c` became a thin coordinator (surface, layout, render, routing) with
+  selective redraw: `bar_redraw()` sets full dirty; `bar_state_changed(topics)`
+  marks only subscribed widgets/topics dirty; redraw computes the damage bounds
+  and commits only dirty rects via the new
+  `wayland_surface_commit_damage(surface, buffer, x, y, w, h)` in
+  `src/wayland.{h,c}` instead of always damaging the full bar.
+- Live verification: partial damage commits `(230,0,428,34)` for a taskbar
+  focus switch and `(8,0,216,34)` for a taglist change; dropdown and autohide
+  verified.
+- Tests 195 → 255 C checks (layout center-shrink/overflow/hit-testing,
+  autohide state machine, statebus).
+
+**Phase 3 — Lua contexts, scriptable StateBus, unified drop-down, dynamic caps**
+
+- Lua widget contexts: globals `g_current`, `g_widgets`, `g_nwidgets` and `L`
+  removed; a `LuaWidgetCtx` is bound as a closure upvalue (lightuserdata index
+  1) of every `panel.*`/`mbar.*` function; a per-widget environment table
+  `{ __index = _G, panel = ..., mbar = ... }` is installed as the module
+  chunk's `_ENV`. Modules are loaded with `luaL_loadfile` instead of
+  `require()`. Lookup searches `<dir>/<name>.lua` or `<dir>/<name>/init.lua`
+  in the configured `[lua] dir`, `/usr/share/mbar/modules/`, then
+  `./modules/`. `src/lua_widget_internal.h` now defines `LuaHost` (shared
+  `lua_State *L`, dynamic widget registry, `StateBus *bus`, `int bus_sub`,
+  `bool publishing_lua`), `LuaWidgetCtx`, dynamic `LuaSub` and `LuaDDItem`
+  arrays; `lua_host()` is the accessor. `lua_widget.h` exposes
+  `lua_widget_set_bus(StateBus *)` and `lua_widget_set_backend(CompositorBackend
+  *)`.
+- Scriptable StateBus from Lua: `mbar.subscribe(topic, fn)` calls
+  `fn(topic, payload)` for built-in events (topics `monitors`, `clients`,
+  `keyboard`, `tray`, `notify`, `theme`, `config`) and custom topics;
+  `mbar.publish(topic, payload)` publishes custom state (e.g. workspaces from
+  `hyprctl`/`swaymsg`) and can also fire built-in topic bits. C bars/widgets
+  receive built-in publications through the StateBus
+  (`lua_host_on_statebus`; the `publishing_lua` guard prevents loops).
+  `statebus_topic_bit(name)` maps the built-in names. Per-widget subscriptions
+  live in a dynamic `LuaSub` array (no `LUA_SUB_MAX`).
+- Unified drop-down: `dd_lines[32][128]` and `LUA_DROPDOWN_MAX` removed; a single
+  dynamic `LuaDDItem *dd_items` vector grows on demand (`dd_items_cap` doubles)
+  and serves both `lines` (static text rows, `dd_interactive = false`) and
+  `items` (clickable rows with Lua callback refs and separators). Row label text
+  is still truncated to `LUA_DROPDOWN_LINE` (128); the `M.text` style table,
+  error backoff and `!<name>` placeholder from 0.7.0 remain.
+- Async output: the inline 64 KiB `char buf[65537]` in `LuaExecAsync` was
+  replaced by the heap-grown `ByteBuf { char *data; size_t len, cap; }`
+  (`src/core/bytebuf.{h,c}`, doubling from 64 bytes) while the accumulated
+  output is still capped at `LUA_EXEC_MAX` (64 KiB). `tests/bytebuf_selftest.c`
+  adds 100 checks. Watches still use the fixed `LUA_WATCH_BUF` 512 line buffer.
+- Dynamic caps: monitors/clients arrays in `App` and `BarState` are dynamic
+  (`ipc_parse_monitors/clients` grow `**out, *count, *cap`); widget types and
+  options are dynamic in config; no fixed monitor/client/bar/widget-type caps.
+  Remaining fixed limits: `LUA_DROPDOWN_LINE` 128 (row label text),
+  `LUA_WATCH_BUF` 512, `LUA_EXEC_MAX` 64 KiB and tag limit `TL_MAX_TAGS` 64.
+- Tests: C 255 → 260 passed; core self-test 100; bytebuf self-test 100; Lua 203
+  passed; sanitizer clean. Live verification: module A subscribing to custom
+  `workspaces` + built-in `monitors` and using `panel.watch`/`panel.exec_async`;
+  module B publishing custom + built-in topics each tick; rendered
+  `a:ws59:watch-ok:async-ok:m66  b61`.
+
+**Phase 4 — static archives and CompositorBackend seam**
+
+- `Makefile` splits the build into internal static archives: `libmbar_core.a`
+  (`src/core/*` + `src/config.c` + `src/log.c`), `libmbar_gfx.a` (`render`,
+  `theme`, `icon`, `capture`), `libmbar_wayland.a` (`wayland`,
+  `platform/mango_ipc`, xdg-popup-stub, generated layer-shell/idle-inhibit
+  protocols) and `libmbar_services.a` (`notify`, `toast`, `tray`, `tray_icon`,
+  `dbusmenu`, `wallpaper`). UI objects (`src/main.c`, `bar*`, `widget`, `lua*`,
+  `widgets/*`) link against the archives with
+  `-Wl,--start-group ... -Wl,--end-group`. `.gitignore` ignores `*.a`, `make
+  clean` removes the archives, and `make dist` still copies `src/` (including
+  `src/platform/`).
+- New `src/platform/backend.h`: `CompositorBackend` vtable
+  (`CompositorBackendOps`: name, open, close, query, dispatch,
+  watch_open/watch_fd/watch_drain/watch_close, parse_monitors, parse_clients,
+  parse_keyboardlayout) plus inline wrappers `backend_query/dispatch/
+  watch_open/watch_fd/watch_drain/watch_close/parse_monitors/parse_clients/
+  parse_keyboardlayout` and `backend_name()`; all NULL-safe.
+  `mango_backend_create(char *err, size_t errlen)` and
+  `compositor_backend_destroy()`.
+- `src/ipc.{c,h}` moved to `src/platform/mango_ipc.{c,h}` (MangoWM IPC transport
+  + data model `IpcMonitor`/`IpcClient`/`IpcTag` + parse helpers);
+  `src/platform/mango_ipc.c` implements the `CompositorBackend` vtable
+  (`name = "mango"`), wrapping `ipc_query`/`ipc_dispatch`/`ipc_watch_*`/
+  `ipc_parse_*`/`ipc_free`. `ipc_new()` now creates the object even if the
+  initial connect fails (one-shot queries reconnect on demand), so a compositor
+  started later is picked up.
+- All call sites migrated to the backend seam: `App.backend`; bars
+  (`bar_create()` takes `CompositorBackend *`, `bar_backend()` accessor);
+  taglist/taskbar (`backend_dispatch()`); keyboard (uses `bar_backend()` instead
+  of its own `Ipc`); Lua host (`lua_widget_set_backend()`,
+  `panel.dispatch`/`panel.query`); watcher streams via `backend_watch_*`;
+  parsers via `backend_parse_*`.
+- Tests: C 260 → 268 passed (8 new backend NULL-safety checks); core 100;
+  bytebuf 100; Lua 203; `make SANITIZE=1 test` clean; live bar with
+  taglist/taskbar/keyboard/clock/date rendered (`US` layout, tags, taskbar) with
+  0 warnings after a focus switch.
+
+**Final 0.8.0 fix — scroll direction**
+
+- Wayland pointer-axis values are positive for scrolling down, but the widget
+  contract (and docs) define `delta > 0` as scroll up. `bar_axis()` now passes
+  `bar_scroll_delta(value)` (negated) to `ops->scroll`; scrolling down lowers
+  audio volume (the reported bug) and cycles backward in layout/mpris/taglist.
+  Added 3 C checks (`test_bar_scroll_delta()`) → C 271; verified live with a
+  Lua widget printing the received delta (`-15` for wheel down, `+15` for up).
+
+**0.8.0 totals and docs**
+
+- Total test counts: **C 271 passed, 0 failed; core_selftest PASS (100 checks);
+  bytebuf_selftest PASS (100 checks); Lua 203 passed, 0 failed**;
+  `make SANITIZE=1 test` clean; the normal build is warning-free.
+- Docs: `docs/ARCHITECTURE.md` rewritten for the 0.8.0 layers (and copied to
+  `.wiki/Architecture.md`); `Lua-Widgets` module-environment/loading and
+  StateBus sections; `Backends` updated from "future BackendOps" to the
+  implemented seam; `Development` layout/archives/tests; `Configuration`
+  SIGHUP service behaviour; `Installation` and `README` 0.8.0 versions and
+  highlights; guide/wiki pages kept in sync.

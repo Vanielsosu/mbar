@@ -1,3 +1,24 @@
+mbar (0.8.0-1) unstable; urgency=medium
+
+  * Reactor event loop: signalfd, timerfd with min-heap timers, dynamic
+    pollfds, D-Bus watch/timeout glue, thin main.c; no 4 Hz idle wakeups.
+  * Arena-backed ConfigArena with transactional SIGHUP reload and diff-based
+    updates for bars, Lua, notifications, toasts and wallpaper.
+  * StateBus topics for selective widget redraw and partial Wayland damage.
+  * Bar split into a pure layout engine (bar_layout), autohide state machine
+    (bar_autohide), dropdown (bar_dropdown) and a thin coordinator (bar.c).
+  * Lua: per-widget upvalue contexts and environments, scriptable StateBus
+    (mbar.subscribe / mbar.publish), unified dynamic dropdown items, heap
+    ByteBuf async output, dynamic monitor/client caps.
+  * Internal static archives and CompositorBackend seam (MangoWM backend).
+  * Normalize pointer wheel direction: Wayland's positive-down axis is
+    mapped to the documented delta > 0 = scroll up convention, so scrolling
+    down lowers volume.
+  * Tests: 271 C checks, 100 core checks, 100 bytebuf checks, 203 Lua checks;
+    ASan/UBSan clean.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Fri, 18 Dec 2026 22:00:00 +0000
+
 mbar (0.7.0-1) unstable; urgency=medium
 
   * Dynamic Lua text styling: `M.text(opts)` may return

@@ -22,7 +22,13 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   keyboardlayout` streams; Lua widgets can register `panel.watch(cmd, callback)`
   helper watches (audio `pactl subscribe`, network `nmcli monitor`, MPRIS
   `playerctl -F status`). Polling is only the fallback when a stream is
-  unavailable; the clock ticks on wall-clock minute boundaries.
+  unavailable; the clock ticks on wall-clock minute boundaries. A topic-based
+  StateBus fans state changes out to only the widgets subscribed to each topic,
+  and the bar commits only the dirty regions as partial damage instead of
+  repainting the whole strip.
+- **Single event loop** — the Reactor (`src/core/reactor.c`) watches Wayland
+  and compositor event streams, D-Bus traffic, timers (`timerfd` + min-heap)
+  and signals (`signalfd`) in one `poll()`; there are no fixed 250 ms wakeups.
 - **Widgets** — tag list (live watch streams, optional tag subsets, hover
   highlighting, optional `underline` / `border` on the active tag), taskbar
   (icon / text / both; four client filters — `monitor`, `all`, `visible`,
@@ -51,9 +57,14 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 - **Lua scripting** — `lua:<name>` widgets can call shell commands
   (`panel.exec`, non-blocking `panel.exec_async(cmd, callback)` for slow
   commands), watch helper commands for events (`panel.watch(cmd, callback)`),
-  dispatch compositor commands and build interactive drop-down menus with
-  per-item callbacks (clickable rows highlight on hover;
-  `[widget.lua.<name>] hover_bg` changes the fill). `M.text(opts)` may return
+  publish/subscribe custom state across modules (`mbar.publish(topic, payload)`,
+  `mbar.subscribe(topic, fn)` — e.g. workspace lists imported from
+  `hyprctl`/`swaymsg`; built-in topic names also notify the C bar), dispatch
+  compositor commands and build interactive drop-down menus with per-item
+  callbacks (clickable rows highlight on hover; `[widget.lua.<name>] hover_bg`
+  changes the fill). Each widget module runs in its own environment with
+  `panel`/`mbar` bound to that widget; drop-down rows are unlimited (the old
+  32-row cap is gone). `M.text(opts)` may return
   `{ text=..., fg=..., bg=... }` for per-state colours and a rounded background
   pill (`bg_radius`, `bg_margin_x`, `bg_margin_y`). Bundled examples include
   PulseAudio/PipeWire volume and microphone widgets (scroll ±5%, event-driven),
@@ -68,12 +79,18 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   placeholder and retries with exponential backoff (1 s → 30 s), reloading the
   file from disk each time, so fixing the module recovers the widget without a
   restart. `kill -HUP "$(pidof mbar)"` reloads the config file and all Lua
-  modules in place; compositor state, tray, notification history and wallpaper
-  survive the reload.
-- **Dynamic limits** — bar widget lists, the Lua widget registry, watch/
-  `exec_async` children and polled file descriptors grow on demand, and the
-  tray's SNI item table is dynamic; no fixed 16-widget-per-side, 32-widget or
-  8-watch caps.
+  modules in place with a diff-based transaction: invalid configs keep the
+  running one, notification history and the compositor connection survive, and
+  toast/wallpaper options are reloaded from the new config.
+- **Compositor backend seam** — all compositor access goes through a
+  `CompositorBackend` vtable (`src/platform/backend.h`); MangoWM IPC
+  (`src/platform/mango_ipc.c`) is the first implementation, so a new backend
+  only has to fill the hooks (queries, dispatch, watch streams, parsers).
+- **Dynamic limits** — bar widget lists, the Lua widget registry, Lua
+  subscriptions and drop-down rows, watch/`exec_async` children, polled file
+  descriptors, monitor/client arrays and config widget-type options all grow on
+  demand; no fixed 16-widget-per-side, 32-widget, 32-row, 8-watch or
+  `MAX_BARS` caps.
 - **Diagnostics** — `mbar --log FILE` appends timestamped `[WARN]`, `[INFO]`
   and `[MEM]` lines: startup/shutdown, a memory report every 30 minutes and on
   `SIGUSR1`, plus icon-cache and Lua heap counts; the file rotates to `FILE.1`
@@ -89,6 +106,44 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   layout, layout-{tile,scroller,monocle,grid,deck,dwindle,fair}, power and a
   generic app fallback.
 - **TOML configuration**, no rebuild needed to rearrange the bar.
+
+## What's new in 0.8.0
+
+- **Reactor event loop** — one `poll()` drives Wayland, compositor watches,
+  D-Bus (libdbus watch/timeout glue), timers, `signalfd` signals and Lua child
+  processes; timers fire at their deadline instead of a fixed tick.
+- **StateBus and selective redraw** — compositor state is published on topics
+  (`monitors`, `clients`, `keyboard`, `tray`, `notify`, `theme`, `config`);
+  widgets subscribe to the topics they care about, mark only their dirty region,
+  and the bar commits partial damage. Layout, autohide and drop-down logic moved
+  into pure, headless-testable modules.
+- **Transactional config and diff-based SIGHUP** — config is arena-backed and
+  parsed transactionally (invalid reloads keep the current config); services
+  keep their own config state; notifications enable/disable, toast and wallpaper
+  are reloaded in place, and Lua modules are rebuilt in fresh environments.
+- **Scriptable Lua StateBus and per-widget contexts** — every widget module has
+  its own environment with `panel`/`mbar` bound to it; modules can
+  `mbar.subscribe(topic, fn)` / `mbar.publish(topic, payload)` for custom data
+  (workspaces from `hyprctl`/`swaymsg`) or built-in topics. Drop-down rows are
+  unified and grow dynamically; `exec_async` output uses a heap `ByteBuf`
+  (still capped at 64 KiB).
+- **Static archives and backend seam** — the build splits into
+  `libmbar_core.a`, `libmbar_gfx.a`, `libmbar_wayland.a` and
+  `libmbar_services.a`; all compositor access goes through
+  `CompositorBackend` (`src/platform/backend.h`), with MangoWM IPC
+  (`src/platform/mango_ipc.c`) as the first backend.
+- **Scroll direction normalized** — Wayland's positive-down wheel axis is
+  converted to the documented `delta > 0 = scroll up` convention, so scrolling
+  down now lowers volume (audio/audio_mic) and cycles backward (layout/mpris).
+- **More dynamic limits** — monitor/client arrays, config widget types/options,
+  Lua subscriptions and drop-down rows, `exec_async` jobs; no `MAX_BARS` or
+  fixed monitor/client caps.
+- **Tests** — C 271 passed, `core_selftest` 100 checks, `bytebuf_selftest`
+  100 checks, Lua 203 passed; `make SANITIZE=1 test` clean; a warning-free
+  normal build.
+- **Docs** — [Architecture](docs/ARCHITECTURE.md) rewritten for 0.8.0;
+  Lua and backend guides cover the new environment model and
+  `CompositorBackend` seam; the wiki pages are mirrored.
 
 ## What's new in 0.7.0
 
@@ -155,19 +210,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.7.0-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.8.0-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.7.0_amd64.deb
+sudo apt install ./mbar_0.8.0_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.7.0-1.x86_64.rpm
+sudo dnf install ./mbar-0.8.0-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 

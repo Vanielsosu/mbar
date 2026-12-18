@@ -1335,6 +1335,14 @@ static void test_bar_autohide(void) {
           "autohide: disabled bar never hides");
 }
 
+static void test_bar_scroll_delta(void) {
+    /* Wayland sends positive axis values for scrolling down; widgets see the
+     * documented convention delta > 0 = scroll up, delta < 0 = scroll down. */
+    CHECK(bar_scroll_delta(15) == -15, "scroll: wheel down maps to negative delta");
+    CHECK(bar_scroll_delta(-15) == 15, "scroll: wheel up maps to positive delta");
+    CHECK(bar_scroll_delta(0) == 0, "scroll: zero delta stays zero");
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(void) {
@@ -1352,6 +1360,7 @@ int main(void) {
     test_statebus();
     test_bar_layout();
     test_bar_autohide();
+    test_bar_scroll_delta();
     test_widget_contract();
     test_render_icon_fit();
     test_icon_lookup_sizes();

@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.7.0
+Version:        0.8.0
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -46,6 +46,17 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Fri Dec 18 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.0-1
+- Reactor event loop (signalfd, timerfd, min-heap timers, dynamic fds); D-Bus watch/timeout glue.
+- Arena-backed ConfigArena with transactional SIGHUP reload and diff-based service updates.
+- StateBus topic subscriptions with selective widget redraw and partial Wayland damage.
+- Bar split into pure layout engine / autohide state machine / dropdown; headless tests.
+- Lua: per-widget upvalue contexts and module environments, scriptable StateBus (mbar.subscribe/publish),
+  unified dynamic dropdown items, heap ByteBuf exec_async output, dynamic monitor/client caps.
+- Internal static archives (core/gfx/wayland/services) and CompositorBackend seam (MangoWM backend).
+- Normalize pointer wheel direction: Wayland positive-down axis maps to the documented delta > 0 = scroll up convention (scroll down lowers volume).
+- Tests: 271 C checks, 100 core checks, 100 bytebuf checks, 203 Lua checks; sanitizer clean.
+
 * Fri Dec 18 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.7.0-1
 - Dynamic Lua text styling via `M.text` tables (`fg`, `bg`, pill options
   `bg_radius`, `bg_margin_x`, `bg_margin_y`).

@@ -121,6 +121,13 @@ static inline bool bar_autohide_allowed(bool dropdown_open,
  * and due, no open drop-down, pointer not inside the drop-down). */
 bool bar_should_autohide(const Bar *bar, long long now);
 
+/* Normalise a Wayland pointer-axis value into the widget scroll convention:
+ * delta > 0 = scroll up, delta < 0 = scroll down. Wayland sends positive
+ * values for scrolling down, so the sign is inverted. */
+static inline int bar_scroll_delta(int32_t wayland_value) {
+    return -wayland_value;
+}
+
 void bar_redraw(Bar *bar);
 bool bar_configured(Bar *bar);
 int bar_width(Bar *bar);

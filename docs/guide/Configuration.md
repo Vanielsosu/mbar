@@ -13,7 +13,7 @@ values.
 `FILE`:
 
 ```text
-2026-12-16 02:40:23 [INFO] [startup] mbar 0.7.0 starting (log opened)
+2026-12-16 02:40:23 [INFO] [startup] mbar 0.8.0 starting (log opened)
 2026-12-16 02:40:23 [WARN] mbar: warning: IPC watch 'watch all-clients' unavailable, falling back to polling
 2026-12-16 03:10:23 [MEM] periodic: rss=18240 kB data=9024 kB
 2026-12-16 03:10:23 [INFO] [cache] icons=42 lua=310 kB
@@ -50,14 +50,24 @@ kill -HUP "$(pidof mbar)"
 - The new config is parsed and validated first; if it is invalid, the error is
   logged (`mbar: reload: ... (keeping current config)`) and the running
   configuration stays in place.
-- On success the bars are destroyed and recreated from the new config, the
-  Lua state is restarted and the current compositor state is re-applied.
-- The compositor IPC connection, tray host/observer state, notification history
-  (and notification server), toast queue and the wallpaper process survive the
-  reload, so notification history is kept.
-- Toast and wallpaper options are read when those subsystems start: structural
-  changes under `[toast]` or `[wallpaper]` require a full restart. Lua widget
-  modules are re-read from disk on every reload.
+- Reloading is **diff-based**: `config_diff` compares the old and new config and
+  only subsystems whose bits changed are touched (bits: bars, general, theme,
+  Lua, toast, wallpaper, notifications). Bars and Lua are always rebuilt; the
+  current compositor state is re-applied afterwards.
+- `[notifications]` enable/disable is handled at runtime: disabling tears the
+  notification server down, enabling starts it, and while notifications stay
+  enabled the notification history and server survive the reload.
+- `[toast]` is reloaded through `toast_reload` (the toast subsystem keeps a
+  self-contained copy of its config); `[wallpaper]` is recreated when the
+  wallpaper diff bit is set. Neither needs a full restart any more.
+- The compositor backend connection and tray host/observer state survive the
+  reload; notification history is kept while notifications remain enabled, and
+  the wallpaper process is replaced only when the wallpaper config changed.
+  Services no longer hold pointers into the config arena, so swapping the arena
+  is safe.
+- Lua modules are re-read from disk on every reload into fresh per-widget
+  environments; their watches and `exec_async` children from the old widget
+  are stopped.
 - `SIGUSR1` remains the on-demand memory report (see above); `SIGINT`/
   `SIGTERM` still exit cleanly.
 - Bars are recreated only for outputs that currently exist; if a monitor is
@@ -66,8 +76,8 @@ kill -HUP "$(pidof mbar)"
 The file has three kinds of sections:
 
 - `[general]` — global defaults (fonts, refresh interval, autohide defaults)
-- `[bar-N]` — one panel; `N` is 1..8 (the same bar is instantiated on every
-  matching output)
+- `[bar-N]` — one panel; `N` is any positive integer, with no fixed bar count
+  (the same bar is instantiated on every matching output)
 - `[widget.<type>]` — options for a widget type; `[lua]`, `[wallpaper]`,
   `[notifications]`, `[toast]` configure those subsystems
 

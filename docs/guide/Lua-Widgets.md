@@ -14,15 +14,23 @@ dir = "~/.config/mbar/widgets"     # default (XDG config dir is honoured)
 label = "CPU"
 ```
 
-Module lookup: `<dir>/<name>.lua` first, then `/usr/share/mbar/modules/` (the
-bundled examples), then `./modules/` (running from a source checkout). Modules
-are loaded with `require()`, so they can `require()` each other. The options
-section for `lua:<name>` is `[widget.lua.<name>]` (the colon becomes a dot
-because TOML section names cannot contain `:`); every key/value in it is passed
-to the module as the `opts` table. Clickable drop-down rows (`{ label = ...,
-callback = ... }`) are highlighted while the pointer is over them; the fill
-colour is `hover_bg` in `[widget.lua.<name>]` (default `#ffffff1a`).
-Informational rows and separators are not highlighted.
+Module lookup: `<dir>/<name>.lua` or `<dir>/<name>/init.lua` in the configured
+`[lua] dir`, then `/usr/share/mbar/modules/` (the bundled examples), then
+`./modules/` (running from a source checkout). Modules are **not** loaded with
+`require()`: mbar reads the module file with `luaL_loadfile` and gives the
+module chunk its own environment table (`{ __index = _G, panel = <bound
+panel>, mbar = <bound mbar> }`) as `_ENV`. That is what makes two `lua:<name>`
+widgets independent: each widget has its own module table, its own options and
+its own `panel`/`mbar` functions bound to the calling widget's context. Helper
+modules may still be pulled in with `require()`; they see the global `panel` /
+`mbar` tables, which are not bound to a widget context (see below).
+
+The options section for `lua:<name>` is `[widget.lua.<name>]` (the colon becomes
+a dot because TOML section names cannot contain `:`); every key/value in it is
+passed to the module as the `opts` table. Clickable drop-down rows
+(`{ label = ..., callback = ... }`) are highlighted while the pointer is over
+them; the fill colour is `hover_bg` in `[widget.lua.<name>]` (default
+`#ffffff1a`). Informational rows and separators are not highlighted.
 
 The host itself also reads these options from `[widget.lua.<name>]`:
 `padding` (default 10), `fg` (default `#d4d4d4`), `icon_size` (16, clamped
@@ -73,6 +81,12 @@ return M
     tinted like the label). Tapping an item runs its `callback(opts)`; mbar then
     refreshes the bar text and the drop-down and redraws. The drop-down is
     re-fetched every time it is opened.
+  - The number of rows is **not capped** (the old 32-row limit is gone): mbar
+    stores all rows from both forms in one dynamically growing row list. Row
+    label text is truncated to 128 bytes (`LUA_DROPDOWN_LINE`), and the
+    drop-down title uses the same limit. `lines` and `items` may be mixed in the
+    same table; `lines` rows are informational, `items` rows carry callbacks and
+    separators.
 - Clicking the widget itself (outside the drop-down) still goes through
   `click()`; returning `false`/`nil` toggles the drop-down.
 - A module error shows a `!<name>` placeholder and retries with exponential
@@ -116,10 +130,11 @@ Module errors no longer disable a widget until restart:
   `[lua] widget '<name>': <phase>: <error>` and shows a `!<name>` placeholder
   instead of the bar text.
 - The widget is retried with an exponential backoff: 1 s, 2 s, 4 s, 8 s, 16 s,
-  then every 30 s. Each retry unloads the module, stops its watches and
-  `exec_async` jobs, clears `package.loaded[<name>]`, reloads the `.lua` file
-  from disk and runs `init`/`text` again. Fix the file and the widget recovers
-  on the next retry without restarting mbar.
+  then every 30 s. Each retry drops the module table and its per-widget
+  environment, stops its watches and `exec_async` jobs, clears the drop-down
+  state, reloads the module file from disk into a fresh environment and runs
+  `init`/`text` again. Fix the file and the widget recovers on the next retry
+  without restarting mbar.
 - A successful `text()` call clears the error state and restores the normal
   `tick_ms` refresh.
 - `SIGHUP` reloads the configuration file and all Lua modules in place (bars
@@ -207,14 +222,121 @@ end
 - It may only be called from module code (`init`, `text`, `icon`, `dropdown`,
   `click`, `scroll`, drop-down row callbacks or a watch/exec callback).
   Outside a module call it logs a warning and returns `nil`.
-- At most **8 pending jobs per widget**; a further call logs a warning and
-  returns `nil`.
+- There is no fixed per-widget job limit: pending `exec_async` jobs are stored
+  in a dynamically growing list. Each job accumulates stdout on the heap in a
+  `ByteBuf` that starts small and doubles as needed, up to the 64 KiB
+  `LUA_EXEC_MAX` cap.
 - If the command writes more than 64 KiB, the job is finished (and the child
   terminated) with the first 64 KiB as the callback argument, so a noisy
   command cannot stall the loop.
 - The pipe is non-blocking and polled alongside the Wayland/D-Bus/watch fds
   in the main loop; pending jobs are killed and their callbacks dropped when
   the widget is destroyed.
+
+## State bus from Lua (`mbar.subscribe` / `mbar.publish`)
+
+Lua modules can take part in the same state fan-out that drives the C widgets.
+The `mbar` table is bound to the calling widget's context, just like `panel`:
+
+| Call | Description |
+|---|---|
+| `mbar.subscribe(topic, fn)` | call `fn(topic, payload)` when `topic` fires; returns `true`, or `nil` when there is no widget context / out of memory |
+| `mbar.publish(topic, payload)` | publish an event; returns `true` when a built-in topic was also published on the C StateBus, else `false`/`nil` |
+
+Built-in topic names and their bits:
+
+| Topic | Meaning |
+|---|---|
+| `monitors` | monitor/tag state (`all-monitors`) |
+| `clients` | taskbar client list (`all-clients`) |
+| `keyboard` | keyboard layout |
+| `tray` | tray items changed |
+| `notify` | notification history changed |
+| `theme` | theme/colours reloaded |
+| `config` | configuration reloaded |
+
+- A callback has the signature `fn(topic, payload)`. For built-in StateBus
+  events the host calls it with the subscribed topic and a **`nil` payload**;
+  for `mbar.publish(topic, payload)` the second argument is whatever the
+  publisher passed (a string, number, boolean or table). Lua strings/tables are
+  passed by reference for the duration of the call — copy data you keep.
+- Publishing and delivery are **synchronous** on the main loop. The host walks
+  all live widgets' subscription lists; a callback may itself call
+  `mbar.publish()`, though avoid unbounded publish/subscribe cycles.
+- Publishing a **built-in** topic name also publishes on the C StateBus, so
+  bars and C widgets subscribed to that topic are notified and repaint (a
+  `publishing_lua` guard prevents the C event from being bounced back to Lua a
+  second time). The publish carries no state records: built-in widgets keep
+  drawing the monitor/client data they already have. Publishing a **custom**
+  name only reaches Lua subscribers of that name.
+- Subscriptions are per widget and dynamic (no fixed count). They disappear
+  when the widget is destroyed or reloaded; there is no unsubscribe call —
+  create/restart the module or keep the callback small.
+- The callback does not itself force `M.text()`; the widget's text is rebuilt on
+  its next tick (`tick_ms`, default 1000 ms), so lower `tick_ms` for a
+  fast-changing consumer. A `panel.watch()` callback refreshes text immediately.
+
+### Publisher module
+
+A module can import workspaces from `hyprctl` or `swaymsg` and publish them on
+a custom topic:
+
+```lua
+-- workspaces.lua: publish the workspace list on the "workspaces" topic
+local M = {}
+
+local function import()
+    -- Sway:  swaymsg -t get_workspaces | jq -r '.[].name'
+    -- Hyprland: hyprctl -j workspaces | jq -r '.[].name'
+    local out = panel.exec("hyprctl -j workspaces | jq -r '.[].name'")
+    if not out then return end
+    local names = {}
+    for line in out:gmatch("[^\n]+") do names[#names + 1] = line end
+    mbar.publish("workspaces", names)
+end
+
+function M.init(opts)
+    import()
+end
+
+function M.text(opts) return "ws" end
+
+return M
+```
+
+On Hyprland you can trigger `import()` from its event socket with a
+`panel.watch` helper (e.g. `socat -U - UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/...`),
+or simply keep `M.tick_ms()` at a few seconds as a fallback. On Sway,
+`swaymsg -t subscribe -m '["workspace"]'` works well as a watch command.
+
+### Consumer module
+
+```lua
+-- workspace_list.lua: render the list published by workspaces.lua
+local M = {}
+local names = {}
+
+function M.init(opts)
+    mbar.subscribe("workspaces", function(topic, payload)
+        names = payload or {}
+    end)
+end
+
+function M.text(opts)
+    return #names > 0 and table.concat(names, " ") or "no workspaces"
+end
+
+function M.tick_ms() return 500 end
+
+return M
+```
+
+Built-in topics work the same way: `mbar.subscribe("monitors", fn)` is called
+whenever monitor/tag state changes, and `mbar.publish("monitors")` notifies
+subscribers (bars repaint), although it does not replace the monitor/tag data
+itself. To prototype a whole compositor protocol in Lua, publish a custom topic
+from one module and have custom widgets subscribe to it (see
+[Backends](Backends.md)).
 
 ## Bundled Lua widgets
 
@@ -235,6 +357,31 @@ has its own reference page:
 | `pomodoro.lua` | [Lua-pomodoro.md](Lua-pomodoro.md) | 25/5 pomodoro timer; click starts/pauses; timestamp-based countdown |
 | `power.lua` | [Lua-power.md](Lua-power.md) | Lock / Log out / Suspend / Reboot / Shutdown menu, optional battery % |
 | `quickmenu.lua` | [Lua-quickmenu.md](Lua-quickmenu.md) | drop-down-only widget with a keybinding cheatsheet |
+
+### What changed in 0.8.0
+
+- Each widget module is now loaded with `luaL_loadfile` into its **own
+  environment table** (`{ __index = _G, panel = ..., mbar = ... }`); each
+  `panel.*`/`mbar.*` function is bound to the calling widget's context through a
+  closure upvalue. Module lookup adds `<name>/init.lua`; the entry module is no
+  longer loaded with `require()`, and the old global widget context is gone.
+- New scriptable StateBus from Lua: `mbar.subscribe(topic, fn)` and
+  `mbar.publish(topic, payload)` — see
+  [State bus from Lua](#state-bus-from-lua-mbarsubscribe--mbaspublish).
+- The drop-down row limit (32) is gone: `lines` and `items` share one dynamic
+  row vector. Row text is still truncated to 128 bytes (`LUA_DROPDOWN_LINE`).
+- `exec_async` output is accumulated in a heap `ByteBuf` instead of a fixed
+  inline buffer, still capped at 64 KiB (`LUA_EXEC_MAX`); the per-widget pending
+  job limit is dynamic.
+- Monitor/client arrays and config widget type/options are dynamic (no fixed
+  caps); Lua `panel.watch` lines still use a 512-byte buffer (`LUA_WATCH_BUF`),
+  and watches/`exec_async` children reset their signal mask before `exec`.
+- SIGHUP rebuilds every widget in a fresh environment through the same
+  reactor-based reload path; watch/exec children of the old widget are stopped.
+- Pointer wheel direction is normalized in `bar_axis()`: Wayland sends positive
+  axis values for scrolling down, and the bar passes `bar_scroll_delta()` so the
+  documented contract (`delta > 0` = up, `delta < 0` = down) holds for every
+  widget and Lua module.
 
 ### What changed in 0.7.0
 

@@ -388,9 +388,12 @@ static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
 static void bar_axis(WlSurface *s, int32_t axis, int32_t value, void *ud) {
     (void)s;
     Bar *bar = ud;
-    /* Scroll goes only to the widget under the pointer; ignore gaps. */
+    /* Scroll goes only to the widget under the pointer; ignore gaps.
+     * bar_scroll_delta() maps Wayland's positive-down axis value onto the
+     * documented widget convention: delta > 0 = scroll up, delta < 0 = down. */
     Widget *target = bar->ptr_inside ? widget_at(bar, bar->ptr_x) : bar->hover;
-    if (target && target->ops->scroll) target->ops->scroll(target, axis, value);
+    if (target && target->ops->scroll)
+        target->ops->scroll(target, axis, bar_scroll_delta(value));
 }
 
 static void bar_enter(WlSurface *s, void *ud) {

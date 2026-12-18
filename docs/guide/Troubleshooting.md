@@ -42,8 +42,11 @@ itself while no data is available. Increase `interval` if you hit rate limits.
 - `lua:<name>` prints `[lua] widget '<name>': ...` on stderr with the reason
   (module not found, Lua error, missing `text()`).
 - Module directory: `[lua] dir` (default `~/.config/mbar/widgets`), then
-  `/usr/share/mbar/modules`, then `./modules`.
-- A module that errors is disabled until restart.
+  `/usr/share/mbar/modules`, then `./modules`; a module can be `<name>.lua` or
+  `<name>/init.lua`.
+- A module that errors shows `!<name>` and retries with exponential backoff
+  (1 s, 2 s, 4 s, 8 s, 16 s, then every 30 s), reloading from disk; fix the
+  file and the widget recovers without a restart.
 
 ## Wallpaper not changing
 

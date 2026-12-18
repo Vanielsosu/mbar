@@ -161,7 +161,7 @@ static int kb_measure(Widget *w, int h) {
         }
         return total + d->padding * 2;
     }
-    char text[160];
+    char text[256];
     kb_text(d, text, sizeof(text));
     int tw = 0;
     kb_measure_text(w, text, &tw);
@@ -193,7 +193,7 @@ static void kb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
         return;
     }
 
-    char text[160];
+    char text[256];
     kb_text(d, text, sizeof(text));
     draw_text(cr, bar_layout(w->bar), text, x, y, w->width, h, d->fg, true);
 }

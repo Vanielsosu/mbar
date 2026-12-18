@@ -69,7 +69,15 @@ void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
                int y, int max_w, int line_h, const char *color, bool center) {
     if (!cr || !layout || !text) return;
     pango_layout_set_text(layout, text, -1);
+#if PANGO_VERSION_CHECK(1, 56, 0)
     pango_layout_set_wrap(layout, PANGO_WRAP_NONE);
+#else
+    /* PANGO_WRAP_NONE was added in Pango 1.56; older releases (e.g. 1.52
+     * on Ubuntu 24.04) need a wrapping mode.  With ellipsize set and a
+     * width, Pango still reports a single ellipsized line, which is what
+     * every caller of draw_text() expects. */
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+#endif
     pango_layout_set_ellipsize(layout, max_w > 0 ? PANGO_ELLIPSIZE_END
                                                  : PANGO_ELLIPSIZE_NONE);
     pango_layout_set_width(layout, max_w > 0 ? max_w * PANGO_SCALE : -1);

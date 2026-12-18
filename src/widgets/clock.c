@@ -156,7 +156,7 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
             }
             draw_text(cr, layout, "", dx, dy, cell_w, cell_h, "#201b14", true);
         }
-        char buf[8];
+        char buf[16];
         snprintf(buf, sizeof(buf), "%d", day);
         draw_text(cr, layout, buf, dx, dy, cell_w, cell_h - 4,
                   day == today ? "#201b14" : "#d4d4d4", true);

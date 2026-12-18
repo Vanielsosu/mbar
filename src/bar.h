@@ -9,7 +9,7 @@
 #include <pango/pangocairo.h>
 
 #include "config.h"
-#include "ipc.h"
+#include "platform/backend.h"
 
 typedef struct Bar Bar;
 typedef struct Widget Widget;
@@ -30,7 +30,7 @@ typedef struct {
 } BarState;
 
 Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
-                Ipc *ipc, Wl *wl, StateBus *bus);
+                CompositorBackend *backend, Wl *wl, StateBus *bus);
 void bar_destroy(Bar *bar);
 
 /* Apply a shared compositor state snapshot (from watch streams); marks the bar
@@ -133,7 +133,7 @@ long long bar_next_deadline(Bar *bar, long long now_ms);
 const BarState *bar_state(Bar *bar);
 const Config *bar_config(Bar *bar);
 const BarCfg *bar_bcfg(Bar *bar);
-Ipc *bar_ipc(Bar *bar);
+CompositorBackend *bar_backend(Bar *bar);
 Wl *bar_wl(Bar *bar);
 WlSurface *bar_surface(Bar *bar);
 cairo_t *bar_cairo(Bar *bar);

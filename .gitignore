@@ -17,3 +17,4 @@ SHA256SUMS
 *.d
 tests/core_selftest
 tests/bytebuf_selftest
+*.a

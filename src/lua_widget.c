@@ -66,7 +66,7 @@
 
 #include "bar.h"
 #include "icon.h"
-#include "ipc.h"
+#include "platform/backend.h"
 #include "render.h"
 #include "widget.h"
 #include "widgets/widget_int.h"
@@ -77,11 +77,13 @@
  * g_current). Widgets live in g_host.widgets; every C function exposed to
  * Lua is a closure over a LuaWidgetCtx. */
 static LuaHost g_host = {0};
-static Ipc *g_lua_ipc = NULL;
+static const CompositorBackend *g_lua_backend = NULL;
 
 LuaHost *lua_host(void) { return &g_host; }
 
-void lua_widget_set_ipc(Ipc *ipc) { g_lua_ipc = ipc; }
+void lua_widget_set_backend(CompositorBackend *backend) {
+    g_lua_backend = backend;
+}
 
 static void lua_host_on_statebus(void *ud, uint32_t topics);
 
@@ -242,7 +244,7 @@ static const luaL_Reg mbar_funcs[] = {
 
 static int l_panel_dispatch(lua_State *ls) {
     const char *cmd = luaL_checkstring(ls, 1);
-    bool ok = g_lua_ipc ? ipc_dispatch(g_lua_ipc, cmd) : false;
+    bool ok = backend_dispatch(g_lua_backend, cmd);
     lua_pushboolean(ls, ok);
     return 1;
 }
@@ -250,7 +252,7 @@ static int l_panel_dispatch(lua_State *ls) {
 static int l_panel_query(lua_State *ls) {
     const char *cmd = luaL_checkstring(ls, 1);
     char *out = NULL;
-    if (!g_lua_ipc || !ipc_query(g_lua_ipc, cmd, &out) || !out) {
+    if (!backend_query(g_lua_backend, cmd, &out) || !out) {
         lua_pushnil(ls);
         return 1;
     }

@@ -1,4 +1,5 @@
-#include "ipc.h"
+#include "mango_ipc.h"
+#include "platform/backend.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -83,10 +84,9 @@ Ipc *ipc_new(void) {
     if (!ipc) return NULL;
     ipc->fd = -1;
     snprintf(ipc->path, sizeof(ipc->path), "%s", sig);
-    if (!ipc_connect(ipc)) {
-        free(ipc);
-        return NULL;
-    }
+    /* Best-effort initial connect: one-shot queries and dispatch reconnect on
+     * demand, so a compositor that starts later is picked up automatically. */
+    ipc_connect(ipc);
     return ipc;
 }
 
@@ -658,4 +658,94 @@ bool ipc_parse_tags(const char *json, IpcMonitor **out, int *count, int *cap) {
         cur = js_skip(el);
     }
     return true;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Compositor backend implementation                                   */
+/* ------------------------------------------------------------------ */
+
+static bool mango_query(void *ctx, const char *cmd, char **out) {
+    return ipc_query((Ipc *)ctx, cmd, out);
+}
+
+static bool mango_dispatch(void *ctx, const char *cmd) {
+    return ipc_dispatch((Ipc *)ctx, cmd);
+}
+
+static void *mango_watch_open(void *ctx, const char *stream) {
+    (void)ctx;
+    return ipc_watch_new(stream);
+}
+
+static int mango_watch_fd(void *watch) {
+    return ipc_watch_fd((IpcWatch *)watch);
+}
+
+static bool mango_watch_drain(void *watch,
+                              void (*cb)(const char *json, void *ud),
+                              void *ud) {
+    return ipc_watch_drain((IpcWatch *)watch, cb, ud);
+}
+
+static void mango_watch_close(void *watch) {
+    ipc_watch_free((IpcWatch *)watch);
+}
+
+static bool mango_parse_monitors(const char *json, IpcMonitor **out,
+                                 int *count, int *cap) {
+    return ipc_parse_monitors(json, out, count, cap);
+}
+
+static bool mango_parse_clients(const char *json, IpcClient **out, int *count,
+                                int *cap) {
+    return ipc_parse_clients(json, out, count, cap);
+}
+
+static bool mango_parse_keyboardlayout(const char *json, char *out,
+                                       size_t outlen) {
+    return ipc_parse_keyboardlayout(json, out, outlen);
+}
+
+static void mango_close(void *ctx) {
+    ipc_free((Ipc *)ctx);
+}
+
+static const CompositorBackendOps mango_ops = {
+    .name = "mango",
+    .open = NULL,
+    .close = mango_close,
+    .query = mango_query,
+    .dispatch = mango_dispatch,
+    .watch_open = mango_watch_open,
+    .watch_fd = mango_watch_fd,
+    .watch_drain = mango_watch_drain,
+    .watch_close = mango_watch_close,
+    .parse_monitors = mango_parse_monitors,
+    .parse_clients = mango_parse_clients,
+    .parse_keyboardlayout = mango_parse_keyboardlayout,
+};
+
+CompositorBackend *mango_backend_create(char *err, size_t errlen) {
+    Ipc *ipc = ipc_new();
+    if (!ipc) {
+        if (err && errlen)
+            snprintf(err, errlen, "MangoWM IPC socket not available");
+        return NULL;
+    }
+    CompositorBackend *b = calloc(1, sizeof(*b));
+    if (!b) {
+        ipc_free(ipc);
+        if (err && errlen) snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
+    b->ops = &mango_ops;
+    b->ctx = ipc;
+    return b;
+}
+
+void compositor_backend_destroy(CompositorBackend *backend) {
+    if (!backend) return;
+    if (backend->ops && backend->ops->close) backend->ops->close(backend->ctx);
+    free(backend);
 }

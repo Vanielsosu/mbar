@@ -10,12 +10,12 @@
 
 #include "bar.h"
 #include "widget.h"
-#include "ipc.h"
+#include "platform/backend.h"
 #include "render.h"
 
 const Config *bar_config(Bar *bar);
 const BarCfg *bar_bcfg(Bar *bar);
-Ipc *bar_ipc(Bar *bar);
+CompositorBackend *bar_backend(Bar *bar);
 cairo_t *bar_cairo(Bar *bar);
 PangoLayout *bar_layout(Bar *bar);
 PangoFontDescription *bar_font(Bar *bar);

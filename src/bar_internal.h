@@ -22,7 +22,7 @@ struct Bar {
 
     Wl *wl;
     WlSurface *surface;
-    Ipc *ipc;
+    CompositorBackend *backend;
     StateBus *bus;
     int state_sub;
     BarState state;

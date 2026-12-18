@@ -17,25 +17,41 @@ CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-rec
 LIBS += -fsanitize=address,undefined
 endif
 
-SRC := src/main.c src/core/arena.c src/core/bytebuf.c src/core/reactor.c src/core/statebus.c src/core/dbus_glue.c src/core/app.c \
-       src/bar.c src/bar_layout.c src/bar_autohide.c src/bar_dropdown.c \
-       src/widget.c src/config.c src/ipc.c src/log.c \
-       src/render.c src/theme.c src/capture.c src/wayland.c src/icon.c src/notify.c src/toast.c src/tray.c src/tray_icon.c \
-       src/dbusmenu.c \
-       src/wallpaper.c src/lua_widget.c src/lua_children.c src/widgets/taglist.c src/widgets/taskbar.c \
-       src/widgets/tray.c src/widgets/clock.c src/widgets/date.c \
-       src/widgets/weather.c src/widgets/sysmon.c \
-       src/widgets/notifications.c src/widgets/caffeine.c \
-       src/widgets/keyboard.c src/xdg-popup-stub.c \
-       src/wlr-layer-shell-unstable-v1-protocol.c \
-       src/idle-inhibit-unstable-v1-protocol.c
+# Internal static archives (see docs/ARCHITECTURE.md). `make` builds the
+# component archives, then links the UI objects against them.
+CORE_SRC := src/core/arena.c src/core/bytebuf.c src/core/reactor.c \
+            src/core/statebus.c src/core/dbus_glue.c src/core/app.c \
+            src/config.c src/log.c
+GFX_SRC := src/render.c src/theme.c src/icon.c src/capture.c
+WAYLAND_SRC := src/wayland.c src/platform/mango_ipc.c src/xdg-popup-stub.c \
+               src/wlr-layer-shell-unstable-v1-protocol.c \
+               src/idle-inhibit-unstable-v1-protocol.c
+SERVICES_SRC := src/notify.c src/toast.c src/tray.c src/tray_icon.c \
+                src/dbusmenu.c src/wallpaper.c
+UI_SRC := src/main.c src/bar.c src/bar_layout.c src/bar_autohide.c \
+          src/bar_dropdown.c src/widget.c src/lua_widget.c src/lua_children.c \
+          src/widgets/taglist.c src/widgets/taskbar.c src/widgets/tray.c \
+          src/widgets/clock.c src/widgets/date.c src/widgets/weather.c \
+          src/widgets/sysmon.c src/widgets/notifications.c \
+          src/widgets/caffeine.c src/widgets/keyboard.c
+SRC := $(UI_SRC) $(CORE_SRC) $(GFX_SRC) $(WAYLAND_SRC) $(SERVICES_SRC)
 OBJ := $(SRC:.c=.o)
+UI_OBJ := $(UI_SRC:.c=.o)
+CORE_OBJ := $(CORE_SRC:.c=.o)
+GFX_OBJ := $(GFX_SRC:.c=.o)
+WAYLAND_OBJ := $(WAYLAND_SRC:.c=.o)
+SERVICES_OBJ := $(SERVICES_SRC:.c=.o)
+CORE_LIB := libmbar_core.a
+GFX_LIB := libmbar_gfx.a
+WAYLAND_LIB := libmbar_wayland.a
+SERVICES_LIB := libmbar_services.a
+ARCHIVES := $(CORE_LIB) $(GFX_LIB) $(WAYLAND_LIB) $(SERVICES_LIB)
 BIN := mbar
 
 # Unit-test binary: plain assert-style tests, no external framework.
 TESTBIN := tests/test_unit
 TEST_SRC := src/config.c src/core/arena.c src/core/bytebuf.c src/core/statebus.c src/bar_layout.c src/bar_autohide.c \
-            src/icon.c src/ipc.c src/render.c src/theme.c src/log.c
+            src/icon.c src/platform/mango_ipc.c src/render.c src/theme.c src/log.c
 CORETEST := tests/core_selftest
 BYTETEST := tests/bytebuf_selftest
 
@@ -46,8 +62,18 @@ DEPS := $(OBJ:.o=.d) tests/test_unit.d $(CORETEST).d $(BYTETEST).d
 
 all: $(BIN)
 
-$(BIN): $(OBJ)
-	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+$(BIN): $(UI_OBJ) $(ARCHIVES)
+	$(CC) $(CFLAGS) -o $@ $(UI_OBJ) \
+	    -Wl,--start-group $(ARCHIVES) -Wl,--end-group $(LIBS)
+
+$(CORE_LIB): $(CORE_OBJ)
+	$(AR) rcs $@ $^
+$(GFX_LIB): $(GFX_OBJ)
+	$(AR) rcs $@ $^
+$(WAYLAND_LIB): $(WAYLAND_OBJ)
+	$(AR) rcs $@ $^
+$(SERVICES_LIB): $(SERVICES_OBJ)
+	$(AR) rcs $@ $^
 
 %.o: %.c
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
@@ -78,7 +104,7 @@ test: $(BIN) $(TESTBIN) $(CORETEST) $(BYTETEST)
 # `rm -f $(BIN)` guards against a directory with the same name (e.g. a nested
 # git clone inside a checkout that is itself called "mbar").
 clean:
-	rm -f $(OBJ) $(TESTBIN) $(CORETEST) $(BYTETEST) $(DEPS)
+	rm -f $(OBJ) $(ARCHIVES) $(TESTBIN) $(CORETEST) $(BYTETEST) $(DEPS)
 	@if [ -f $(BIN) ]; then rm -f $(BIN); fi
 
 install: $(BIN)

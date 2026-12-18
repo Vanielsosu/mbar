@@ -16,7 +16,6 @@
 #define KEYBOARD_DEFAULT_GLYPH "\xEF\x84\x9C"
 
 typedef struct {
-    Ipc *ipc;
     char layout[64];      /* raw layout string from the compositor */
     char display[128];    /* formatted text actually shown (no icon) */
     bool have_layout;     /* at least one successful query */
@@ -85,13 +84,14 @@ static void kb_refresh_display(KeyboardData *d) {
 
 static void kb_update(Widget *w) {
     KeyboardData *d = w->data;
+    CompositorBackend *backend = bar_backend(w->bar);
     char *resp = NULL;
-    if (!ipc_query(d->ipc, "get keyboardlayout", &resp) || !resp) {
+    if (!backend_query(backend, "get keyboardlayout", &resp) || !resp) {
         free(resp);
         return; /* keep the previous layout */
     }
     char layout[64];
-    bool ok = ipc_parse_keyboardlayout(resp, layout, sizeof(layout));
+    bool ok = backend_parse_keyboardlayout(backend, resp, layout, sizeof(layout));
     free(resp);
     if (!ok) return; /* keep the previous layout */
     bool changed = !d->have_layout || strcmp(d->layout, layout) != 0;
@@ -213,10 +213,7 @@ static void kb_init(Widget *w) {
 
 static void kb_destroy(Widget *w) {
     KeyboardData *d = w->data;
-    if (d) {
-        ipc_free(d->ipc);
-        free(d);
-    }
+    if (d) free(d);
     w->data = NULL;
 }
 
@@ -227,7 +224,6 @@ Widget *keyboard_widget_create(Bar *bar, const Config *cfg) {
     snprintf(w->name, sizeof(w->name), "keyboard");
     w->bar = bar;
     w->data = d;
-    d->ipc = ipc_new();
     const char *fmt = widget_opt_str(cfg, "keyboard", "format", "short");
     d->full_format = fmt && strcmp(fmt, "full") == 0;
     d->padding = widget_opt_int(cfg, "keyboard", "padding", 6);

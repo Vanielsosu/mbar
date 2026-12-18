@@ -209,7 +209,7 @@ static bool tl_click(Widget *w, uint32_t button, int x, int y) {
     const char *fn = (button == BTN_LEFT) ? "view" : "toggleview";
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "%s,%d", fn, tags[idx]);
-    ipc_dispatch(bar_ipc(w->bar), cmd);
+    backend_dispatch(bar_backend(w->bar), cmd);
     bar_redraw(w->bar);
     return true;
 }
@@ -264,7 +264,7 @@ static void tl_scroll(Widget *w, int axis, int delta) {
     if (next >= n) next = 0;
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "view,%d", tags[next]);
-    ipc_dispatch(bar_ipc(bar), cmd);
+    backend_dispatch(bar_backend(bar), cmd);
     bar_redraw(bar);
 }
 

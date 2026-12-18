@@ -18,7 +18,8 @@
 #include "core/statebus.h"
 #include "config.h"
 #include "icon.h"
-#include "ipc.h"
+#include "platform/backend.h"
+#include "platform/mango_ipc.h"
 #include "log.h"
 #include "render.h"
 #include "widget.h"
@@ -1108,6 +1109,29 @@ static void bus_sink_cb(void *ud, uint32_t topics) {
     s->last = topics;
 }
 
+static void test_backend_null_safety(void) {
+    char *out = NULL;
+    CHECK(backend_name(NULL) != NULL, "backend: name of NULL backend is safe");
+    CHECK(strcmp(backend_name(NULL), "unknown") == 0,
+          "backend: NULL backend reports unknown name");
+    CHECK(!backend_query(NULL, "get all-monitors", &out),
+          "backend: query on NULL backend fails");
+    CHECK(!backend_dispatch(NULL, "view,1"),
+          "backend: dispatch on NULL backend fails");
+    CHECK(backend_watch_open(NULL, "watch all-monitors") == NULL,
+          "backend: watch_open on NULL backend fails");
+    CHECK(backend_watch_fd(NULL, NULL) < 0,
+          "backend: watch_fd on NULL backend fails");
+    CHECK(!backend_watch_drain(NULL, NULL, NULL, NULL),
+          "backend: watch_drain on NULL backend fails");
+    backend_watch_close(NULL, NULL); /* must be a no-op */
+    compositor_backend_destroy(NULL); /* must be a no-op */
+    CHECK(!backend_parse_monitors(NULL, "[]", NULL, NULL, NULL) &&
+          !backend_parse_clients(NULL, "[]", NULL, NULL, NULL) &&
+          !backend_parse_keyboardlayout(NULL, "{}", NULL, 0),
+          "backend: parse helpers fail safely on NULL backend");
+}
+
 static void test_statebus(void) {
     StateBus *bus = statebus_new();
     CHECK(bus != NULL, "statebus: new returns a bus");
@@ -1324,6 +1348,7 @@ int main(void) {
     test_bar_center_start();
     test_bar_border_layout();
     test_bar_autohide_allowed();
+    test_backend_null_safety();
     test_statebus();
     test_bar_layout();
     test_bar_autohide();

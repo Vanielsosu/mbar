@@ -17,7 +17,7 @@
 #include "bar.h"
 #include "dbus_glue.h"
 #include "icon.h"
-#include "ipc.h"
+#include "platform/backend.h"
 #include "log.h"
 #include "lua_widget.h"
 #include "notify.h"
@@ -46,14 +46,14 @@ typedef struct App {
     StateBus *bus; /* topic fan-out for selective widget repaints */
 
     Wl *wl;
-    Ipc *ipc;
+    CompositorBackend *backend;
     Notify *notify;
     Toast *toast;
     Wallpaper *wallpaper;
     DbusGlue *notify_glue;
     DbusGlue *tray_glue;
 
-    /* Compositor state shared by all bars (fed by IPC watch streams). */
+    /* Compositor state shared by all bars (fed by watcher streams). */
     IpcMonitor *monitors;
     int monitor_count;
     int monitors_cap;
@@ -68,10 +68,10 @@ typedef struct App {
     int nbars;
     int bars_cap;
 
-    /* IPC watch streams and their fallback-polling state. */
-    IpcWatch *watch_mon;
-    IpcWatch *watch_cli;
-    IpcWatch *watch_kb;
+    /* Compositor watch streams and their fallback-polling state. */
+    void *watch_mon;
+    void *watch_cli;
+    void *watch_kb;
     WatchSlot slots[WATCH_COUNT];
     bool polling;
     long long watch_retry_at;
@@ -134,7 +134,7 @@ static const char *toast_output_name(App *a) {
 static void app_on_monitors(const char *json, void *ud) {
     App *a = ud;
     int n = 0;
-    if (ipc_parse_monitors(json, &a->monitors, &n, &a->monitors_cap)) {
+    if (backend_parse_monitors(a->backend, json, &a->monitors, &n, &a->monitors_cap)) {
         a->monitor_count = n;
         a->state_dirty = true;
         app_publish(a, STATEBUS_TOPIC_MONITORS);
@@ -144,7 +144,7 @@ static void app_on_monitors(const char *json, void *ud) {
 static void app_on_clients(const char *json, void *ud) {
     App *a = ud;
     int n = 0;
-    if (ipc_parse_clients(json, &a->clients, &n, &a->clients_cap)) {
+    if (backend_parse_clients(a->backend, json, &a->clients, &n, &a->clients_cap)) {
         a->client_count = n;
         a->state_dirty = true;
         app_publish(a, STATEBUS_TOPIC_CLIENTS);
@@ -164,7 +164,7 @@ static void apply_state(App *a, long long now) {
 static void app_on_keyboardlayout(const char *json, void *ud) {
     App *a = ud;
     char layout[64];
-    if (!ipc_parse_keyboardlayout(json, layout, sizeof(layout))) return;
+    if (!backend_parse_keyboardlayout(a->backend, json, layout, sizeof(layout))) return;
     snprintf(a->keyboard_layout, sizeof(a->keyboard_layout), "%s", layout);
     for (int i = 0; i < a->nbars; i++)
         bar_apply_keyboard_layout(a->bars[i], layout);
@@ -181,30 +181,30 @@ static void app_open_watch(App *a, int kind) {
     static const char *const streams[WATCH_COUNT] = {
         "watch all-monitors", "watch all-clients", "watch keyboardlayout",
     };
-    IpcWatch **slot = kind == WATCH_MON   ? &a->watch_mon
+    void **slot = kind == WATCH_MON   ? &a->watch_mon
                       : kind == WATCH_CLI ? &a->watch_cli
                                           : &a->watch_kb;
     if (*slot) return;
-    if (!a->ipc) return;
-    IpcWatch *w = ipc_watch_new(streams[kind]);
+    if (!a->backend) return;
+    void *w = backend_watch_open(a->backend, streams[kind]);
     if (!w) {
         log_warn("mbar: warning: IPC watch '%s' unavailable, "
                  "falling back to polling\n", streams[kind]);
         return;
     }
-    int fd = ipc_watch_fd(w);
+    int fd = backend_watch_fd(a->backend, w);
     a->slots[kind].app = a;
     a->slots[kind].kind = kind;
     if (!reactor_add_fd(a->reactor, fd, EV_READ, app_ipc_watch_cb,
                         &a->slots[kind])) {
         log_warn("mbar: warning: cannot poll IPC watch '%s'\n", streams[kind]);
-        ipc_watch_free(w);
+        backend_watch_close(a->backend, w);
         return;
     }
     *slot = w;
 }
 
-static IpcWatch **app_watch_slot(App *a, int kind) {
+static void **app_watch_slot(App *a, int kind) {
     return kind == WATCH_MON   ? &a->watch_mon
            : kind == WATCH_CLI ? &a->watch_cli
                                : &a->watch_kb;
@@ -214,8 +214,8 @@ static void app_ipc_watch_cb(void *ud, int fd, EventMask events) {
     WatchSlot *slot = ud;
     App *a = slot->app;
     int kind = slot->kind;
-    IpcWatch **wp = app_watch_slot(a, kind);
-    IpcWatch *w = *wp;
+    void **wp = app_watch_slot(a, kind);
+    void *w = *wp;
     if (!w) {
         reactor_del_fd(a->reactor, fd);
         return;
@@ -223,15 +223,15 @@ static void app_ipc_watch_cb(void *ud, int fd, EventMask events) {
     bool ok = true;
     if (events & EV_READ) {
         if (kind == WATCH_MON)
-            ok = ipc_watch_drain(w, app_on_monitors, a);
+            ok = backend_watch_drain(a->backend, w, app_on_monitors, a);
         else if (kind == WATCH_CLI)
-            ok = ipc_watch_drain(w, app_on_clients, a);
+            ok = backend_watch_drain(a->backend, w, app_on_clients, a);
         else
-            ok = ipc_watch_drain(w, app_on_keyboardlayout, a);
+            ok = backend_watch_drain(a->backend, w, app_on_keyboardlayout, a);
     }
     if (!ok || (events & (EV_HUP | EV_ERR))) {
         reactor_del_fd(a->reactor, fd);
-        ipc_watch_free(w);
+        backend_watch_close(a->backend, w);
         *wp = NULL;
         if (kind == WATCH_KB) keyboard_watch_set_active(false);
         a->polling = true;
@@ -274,10 +274,10 @@ static void create_bars(App *a) {
         if (!bc->output[0] || !strcmp(bc->output, "all")) {
             for (int o = 0; o < nout; o++) {
                 const WlOutputInfo *oi = wayland_output(a->wl, o);
-                app_add_bar(a, bar_create(cfg, bc, oi->name, a->ipc, a->wl, a->bus));
+                app_add_bar(a, bar_create(cfg, bc, oi->name, a->backend, a->wl, a->bus));
             }
             if (nout == 0)
-                app_add_bar(a, bar_create(cfg, bc, "", a->ipc, a->wl, a->bus));
+                app_add_bar(a, bar_create(cfg, bc, "", a->backend, a->wl, a->bus));
         } else {
             bool found = false;
             for (int o = 0; o < nout; o++)
@@ -286,7 +286,7 @@ static void create_bars(App *a) {
             if (!found)
                 log_warn("mbar: bar-%d: monitor '%s' not found, "
                          "using compositor default output\n", b + 1, bc->output);
-            app_add_bar(a, bar_create(cfg, bc, bc->output, a->ipc, a->wl, a->bus));
+            app_add_bar(a, bar_create(cfg, bc, bc->output, a->backend, a->wl, a->bus));
         }
     }
     if (a->nbars == 0) log_warn("mbar: warning: no bars created\n");
@@ -610,12 +610,12 @@ static void app_cleanup(App *a) {
         a->tick_timer = 0;
     }
     /* Remove reactor watches for IPC watches before closing them. */
-    IpcWatch **slots[WATCH_COUNT] = {&a->watch_mon, &a->watch_cli, &a->watch_kb};
+    void **slots[WATCH_COUNT] = {&a->watch_mon, &a->watch_cli, &a->watch_kb};
     for (int i = 0; i < WATCH_COUNT; i++) {
         if (!*slots[i]) continue;
-        int fd = ipc_watch_fd(*slots[i]);
+        int fd = backend_watch_fd(a->backend, *slots[i]);
         if (fd >= 0) reactor_del_fd(a->reactor, fd);
-        ipc_watch_free(*slots[i]);
+        backend_watch_close(a->backend, *slots[i]);
         *slots[i] = NULL;
     }
     /* D-Bus glue must be detached before their connections die. */
@@ -641,7 +641,8 @@ static void app_cleanup(App *a) {
     }
     tray_shutdown();
     lua_widget_shutdown();
-    ipc_free(a->ipc);
+    compositor_backend_destroy(a->backend);
+    a->backend = NULL;
     wayland_destroy(a->wl);
     if (a->reactor) reactor_destroy(a->reactor);
     if (a->sigfd >= 0) close(a->sigfd);
@@ -695,13 +696,13 @@ int app_run(ConfigArena *config, const char *config_path) {
         app_cleanup(&a);
         return 1;
     }
-    a.ipc = ipc_new();
-    if (!a.ipc)
+    a.backend = mango_backend_create(err, sizeof(err));
+    if (!a.backend)
         log_warn("mbar: warning: mango IPC unavailable, "
-                 "widgets will show no window state\n");
+                 "widgets will show no window state (%s)\n", err);
 
     /* Lua state is created lazily by the first lua:<name> widget. */
-    lua_widget_set_ipc(a.ipc);
+    lua_widget_set_backend(a.backend);
 
     a.bus = statebus_new();
     if (!a.bus)

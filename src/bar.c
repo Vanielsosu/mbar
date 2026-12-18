@@ -29,7 +29,7 @@
 
 const Config *bar_config(Bar *bar) { return bar->cfg; }
 const BarCfg *bar_bcfg(Bar *bar) { return bar ? &bar->bcfg : NULL; }
-Ipc *bar_ipc(Bar *bar) { return bar->ipc; }
+CompositorBackend *bar_backend(Bar *bar) { return bar->backend; }
 Wl *bar_wl(Bar *bar) { return bar->wl; }
 WlSurface *bar_surface(Bar *bar) { return bar->surface; }
 cairo_t *bar_cairo(Bar *bar) { return bar->cr; }
@@ -445,12 +445,12 @@ static void bar_add_widget(Bar *bar, Widget *w) {
 }
 
 Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
-                Ipc *ipc, Wl *wl, StateBus *bus) {
+                CompositorBackend *backend, Wl *wl, StateBus *bus) {
     Bar *bar = calloc(1, sizeof(*bar));
     if (!bar) return NULL;
     bar->cfg = cfg;
     bar->bcfg = *bcfg;
-    bar->ipc = ipc;
+    bar->backend = backend;
     bar->wl = wl;
     bar->bus = bus;
     snprintf(bar->output_name, sizeof(bar->output_name), "%s", output);
@@ -606,19 +606,19 @@ void bar_apply_state(Bar *bar, const IpcMonitor *monitors, int monitor_count,
 }
 
 void bar_refresh(Bar *bar, long long now_ms) {
-    if (!bar || !bar->ipc) return;
+    if (!bar || !bar->backend) return;
     IpcMonitor *mon = NULL;
     int nmon = 0, mon_cap = 0;
     char *json = NULL;
-    if (ipc_query(bar->ipc, "get all-monitors", &json)) {
-        ipc_parse_monitors(json, &mon, &nmon, &mon_cap);
+    if (backend_query(bar->backend, "get all-monitors", &json)) {
+        backend_parse_monitors(bar->backend, json, &mon, &nmon, &mon_cap);
         free(json);
     }
     IpcClient *cli = NULL;
     int ncli = 0, cli_cap = 0;
     json = NULL;
-    if (ipc_query(bar->ipc, "get all-clients", &json)) {
-        ipc_parse_clients(json, &cli, &ncli, &cli_cap);
+    if (backend_query(bar->backend, "get all-clients", &json)) {
+        backend_parse_clients(bar->backend, json, &cli, &ncli, &cli_cap);
         free(json);
     }
     bar_apply_state(bar, mon, nmon, cli, ncli, now_ms);

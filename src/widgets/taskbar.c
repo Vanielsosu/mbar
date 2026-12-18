@@ -417,10 +417,10 @@ static bool tb_dropdown_click(Widget *w, uint32_t button, int x, int y) {
         char cmd[80];
         if (x >= DD_PAD && x < DD_PAD + bw) {
             snprintf(cmd, sizeof(cmd), "killclient client,%d", c->id);
-            ipc_dispatch(bar_ipc(bar), cmd);
+            backend_dispatch(bar_backend(bar), cmd);
         } else if (x >= DD_PAD + bw + 8 && x < DD_PAD + 2 * bw + 8) {
             snprintf(cmd, sizeof(cmd), "minimized client,%d", c->id);
-            ipc_dispatch(bar_ipc(bar), cmd);
+            backend_dispatch(bar_backend(bar), cmd);
         }
         dd_clear_preview(d);
         d->dd_client_id = 0;
@@ -456,17 +456,17 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
         const BarState *st = bar_state(bar);
         if (c->monitor[0] && strcmp(c->monitor, st->monitor_name) != 0) {
             snprintf(cmd, sizeof(cmd), "focusmon,%s", c->monitor);
-            ipc_dispatch(bar_ipc(bar), cmd);
+            backend_dispatch(bar_backend(bar), cmd);
         }
         /* A minimized window must be restored before it can take focus. */
         if (c->is_minimized) {
             snprintf(cmd, sizeof(cmd), "restore_minimized client,%d", c->id);
-            ipc_dispatch(bar_ipc(bar), cmd);
+            backend_dispatch(bar_backend(bar), cmd);
         }
         /* mango's focusid takes the target client through the dispatch
          * "client,<id>" suffix: "focusid client,<id>". */
         snprintf(cmd, sizeof(cmd), "focusid client,%d", c->id);
-        ipc_dispatch(bar_ipc(bar), cmd);
+        backend_dispatch(bar_backend(bar), cmd);
         bar_redraw(bar);
         return true;
     }
@@ -474,7 +474,7 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
     if (button == BTN_MIDDLE) {
         char cmd[80];
         snprintf(cmd, sizeof(cmd), "minimized client,%d", c->id);
-        ipc_dispatch(bar_ipc(bar), cmd);
+        backend_dispatch(bar_backend(bar), cmd);
         return true;
     }
 

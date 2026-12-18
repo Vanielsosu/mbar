@@ -7,10 +7,10 @@
 #include <stddef.h>
 
 #include "config.h"
+#include "platform/backend.h"
 
 struct Bar; /* forward */
 struct Widget;
-typedef struct Ipc Ipc;
 
 /* Initialise the shared Lua state and scan the module directory.
  * Returns false and fills err when Lua is unavailable or the directory is
@@ -27,9 +27,9 @@ struct lua_State *lua_widget_state(void);
  * state is NULL. Used for memory reports. */
 long lua_widget_memory_kb(void);
 
-/* Give the panel IPC connection used by panel.dispatch()/panel.query().
+/* Give the panel the compositor backend used by panel.dispatch()/query().
  * May be called with NULL (dispatch then always returns false). */
-void lua_widget_set_ipc(Ipc *ipc);
+void lua_widget_set_backend(CompositorBackend *backend);
 
 /* Give the Lua host the StateBus used by mbar.subscribe()/mbar.publish().
  * May be called with NULL (mbar.publish() then only reaches Lua subscribers,

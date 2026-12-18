@@ -1,7 +1,15 @@
-/* config.c — tiny TOML-subset parser for mbar. */
+/* config.c — tiny TOML-subset parser for mbar, arena-owned.
+ *
+ * Every dynamic allocation made while parsing (bars, widget lists/options,
+ * wallpaper monitor overrides and their strings) lives in the ConfigArena
+ * passed to config_load(). Loading is transactional: a parse or validation
+ * error resets the arena, so there is no manual cleanup path and a SIGHUP
+ * candidate can simply be discarded.
+ */
 
 #include "log.h"
 #include "config.h"
+#include "core/arena.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -62,25 +70,29 @@ static void unquote(const char *raw, char *out, size_t n) {
     }
 }
 
-/* Append one entry to a dynamically grown name list. */
-static void side_append(char ***arr, int *n, int *cap, const char *item) {
+/* ------------------------------------------------------------------ */
+/* Arena collection helpers                                            */
+/* ------------------------------------------------------------------ */
+
+/* Append one entry to a dynamically grown name list owned by `a`. */
+static void side_append(Arena *a, char ***arr, int *n, int *cap, const char *item) {
     if (*n >= *cap) {
         int nc = *cap ? *cap * 2 : 8;
-        char **na = realloc(*arr, (size_t)nc * sizeof(char *));
+        size_t old_bytes = (size_t)(*cap) * sizeof(char *);
+        char **na = arena_realloc(a, *arr, old_bytes, (size_t)nc * sizeof(char *));
         if (!na) return;
         *arr = na;
         *cap = nc;
     }
-    char *s = strdup(item);
+    char *s = arena_strdup(a, item);
     if (!s) return;
     (*arr)[(*n)++] = s;
 }
 
-/* Parse a TOML array of strings: ["a", "b", ...] into a dynamic list.
- * Replaces any previous contents of *arr (freeing old entries so a repeated
- * `left = [...]` key never leaks). */
-static void parse_string_array(const char *raw, char ***arr, int *n, int *cap) {
-    for (int i = 0; i < *n; i++) free((*arr)[i]);
+/* Parse a TOML array of strings: ["a", "b", ...] into an arena list.
+ * Replaces any previous contents of *arr (old arena entries are abandoned
+ * inside the arena and freed together with it). */
+static void parse_string_array(Arena *a, const char *raw, char ***arr, int *n, int *cap) {
     *n = 0;
     if (!raw) return;
     while (*raw && isspace((unsigned char)*raw)) raw++;
@@ -89,9 +101,9 @@ static void parse_string_array(const char *raw, char ***arr, int *n, int *cap) {
     while (*raw) {
         while (*raw && (isspace((unsigned char)*raw) || *raw == ',')) raw++;
         if (*raw == ']' || !*raw) break;
-        char item[64] = {0};
+        char item[128] = {0};
         unquote(raw, item, sizeof(item));
-        side_append(arr, n, cap, item);
+        side_append(a, arr, n, cap, item);
         /* advance past the item */
         if (*raw == '"' || *raw == '\'') {
             char q = *raw++;
@@ -100,21 +112,6 @@ static void parse_string_array(const char *raw, char ***arr, int *n, int *cap) {
         } else {
             while (*raw && *raw != ',' && *raw != ']') raw++;
         }
-    }
-}
-
-/* Free the per-bar widget name lists. Safe on a zeroed Config. */
-void config_clear_widget_lists(Config *cfg) {
-    if (!cfg) return;
-    for (int i = 0; i < cfg->nbar && i < MAX_BARS; i++) {
-        BarCfg *b = &cfg->bars[i];
-        for (int j = 0; j < b->nleft; j++) free(b->left[j]);
-        for (int j = 0; j < b->ncenter; j++) free(b->center[j]);
-        for (int j = 0; j < b->nright; j++) free(b->right[j]);
-        free(b->left); free(b->center); free(b->right);
-        b->left = b->center = b->right = NULL;
-        b->nleft = b->ncenter = b->nright = 0;
-        b->left_cap = b->center_cap = b->right_cap = 0;
     }
 }
 
@@ -192,46 +189,90 @@ static void config_defaults(Config *cfg) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Section accessors                                                   */
+/* Section accessors (arena-backed, no fixed limits)                   */
 /* ------------------------------------------------------------------ */
 
-static BarCfg *bar_slot(Config *cfg, int idx) {
-    if (idx < 0 || idx >= MAX_BARS) return NULL;
-    if (cfg->nbar < idx + 1) cfg->nbar = idx + 1;
+static BarCfg *bar_slot(Arena *a, Config *cfg, int idx) {
+    if (idx < 0) return NULL;
+    if (idx >= cfg->nbar) {
+        int old = cfg->nbar;
+        int newn = idx + 1;
+        BarCfg *nb = arena_realloc(a, cfg->bars,
+                                   (size_t)old * sizeof(BarCfg),
+                                   (size_t)newn * sizeof(BarCfg));
+        if (!nb) return NULL;
+        memset(nb + old, 0, (size_t)(newn - old) * sizeof(BarCfg));
+        cfg->bars = nb;
+        cfg->nbar = newn;
+    }
     return &cfg->bars[idx];
 }
 
-static WidgetTypeCfg *widget_slot(Config *cfg, const char *name) {
+static WidgetTypeCfg *widget_slot(Arena *a, Config *cfg, const char *name) {
     for (int i = 0; i < cfg->nwidget_types; i++)
         if (strcmp(cfg->widgets[i].name, name) == 0) return &cfg->widgets[i];
-    if (cfg->nwidget_types >= MAX_WIDGET_TYPES) return NULL;
+    if (cfg->nwidget_types >= cfg->widget_types_cap) {
+        int nc = cfg->widget_types_cap ? cfg->widget_types_cap * 2 : 4;
+        WidgetTypeCfg *nw = arena_realloc(a, cfg->widgets,
+                                          (size_t)cfg->widget_types_cap * sizeof(WidgetTypeCfg),
+                                          (size_t)nc * sizeof(WidgetTypeCfg));
+        if (!nw) return NULL;
+        memset(nw + cfg->widget_types_cap, 0,
+               (size_t)(nc - cfg->widget_types_cap) * sizeof(WidgetTypeCfg));
+        cfg->widgets = nw;
+        cfg->widget_types_cap = nc;
+    }
     WidgetTypeCfg *w = &cfg->widgets[cfg->nwidget_types++];
     memset(w, 0, sizeof(*w));
-    set_str(w->name, sizeof(w->name), name);
-    return w;
+    w->name = arena_strdup(a, name);
+    return w->name ? w : NULL;
 }
 
-static WallpaperMonitorCfg *wallpaper_mon_slot(Config *cfg, const char *name) {
+static WallpaperMonitorCfg *wallpaper_mon_slot(Arena *a, Config *cfg, const char *name) {
     for (int i = 0; i < cfg->nwallpaper_monitors; i++)
         if (strcmp(cfg->wallpaper_monitors[i].name, name) == 0)
             return &cfg->wallpaper_monitors[i];
-    if (cfg->nwallpaper_monitors >= MAX_WALLPAPER_MONITORS) return NULL;
+    if (cfg->nwallpaper_monitors >= cfg->wallpaper_monitors_cap) {
+        int nc = cfg->wallpaper_monitors_cap ? cfg->wallpaper_monitors_cap * 2 : 4;
+        WallpaperMonitorCfg *nm = arena_realloc(a, cfg->wallpaper_monitors,
+                                                (size_t)cfg->wallpaper_monitors_cap * sizeof(WallpaperMonitorCfg),
+                                                (size_t)nc * sizeof(WallpaperMonitorCfg));
+        if (!nm) return NULL;
+        memset(nm + cfg->wallpaper_monitors_cap, 0,
+               (size_t)(nc - cfg->wallpaper_monitors_cap) * sizeof(WallpaperMonitorCfg));
+        cfg->wallpaper_monitors = nm;
+        cfg->wallpaper_monitors_cap = nc;
+    }
     WallpaperMonitorCfg *m = &cfg->wallpaper_monitors[cfg->nwallpaper_monitors++];
     memset(m, 0, sizeof(*m));
     set_str(m->name, sizeof(m->name), name);
     return m;
 }
 
-static void widget_put(WidgetTypeCfg *w, const char *key, const char *val) {
+static void widget_put(Arena *a, WidgetTypeCfg *w, const char *key, const char *val) {
     for (int i = 0; i < w->nkeys; i++) {
         if (strcmp(w->keys[i], key) == 0) {
-            set_str(w->vals[i], sizeof(w->vals[i]), val);
+            char *nv = arena_strdup(a, val);
+            if (nv) w->vals[i] = nv;
             return;
         }
     }
-    if (w->nkeys >= MAX_WIDGET_OPTS) return;
-    set_str(w->keys[w->nkeys], sizeof(w->keys[w->nkeys]), key);
-    set_str(w->vals[w->nkeys], sizeof(w->vals[w->nkeys]), val);
+    if (w->nkeys >= w->cap) {
+        int nc = w->cap ? w->cap * 2 : 8;
+        size_t old_bytes = (size_t)w->cap * sizeof(char *);
+        char **nk = arena_realloc(a, w->keys, old_bytes, (size_t)nc * sizeof(char *));
+        if (!nk) return;
+        w->keys = nk;
+        char **nv = arena_realloc(a, w->vals, old_bytes, (size_t)nc * sizeof(char *));
+        if (!nv) return;
+        w->vals = nv;
+        w->cap = nc;
+    }
+    char *k = arena_strdup(a, key);
+    char *v = arena_strdup(a, val);
+    if (!k || !v) return;
+    w->keys[w->nkeys] = k;
+    w->vals[w->nkeys] = v;
     w->nkeys++;
 }
 
@@ -266,14 +307,14 @@ static void general_set(Config *cfg, const char *key, const char *val) {
     else warn_ignored("general", key);
 }
 
-static void bar_set(BarCfg *b, const char *section, const char *key, const char *val) {
+static void bar_set(Arena *a, BarCfg *b, const char *section, const char *key, const char *val) {
     if (strcmp(key, "output") == 0) set_str(b->output, sizeof(b->output), val);
     else if (strcmp(key, "position") == 0) set_str(b->position, sizeof(b->position), val);
     else if (strcmp(key, "height") == 0) b->height = parse_int(val);
     else if (strcmp(key, "layer") == 0) set_str(b->layer, sizeof(b->layer), val);
-    else if (strcmp(key, "left") == 0) parse_string_array(val, &b->left, &b->nleft, &b->left_cap);
-    else if (strcmp(key, "center") == 0) parse_string_array(val, &b->center, &b->ncenter, &b->center_cap);
-    else if (strcmp(key, "right") == 0) parse_string_array(val, &b->right, &b->nright, &b->right_cap);
+    else if (strcmp(key, "left") == 0) parse_string_array(a, val, &b->left, &b->nleft, &b->left_cap);
+    else if (strcmp(key, "center") == 0) parse_string_array(a, val, &b->center, &b->ncenter, &b->center_cap);
+    else if (strcmp(key, "right") == 0) parse_string_array(a, val, &b->right, &b->nright, &b->right_cap);
     else if (strcmp(key, "background") == 0) set_str(b->background, sizeof(b->background), val);
     else if (strcmp(key, "padding") == 0) b->padding = parse_int(val);
     else if (strcmp(key, "spacing") == 0) b->spacing = parse_int(val);
@@ -347,11 +388,38 @@ static void lua_set(Config *cfg, const char *section, const char *key, const cha
 }
 
 /* ------------------------------------------------------------------ */
+/* Arena lifecycle                                                     */
+/* ------------------------------------------------------------------ */
+
+void config_arena_init(ConfigArena *ca) {
+    if (!ca) return;
+    memset(ca, 0, sizeof(*ca));
+    arena_init(&ca->arena);
+}
+
+void config_arena_destroy(ConfigArena *ca) {
+    if (!ca) return;
+    arena_destroy(&ca->arena);
+    memset(ca, 0, sizeof(*ca));
+}
+
+/* Reset a ConfigArena in place: free everything, leave an empty arena and a
+ * zeroed Config (no bars, no widgets). Safe for already-initialised arenas. */
+static void config_arena_reset(ConfigArena *ca) {
+    arena_destroy(&ca->arena);
+    memset(ca, 0, sizeof(*ca));
+    arena_init(&ca->arena);
+}
+
+/* ------------------------------------------------------------------ */
 /* Load                                                                */
 /* ------------------------------------------------------------------ */
 
-bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen) {
-    Config *cfg = &store->cfg;
+bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
+    if (!ca) return false;
+    config_arena_reset(ca);
+    Arena *a = &ca->arena;
+    Config *cfg = &ca->cfg;
     config_defaults(cfg);
 
     FILE *f = fopen(path, "r");
@@ -402,7 +470,7 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
         /* Quoted strings are unquoted once here so every section handler sees
          * the bare value (generic values such as bar position/layer and
          * font names used to keep their quotes). */
-        char vbuf[768];
+        char vbuf[2048];
         unquote(val, vbuf, sizeof(vbuf));
         val = vbuf;
         if (!*key) {
@@ -411,35 +479,40 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
             break;
         }
 
-        char sec[128] = "general";
+        char sec[160] = "general";
         if (section) set_str(sec, sizeof(sec), section);
 
         if (strcmp(sec, "general") == 0) {
             general_set(cfg, key, val);
         } else if (strncmp(sec, "bar-", 4) == 0) {
             int idx = atoi(sec + 4);
-            if (idx < 1 || idx > MAX_BARS) {
+            if (idx < 1) {
                 snprintf(err, errlen, "line %d: invalid bar section [%s]", lineno, sec);
                 ok = false;
                 break;
             }
-            BarCfg *b = bar_slot(cfg, idx - 1);
-            if (idx - 1 == cfg->nbar - 1 && cfg->bars[idx - 1].height == 0)
+            BarCfg *b = bar_slot(a, cfg, idx - 1);
+            if (!b) {
+                snprintf(err, errlen, "line %d: out of memory", lineno);
+                ok = false;
+                break;
+            }
+            if (b->height == 0 && b->position[0] == '\0')
                 bar_defaults(b, idx - 1);
-            bar_set(b, sec, key, val);
+            bar_set(a, b, sec, key, val);
         } else if (strncmp(sec, "widget.", 7) == 0) {
-            WidgetTypeCfg *w = widget_slot(cfg, sec + 7);
+            WidgetTypeCfg *w = widget_slot(a, cfg, sec + 7);
             if (w) {
-                char v[128];
+                char v[1024];
                 unquote(val, v, sizeof(v));
-                widget_put(w, key, v);
+                widget_put(a, w, key, v);
             }
         } else if (strcmp(sec, "wallpaper") == 0) {
             char v[256];
             unquote(val, v, sizeof(v));
             wallpaper_set(&cfg->wallpaper, sec, key, v);
         } else if (strncmp(sec, "wallpaper.", 10) == 0) {
-            WallpaperMonitorCfg *m = wallpaper_mon_slot(cfg, sec + 10);
+            WallpaperMonitorCfg *m = wallpaper_mon_slot(a, cfg, sec + 10);
             if (m) {
                 char v[256];
                 unquote(val, v, sizeof(v));
@@ -460,8 +533,7 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
     free(section);
     fclose(f);
     if (!ok) {
-        /* Roll back any widget lists parsed before the syntax error. */
-        config_clear_widget_lists(cfg);
+        config_arena_reset(ca);
         return false;
     }
 
@@ -481,27 +553,32 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
     /* Materialise bar defaults for bars that were never [bar-N] configured,
      * and build the default layout when no bar sections exist at all. */
     if (cfg->nbar == 0) {
-        cfg->nbar = 1;
+        if (!bar_slot(a, cfg, 0)) {
+            snprintf(err, errlen, "out of memory");
+            config_arena_reset(ca);
+            return false;
+        }
     }
     for (int i = 0; i < cfg->nbar; i++) {
-        if (cfg->bars[i].height == 0) bar_defaults(&cfg->bars[i], i);
+        if (cfg->bars[i].height == 0 && cfg->bars[i].position[0] == '\0')
+            bar_defaults(&cfg->bars[i], i);
     }
     if (cfg->nbar >= 1 && cfg->bars[0].height != 0 &&
         cfg->bars[0].nleft == 0 && cfg->bars[0].ncenter == 0 &&
         cfg->bars[0].nright == 0) {
         BarCfg *b = &cfg->bars[0];
-        side_append(&b->left, &b->nleft, &b->left_cap, "taglist");
-        side_append(&b->center, &b->ncenter, &b->center_cap, "taskbar");
-        side_append(&b->right, &b->nright, &b->right_cap, "clock");
-        side_append(&b->right, &b->nright, &b->right_cap, "date");
-        side_append(&b->right, &b->nright, &b->right_cap, "sysmon");
-        side_append(&b->right, &b->nright, &b->right_cap, "tray");
+        side_append(a, &b->left, &b->nleft, &b->left_cap, "taglist");
+        side_append(a, &b->center, &b->ncenter, &b->center_cap, "taskbar");
+        side_append(a, &b->right, &b->nright, &b->right_cap, "clock");
+        side_append(a, &b->right, &b->nright, &b->right_cap, "date");
+        side_append(a, &b->right, &b->nright, &b->right_cap, "sysmon");
+        side_append(a, &b->right, &b->nright, &b->right_cap, "tray");
     }
 
     if (!config_validate(cfg, err, errlen)) {
         /* Invalid config: release everything this load allocated so callers
          * (SIGHUP reload) can keep the previous config without leaking. */
-        config_clear_widget_lists(cfg);
+        config_arena_reset(ca);
         return false;
     }
     return true;
@@ -520,8 +597,8 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
         snprintf(err, errlen, "[general] refresh_interval_ms must be >= 100");
         return false;
     }
-    if (cfg->nbar < 1 || cfg->nbar > MAX_BARS) {
-        snprintf(err, errlen, "need 1..%d bars, got %d", MAX_BARS, cfg->nbar);
+    if (cfg->nbar < 1) {
+        snprintf(err, errlen, "need at least 1 bar, got %d", cfg->nbar);
         return false;
     }
     for (int i = 0; i < cfg->nbar; i++) {
@@ -615,6 +692,144 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
         return false;
     }
     return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Hot-reload diff                                                     */
+/* ------------------------------------------------------------------ */
+
+static bool list_diff(char *const *a, int na, char *const *b, int nb) {
+    if (na != nb) return true;
+    for (int i = 0; i < na; i++)
+        if (strcmp(a[i] ? a[i] : "", b[i] ? b[i] : "") != 0) return true;
+    return false;
+}
+
+static bool bar_diff(const BarCfg *a, const BarCfg *b) {
+    if (strcmp(a->output, b->output) != 0) return true;
+    if (strcmp(a->position, b->position) != 0) return true;
+    if (a->height != b->height) return true;
+    if (strcmp(a->layer, b->layer) != 0) return true;
+    if (strcmp(a->background, b->background) != 0) return true;
+    if (a->padding != b->padding || a->spacing != b->spacing) return true;
+    if (a->exclusive != b->exclusive) return true;
+    if (a->autohide != b->autohide || a->autohide_set != b->autohide_set) return true;
+    if (a->hover != b->hover || a->hover_set != b->hover_set) return true;
+    if (strcmp(a->hover_bg, b->hover_bg) != 0) return true;
+    if (a->hover_radius != b->hover_radius) return true;
+    if (a->hover_margin_x != b->hover_margin_x ||
+        a->hover_margin_y != b->hover_margin_y) return true;
+    if (a->pill_margin_x != b->pill_margin_x ||
+        a->pill_margin_y != b->pill_margin_y) return true;
+    if (a->border_top != b->border_top || a->border_bottom != b->border_bottom) return true;
+    if (strcmp(a->border_color, b->border_color) != 0) return true;
+    if (a->border_width != b->border_width) return true;
+    if (list_diff(a->left, a->nleft, b->left, b->nleft)) return true;
+    if (list_diff(a->center, a->ncenter, b->center, b->ncenter)) return true;
+    if (list_diff(a->right, a->nright, b->right, b->nright)) return true;
+    return false;
+}
+
+static bool widgets_diff(const Config *a, const Config *b) {
+    if (a->nwidget_types != b->nwidget_types) return true;
+    for (int i = 0; i < a->nwidget_types; i++) {
+        const WidgetTypeCfg *wa = &a->widgets[i];
+        const WidgetTypeCfg *wb = &b->widgets[i];
+        if (strcmp(wa->name, wb->name) != 0) return true;
+        if (wa->nkeys != wb->nkeys) return true;
+        for (int j = 0; j < wa->nkeys; j++) {
+            if (strcmp(wa->keys[j], wb->keys[j]) != 0) return true;
+            if (strcmp(wa->vals[j], wb->vals[j]) != 0) return true;
+        }
+    }
+    return false;
+}
+
+static bool wallpaper_mon_diff(const WallpaperMonitorCfg *a,
+                               const WallpaperMonitorCfg *b) {
+    if (strcmp(a->name, b->name) != 0) return true;
+    if (a->enabled != b->enabled || a->enabled_set != b->enabled_set) return true;
+    if (strcmp(a->folder, b->folder) != 0 || a->folder_set != b->folder_set) return true;
+    if (strcmp(a->effect, b->effect) != 0 || a->effect_set != b->effect_set) return true;
+    if (a->animation_ms != b->animation_ms ||
+        a->animation_ms_set != b->animation_ms_set) return true;
+    if (strcmp(a->order, b->order) != 0 || a->order_set != b->order_set) return true;
+    if (strcmp(a->mode, b->mode) != 0 || a->mode_set != b->mode_set) return true;
+    if (a->interval_sec != b->interval_sec ||
+        a->interval_sec_set != b->interval_sec_set) return true;
+    return false;
+}
+
+static bool wallpaper_diff(const Config *a, const Config *b) {
+    const WallpaperCfg *wa = &a->wallpaper;
+    const WallpaperCfg *wb = &b->wallpaper;
+    if (wa->enabled != wb->enabled) return true;
+    if (strcmp(wa->folder, wb->folder) != 0) return true;
+    if (wa->interval_sec != wb->interval_sec) return true;
+    if (strcmp(wa->effect, wb->effect) != 0) return true;
+    if (wa->animation_ms != wb->animation_ms) return true;
+    if (strcmp(wa->order, wb->order) != 0) return true;
+    if (strcmp(wa->mode, wb->mode) != 0) return true;
+    if (a->nwallpaper_monitors != b->nwallpaper_monitors) return true;
+    for (int i = 0; i < a->nwallpaper_monitors; i++)
+        if (wallpaper_mon_diff(&a->wallpaper_monitors[i],
+                               &b->wallpaper_monitors[i])) return true;
+    return false;
+}
+
+static bool toast_diff(const ToastCfg *a, const ToastCfg *b) {
+    if (a->enabled != b->enabled) return true;
+    if (strcmp(a->position, b->position) != 0) return true;
+    if (strcmp(a->monitor, b->monitor) != 0) return true;
+    if (a->margin != b->margin || a->width != b->width) return true;
+    if (a->max_visible != b->max_visible) return true;
+    return false;
+}
+
+static bool notifications_diff(const NotificationCfg *a,
+                               const NotificationCfg *b) {
+    if (a->enabled != b->enabled) return true;
+    if (a->history != b->history || a->max_items != b->max_items) return true;
+    if (strcmp(a->icon, b->icon) != 0) return true;
+    return false;
+}
+
+unsigned config_diff(const Config *oldcfg, const Config *newcfg) {
+    if (!oldcfg || !newcfg) return 0xffffffffu;
+    unsigned d = CONFIG_DIFF_NONE;
+
+    if (strcmp(oldcfg->font, newcfg->font) != 0 ||
+        strcmp(oldcfg->font_icon, newcfg->font_icon) != 0 ||
+        oldcfg->refresh_interval_ms != newcfg->refresh_interval_ms ||
+        oldcfg->autohide != newcfg->autohide ||
+        oldcfg->hide_delay_ms != newcfg->hide_delay_ms)
+        d |= CONFIG_DIFF_GENERAL;
+    if (strcmp(oldcfg->theme, newcfg->theme) != 0 ||
+        strcmp(oldcfg->icons_path, newcfg->icons_path) != 0)
+        d |= CONFIG_DIFF_THEME;
+    if (strcmp(oldcfg->lua_dir, newcfg->lua_dir) != 0)
+        d |= CONFIG_DIFF_LUA;
+    if (strcmp(oldcfg->font, newcfg->font) != 0 ||
+        strcmp(oldcfg->font_icon, newcfg->font_icon) != 0)
+        d |= CONFIG_DIFF_GENERAL;
+    if (oldcfg->nbar != newcfg->nbar) {
+        d |= CONFIG_DIFF_BARS;
+    } else {
+        for (int i = 0; i < oldcfg->nbar; i++)
+            if (bar_diff(&oldcfg->bars[i], &newcfg->bars[i])) {
+                d |= CONFIG_DIFF_BARS;
+                break;
+            }
+        if (!(d & CONFIG_DIFF_BARS) && widgets_diff(oldcfg, newcfg))
+            d |= CONFIG_DIFF_BARS;
+    }
+    if (toast_diff(&oldcfg->toast, &newcfg->toast))
+        d |= CONFIG_DIFF_TOAST;
+    if (wallpaper_diff(oldcfg, newcfg))
+        d |= CONFIG_DIFF_WALLPAPER;
+    if (notifications_diff(&oldcfg->notifications, &newcfg->notifications))
+        d |= CONFIG_DIFF_NOTIFICATIONS;
+    return d;
 }
 
 /* ------------------------------------------------------------------ */

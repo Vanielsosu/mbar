@@ -18,6 +18,7 @@
 #include <lualib.h>
 #include <lauxlib.h>
 #include <poll.h>
+#include <signal.h>
 #include <unistd.h>
 
 #include "bar.h"
@@ -81,7 +82,12 @@ static bool lw_watch_spawn(LuaWatch *w) {
         return false;
     }
     if (pid == 0) {
-        /* Child: stdout -> write end, then exec the shell. */
+        /* Child: restore the default signal mask (the panel blocks SIGINT/
+         * SIGTERM/SIGUSR1/SIGHUP for its signalfd), redirect stdout to the
+         * pipe, then exec the shell. */
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
         close(pfd[0]);
         if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
         close(pfd[1]);
@@ -223,7 +229,11 @@ int l_panel_exec_async(lua_State *ls) {
         return 1;
     }
     if (pid == 0) {
-        /* Child: stdout -> write end, then exec the shell. */
+        /* Child: restore the default signal mask, redirect stdout to the
+         * pipe, then exec the shell. */
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
         close(pfd[0]);
         if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
         close(pfd[1]);

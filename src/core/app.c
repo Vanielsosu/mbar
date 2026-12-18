@@ -1,0 +1,759 @@
+/* app.c — long-running panel application on top of the Reactor. */
+
+#include "app.h"
+
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/signalfd.h>
+#include <unistd.h>
+
+#include <dbus/dbus.h>
+
+#include "bar.h"
+#include "dbus_glue.h"
+#include "icon.h"
+#include "ipc.h"
+#include "log.h"
+#include "lua_widget.h"
+#include "notify.h"
+#include "reactor.h"
+#include "render.h"
+#include "theme.h"
+#include "toast.h"
+#include "tray.h"
+#include "version.h"
+#include "wallpaper.h"
+#include "wayland.h"
+#include "widgets/keyboard.h"
+
+/* IPC watch kinds (also used as slots[] index). */
+enum { WATCH_MON = 0, WATCH_CLI = 1, WATCH_KB = 2, WATCH_COUNT = 3 };
+
+typedef struct {
+    struct App *app;
+    int kind;
+} WatchSlot;
+
+typedef struct App {
+    ConfigArena config;
+    const char *config_path;
+    Reactor *reactor;
+
+    Wl *wl;
+    Ipc *ipc;
+    Notify *notify;
+    Toast *toast;
+    Wallpaper *wallpaper;
+    DbusGlue *notify_glue;
+    DbusGlue *tray_glue;
+
+    /* Compositor state shared by all bars (fed by IPC watch streams). */
+    IpcMonitor monitors[8];
+    int monitor_count;
+    IpcClient clients[64];
+    int client_count;
+    bool state_dirty;
+    char keyboard_layout[64];
+
+    /* Dynamic bars array: no fixed cap. */
+    Bar **bars;
+    int nbars;
+    int bars_cap;
+
+    /* IPC watch streams and their fallback-polling state. */
+    IpcWatch *watch_mon;
+    IpcWatch *watch_cli;
+    IpcWatch *watch_kb;
+    WatchSlot slots[WATCH_COUNT];
+    bool polling;
+    long long watch_retry_at;
+
+    long long next_refresh;
+    long long next_mem_log;
+
+    int sigfd;
+    bool wl_ready;
+
+    int tick_timer;
+    long long tick_deadline;
+
+    bool reload_requested;
+    bool mem_requested;
+    bool running;
+} App;
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+static long long app_now(void) { return reactor_now_ms(); }
+
+static const char *app_cfg_path(const App *a) {
+    return a->config_path ? a->config_path : "";
+}
+
+/* Snapshot of the config currently in force (caller keeps the arena alive). */
+static const Config *app_cfg(App *a) { return &a->config.cfg; }
+
+static void app_redraw_all(void *ud) {
+    App *a = ud;
+    for (int i = 0; i < a->nbars; i++) bar_redraw(a->bars[i]);
+}
+
+/* Toasts follow the configured [toast] monitor when set; otherwise they
+ * follow the focused window's monitor, then the first monitor, then the
+ * compositor default output. */
+static const char *toast_output_name(App *a) {
+    const Config *cfg = app_cfg(a);
+    if (cfg && cfg->toast.monitor[0]) return cfg->toast.monitor;
+    for (int i = 0; i < a->client_count; i++)
+        if (a->clients[i].is_focused && a->clients[i].monitor[0])
+            return a->clients[i].monitor;
+    if (a->monitor_count > 0) return a->monitors[0].name;
+    return "";
+}
+
+/* ------------------------------------------------------------------ */
+/* Compositor state callbacks (fed by IPC watch streams)               */
+/* ------------------------------------------------------------------ */
+
+static void app_on_monitors(const char *json, void *ud) {
+    App *a = ud;
+    int n = 0;
+    if (ipc_parse_monitors(json, a->monitors, 8, &n)) {
+        a->monitor_count = n;
+        a->state_dirty = true;
+    }
+}
+
+static void app_on_clients(const char *json, void *ud) {
+    App *a = ud;
+    int n = 0;
+    if (ipc_parse_clients(json, a->clients, 64, &n)) {
+        a->client_count = n;
+        a->state_dirty = true;
+    }
+}
+
+static void apply_state(App *a, long long now) {
+    if (!a->state_dirty) return;
+    a->state_dirty = false;
+    for (int i = 0; i < a->nbars; i++)
+        bar_apply_state(a->bars[i], a->monitors, a->monitor_count, a->clients,
+                        a->client_count, now);
+}
+
+/* "watch keyboardlayout" push: {"layout":"English (US)"}. Pushed to every
+ * bar's keyboard widget immediately, without waiting for interval_ms. */
+static void app_on_keyboardlayout(const char *json, void *ud) {
+    App *a = ud;
+    char layout[64];
+    if (!ipc_parse_keyboardlayout(json, layout, sizeof(layout))) return;
+    snprintf(a->keyboard_layout, sizeof(a->keyboard_layout), "%s", layout);
+    for (int i = 0; i < a->nbars; i++)
+        bar_apply_keyboard_layout(a->bars[i], layout);
+}
+
+/* ------------------------------------------------------------------ */
+/* IPC watch streams                                                   */
+/* ------------------------------------------------------------------ */
+
+static void app_ipc_watch_cb(void *ud, int fd, EventMask events);
+
+static void app_open_watch(App *a, int kind) {
+    static const char *const streams[WATCH_COUNT] = {
+        "watch all-monitors", "watch all-clients", "watch keyboardlayout",
+    };
+    IpcWatch **slot = kind == WATCH_MON   ? &a->watch_mon
+                      : kind == WATCH_CLI ? &a->watch_cli
+                                          : &a->watch_kb;
+    if (*slot) return;
+    if (!a->ipc) return;
+    IpcWatch *w = ipc_watch_new(streams[kind]);
+    if (!w) {
+        log_warn("mbar: warning: IPC watch '%s' unavailable, "
+                 "falling back to polling\n", streams[kind]);
+        return;
+    }
+    int fd = ipc_watch_fd(w);
+    a->slots[kind].app = a;
+    a->slots[kind].kind = kind;
+    if (!reactor_add_fd(a->reactor, fd, EV_READ, app_ipc_watch_cb,
+                        &a->slots[kind])) {
+        log_warn("mbar: warning: cannot poll IPC watch '%s'\n", streams[kind]);
+        ipc_watch_free(w);
+        return;
+    }
+    *slot = w;
+}
+
+static IpcWatch **app_watch_slot(App *a, int kind) {
+    return kind == WATCH_MON   ? &a->watch_mon
+           : kind == WATCH_CLI ? &a->watch_cli
+                               : &a->watch_kb;
+}
+
+static void app_ipc_watch_cb(void *ud, int fd, EventMask events) {
+    WatchSlot *slot = ud;
+    App *a = slot->app;
+    int kind = slot->kind;
+    IpcWatch **wp = app_watch_slot(a, kind);
+    IpcWatch *w = *wp;
+    if (!w) {
+        reactor_del_fd(a->reactor, fd);
+        return;
+    }
+    bool ok = true;
+    if (events & EV_READ) {
+        if (kind == WATCH_MON)
+            ok = ipc_watch_drain(w, app_on_monitors, a);
+        else if (kind == WATCH_CLI)
+            ok = ipc_watch_drain(w, app_on_clients, a);
+        else
+            ok = ipc_watch_drain(w, app_on_keyboardlayout, a);
+    }
+    if (!ok || (events & (EV_HUP | EV_ERR))) {
+        reactor_del_fd(a->reactor, fd);
+        ipc_watch_free(w);
+        *wp = NULL;
+        if (kind == WATCH_KB) keyboard_watch_set_active(false);
+        a->polling = true;
+        a->watch_retry_at = app_now() + 2000;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Bars                                                                */
+/* ------------------------------------------------------------------ */
+
+static void app_add_bar(App *a, Bar *bar) {
+    if (!bar) return;
+    if (a->nbars >= a->bars_cap) {
+        int nc = a->bars_cap ? a->bars_cap * 2 : 8;
+        Bar **nb = realloc(a->bars, (size_t)nc * sizeof(*nb));
+        if (!nb) {
+            bar_destroy(bar);
+            return;
+        }
+        a->bars = nb;
+        a->bars_cap = nc;
+    }
+    a->bars[a->nbars++] = bar;
+}
+
+static void destroy_bars(App *a) {
+    for (int i = 0; i < a->nbars; i++) bar_destroy(a->bars[i]);
+    free(a->bars);
+    a->bars = NULL;
+    a->nbars = 0;
+    a->bars_cap = 0;
+}
+
+static void create_bars(App *a) {
+    const Config *cfg = app_cfg(a);
+    int nout = wayland_output_count(a->wl);
+    for (int b = 0; b < cfg->nbar; b++) {
+        const BarCfg *bc = &cfg->bars[b];
+        if (!bc->output[0] || !strcmp(bc->output, "all")) {
+            for (int o = 0; o < nout; o++) {
+                const WlOutputInfo *oi = wayland_output(a->wl, o);
+                app_add_bar(a, bar_create(cfg, bc, oi->name, a->ipc, a->wl));
+            }
+            if (nout == 0)
+                app_add_bar(a, bar_create(cfg, bc, "", a->ipc, a->wl));
+        } else {
+            bool found = false;
+            for (int o = 0; o < nout; o++)
+                if (!strcmp(wayland_output(a->wl, o)->name, bc->output))
+                    found = true;
+            if (!found)
+                log_warn("mbar: bar-%d: monitor '%s' not found, "
+                         "using compositor default output\n", b + 1, bc->output);
+            app_add_bar(a, bar_create(cfg, bc, bc->output, a->ipc, a->wl));
+        }
+    }
+    if (a->nbars == 0) log_warn("mbar: warning: no bars created\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* SIGHUP hot reload                                                   */
+/* ------------------------------------------------------------------ */
+
+static void app_notifications_sync(App *a) {
+    const Config *cfg = app_cfg(a);
+    if (!cfg->notifications.enabled) {
+        if (a->notify) {
+            if (a->notify_glue) {
+                dbus_glue_detach(a->notify_glue);
+                a->notify_glue = NULL;
+            }
+            notify_set_global(NULL);
+            notify_destroy(a->notify);
+            a->notify = NULL;
+        }
+        return;
+    }
+    if (a->notify) return; /* keep history: nothing else is read from cfg */
+    char err[256];
+    Notify *n = notify_init(&cfg->notifications, err, sizeof(err));
+    if (!n) {
+        log_warn("mbar: notifications: %s\n", err);
+        return;
+    }
+    a->notify = n;
+    notify_set_global(n);
+    notify_set_callback(n, app_redraw_all, a);
+    DBusConnection *conn = notify_connection(n);
+    if (conn) {
+        a->notify_glue = dbus_glue_attach(a->reactor, conn);
+        if (!a->notify_glue)
+            log_warn("mbar: warning: cannot attach notification D-Bus watches\n");
+    }
+}
+
+static void app_toast_sync(App *a) {
+    const Config *cfg = app_cfg(a);
+    if (!a->notify) {
+        /* No notification daemon: toasts have nothing to display. */
+        if (a->toast) {
+            toast_destroy(a->toast);
+            a->toast = NULL;
+        }
+        return;
+    }
+    if (a->toast) {
+        if (!cfg->toast.enabled) {
+            toast_destroy(a->toast);
+            a->toast = NULL;
+        } else {
+            toast_reload(a->toast, cfg);
+        }
+    } else if (cfg->toast.enabled && a->notify) {
+        a->toast = toast_init(cfg, a->wl);
+    }
+}
+
+static void app_wallpaper_reload(App *a) {
+    const Config *cfg = app_cfg(a);
+    wallpaper_destroy(a->wallpaper);
+    char err[256];
+    a->wallpaper = wallpaper_init(cfg, a->wl, err, sizeof(err));
+    if (!a->wallpaper && cfg->wallpaper.enabled)
+        log_warn("mbar: wallpaper: %s\n", err);
+}
+
+static void app_reload(App *a) {
+    ConfigArena newcfg;
+    char err[512];
+    config_arena_init(&newcfg);
+    if (!config_load(&newcfg, app_cfg_path(a), err, sizeof(err))) {
+        log_warn("mbar: reload: %s (keeping current config)\n", err);
+        config_arena_destroy(&newcfg);
+        return;
+    }
+    long long now = app_now();
+    unsigned diff = config_diff(app_cfg(a), &newcfg.cfg);
+
+    /* Bars and Lua widgets hold pointers into the config arena being
+     * replaced: tear them down first, then swap the arena. */
+    destroy_bars(a);
+    lua_widget_shutdown();
+    ConfigArena old = a->config;
+    a->config = newcfg;
+    config_arena_destroy(&old);
+    const Config *cfg = app_cfg(a);
+
+    icon_set_path(cfg->icons_path);
+    theme_load(cfg->theme);
+    create_bars(a);
+    if (a->keyboard_layout[0])
+        for (int i = 0; i < a->nbars; i++)
+            bar_apply_keyboard_layout(a->bars[i], a->keyboard_layout);
+    a->state_dirty = true;
+    apply_state(a, now);
+    for (int i = 0; i < a->nbars; i++) bar_refresh(a->bars[i], now);
+    a->next_refresh = now + cfg->refresh_interval_ms;
+
+    /* Services that keep their own config copies or can be updated in place:
+     * notification history and tray items survive an unrelated reload. */
+    if (diff & CONFIG_DIFF_NOTIFICATIONS) app_notifications_sync(a);
+    app_toast_sync(a);
+    if (diff & CONFIG_DIFF_WALLPAPER) app_wallpaper_reload(a);
+
+    log_info("[reload] configuration and Lua modules reloaded (SIGHUP)");
+    if (!log_enabled())
+        fprintf(stderr, "mbar: reloaded config and Lua modules\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* Reactor hooks                                                       */
+/* ------------------------------------------------------------------ */
+
+static int app_prepare(void *ud) {
+    App *a = ud;
+    /* Register as the Wayland reader before poll(); a blocking poll() must
+     * never sit between prepare_read and read_events or the compositor
+     * connection stalls. */
+    if (!wayland_prepare_read(a->wl)) {
+        log_warn("mbar: compositor connection lost (prepare)\n");
+        wayland_log_error(a->wl);
+        return 0;
+    }
+    a->wl_ready = true;
+    return 1;
+}
+
+static void app_cancel(void *ud) {
+    App *a = ud;
+    if (a->wl_ready) {
+        wayland_cancel_read(a->wl);
+        a->wl_ready = false;
+    }
+}
+
+static void app_on_tick(void *ud, int timer_id) {
+    App *a = ud;
+    (void)timer_id;
+    a->tick_timer = 0;
+    a->tick_deadline = 0;
+}
+
+static void app_schedule_tick(App *a, long long now) {
+    long long target = now + 250;
+#define CONSIDER(d)                                                            \
+    do {                                                                       \
+        long long d_ = (d);                                                    \
+        if (d_ > 0 && d_ < target) target = d_;                                \
+    } while (0)
+    if (a->polling) {
+        CONSIDER(a->next_refresh);
+        if (!a->watch_mon || !a->watch_cli || !a->watch_kb)
+            CONSIDER(a->watch_retry_at);
+    }
+    for (int i = 0; i < a->nbars; i++)
+        CONSIDER(bar_next_deadline(a->bars[i], now));
+    CONSIDER(wallpaper_next_deadline(a->wallpaper, now));
+    if (a->notify) CONSIDER(notify_next_deadline(a->notify));
+    if (log_enabled()) CONSIDER(a->next_mem_log);
+#undef CONSIDER
+
+    if (a->tick_timer && a->tick_deadline == target) return;
+    if (a->tick_timer) {
+        reactor_cancel_timer(a->reactor, a->tick_timer);
+        a->tick_timer = 0;
+    }
+    long long delay = target - now;
+    if (delay < 0) delay = 0;
+    a->tick_deadline = target;
+    a->tick_timer = reactor_add_timer(a->reactor, delay, false, app_on_tick, a);
+}
+
+static int app_extra_fill(void *ud, struct pollfd *fds, int start, int max) {
+    (void)ud;
+    return lua_widget_watch_fds(fds, start, max);
+}
+
+static void app_extra_handle(void *ud, int fd, short revents) {
+    (void)ud;
+    if (revents & (POLLIN | POLLHUP | POLLERR))
+        lua_widget_watch_handle(fd, revents);
+}
+
+static void app_after(void *ud) {
+    App *a = ud;
+    long long now = app_now();
+
+    /* No Wayland event this iteration: cancel the read registration so the
+     * next prepare_read() can register again cleanly. */
+    if (a->wl_ready) {
+        wayland_cancel_read(a->wl);
+        a->wl_ready = false;
+    }
+
+    if (a->reload_requested) {
+        a->reload_requested = false;
+        app_reload(a);
+        now = app_now();
+    }
+
+    /* Pump the D-Bus connections on every iteration, not only when an fd
+     * event was reported: a message can be read from the socket without
+     * being dispatched (leaving it stranded until the next unrelated event),
+     * which makes callers like notification daemons wait for their reply.
+     * read_write_dispatch(...,0) is non-blocking. */
+    if (a->notify) notify_dispatch(a->notify);
+    if (tray_active()) tray_dispatch();
+
+    if (a->mem_requested) {
+        log_mem("signal");
+        log_info("[cache] icons=%d lua=%ld kB", icon_cache_count(),
+                 lua_widget_memory_kb());
+        a->mem_requested = false;
+    }
+    if (log_enabled() && now >= a->next_mem_log) {
+        log_mem("periodic");
+        log_info("[cache] icons=%d lua=%ld kB", icon_cache_count(),
+                 lua_widget_memory_kb());
+        a->next_mem_log = now + 30LL * 60LL * 1000LL;
+    }
+
+    const Config *cfg = app_cfg(a);
+    if (a->polling) {
+        if (now >= a->next_refresh) {
+            for (int i = 0; i < a->nbars; i++)
+                bar_refresh(a->bars[i], now);
+            a->next_refresh = now + cfg->refresh_interval_ms;
+        }
+        if ((!a->watch_mon || !a->watch_cli || !a->watch_kb) &&
+            now >= a->watch_retry_at) {
+            if (!a->watch_mon) app_open_watch(a, WATCH_MON);
+            if (!a->watch_cli) app_open_watch(a, WATCH_CLI);
+            if (!a->watch_kb) app_open_watch(a, WATCH_KB);
+            keyboard_watch_set_active(a->watch_kb != NULL);
+            a->watch_retry_at = now + 2000;
+            a->polling = (a->watch_mon == NULL || a->watch_cli == NULL ||
+                          a->watch_kb == NULL);
+        }
+    }
+
+    apply_state(a, now);
+    for (int i = 0; i < a->nbars; i++) {
+        bar_tick(a->bars[i], now);
+        bar_render_if_dirty(a->bars[i]);
+    }
+    wallpaper_tick(a->wallpaper, now);
+    if (a->notify) notify_tick(a->notify, now);
+    if (a->toast) {
+        toast_set_output(a->toast, toast_output_name(a));
+        toast_sync(a->toast, now);
+    }
+
+    app_schedule_tick(a, now);
+}
+
+static void app_wl_cb(void *ud, int fd, EventMask events) {
+    App *a = ud;
+    (void)fd;
+    /* An event arrived: the read registration was consumed by libwayland. */
+    a->wl_ready = false;
+    if (events & EV_READ) {
+        if (!wayland_read_events(a->wl)) {
+            log_warn("mbar: compositor connection lost (read)\n");
+            wayland_log_error(a->wl);
+            reactor_stop(a->reactor);
+        }
+        return;
+    }
+    if (events & (EV_HUP | EV_ERR)) {
+        log_warn("mbar: compositor connection lost (hup)\n");
+        wayland_log_error(a->wl);
+        reactor_stop(a->reactor);
+    }
+}
+
+static void app_signal_cb(void *ud, int fd, EventMask events) {
+    App *a = ud;
+    if (!(events & EV_READ)) return;
+    for (;;) {
+        struct signalfd_siginfo si;
+        ssize_t n = read(fd, &si, sizeof(si));
+        if (n != (ssize_t)sizeof(si)) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        switch (si.ssi_signo) {
+        case SIGINT:
+        case SIGTERM:
+            a->running = false;
+            reactor_stop(a->reactor);
+            break;
+        case SIGUSR1:
+            a->mem_requested = true;
+            break;
+        case SIGHUP:
+            a->reload_requested = true;
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Startup / shutdown                                                  */
+/* ------------------------------------------------------------------ */
+
+static void app_cleanup(App *a) {
+    if (a->tick_timer) {
+        reactor_cancel_timer(a->reactor, a->tick_timer);
+        a->tick_timer = 0;
+    }
+    /* Remove reactor watches for IPC watches before closing them. */
+    IpcWatch **slots[WATCH_COUNT] = {&a->watch_mon, &a->watch_cli, &a->watch_kb};
+    for (int i = 0; i < WATCH_COUNT; i++) {
+        if (!*slots[i]) continue;
+        int fd = ipc_watch_fd(*slots[i]);
+        if (fd >= 0) reactor_del_fd(a->reactor, fd);
+        ipc_watch_free(*slots[i]);
+        *slots[i] = NULL;
+    }
+    /* D-Bus glue must be detached before their connections die. */
+    if (a->notify_glue) {
+        dbus_glue_detach(a->notify_glue);
+        a->notify_glue = NULL;
+    }
+    if (a->tray_glue) {
+        dbus_glue_detach(a->tray_glue);
+        a->tray_glue = NULL;
+    }
+    if (log_enabled()) log_mem("shutdown");
+    destroy_bars(a);
+    wallpaper_destroy(a->wallpaper);
+    toast_destroy(a->toast);
+    if (a->notify) {
+        notify_set_global(NULL);
+        notify_destroy(a->notify);
+    }
+    tray_shutdown();
+    lua_widget_shutdown();
+    ipc_free(a->ipc);
+    wayland_destroy(a->wl);
+    if (a->reactor) reactor_destroy(a->reactor);
+    if (a->sigfd >= 0) close(a->sigfd);
+    config_arena_destroy(&a->config);
+}
+
+int app_run(ConfigArena *config, const char *config_path) {
+    App a;
+    memset(&a, 0, sizeof(a));
+    a.config = *config;
+    memset(config, 0, sizeof(*config));
+    a.config_path = config_path;
+    a.sigfd = -1;
+    a.running = true;
+
+    a.reactor = reactor_new();
+    if (!a.reactor) {
+        log_warn("mbar: out of memory\n");
+        config_arena_destroy(&a.config);
+        return 1;
+    }
+
+    /* Signals are consumed through a signalfd on the same poll loop as all
+     * other I/O. Block them here; fork()ed Lua children reset their mask. */
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGINT);
+    sigaddset(&mask, SIGTERM);
+    sigaddset(&mask, SIGUSR1);
+    sigaddset(&mask, SIGHUP);
+    if (sigprocmask(SIG_BLOCK, &mask, NULL) != 0)
+        log_warn("mbar: warning: sigprocmask: %s\n", strerror(errno));
+    signal(SIGCHLD, SIG_IGN);
+    a.sigfd = signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC);
+    if (a.sigfd >= 0) {
+        if (!reactor_add_fd(a.reactor, a.sigfd, EV_READ, app_signal_cb, &a))
+            log_warn("mbar: warning: cannot poll signal fd\n");
+    } else {
+        log_warn("mbar: warning: signalfd: %s\n", strerror(errno));
+    }
+
+    if (log_enabled())
+        log_info("[startup] mbar %s starting (log opened)", MBAR_VERSION);
+
+    char err[512];
+    a.wl = wayland_init(err, sizeof(err));
+    if (!a.wl) {
+        log_warn("mbar: %s\n", err);
+        app_cleanup(&a);
+        return 1;
+    }
+    a.ipc = ipc_new();
+    if (!a.ipc)
+        log_warn("mbar: warning: mango IPC unavailable, "
+                 "widgets will show no window state\n");
+
+    /* Lua state is created lazily by the first lua:<name> widget. */
+    lua_widget_set_ipc(a.ipc);
+
+    create_bars(&a);
+
+    a.notify = notify_init(&app_cfg(&a)->notifications, err, sizeof(err));
+    if (a.notify) {
+        notify_set_global(a.notify);
+        notify_set_callback(a.notify, app_redraw_all, &a);
+    } else if (app_cfg(&a)->notifications.enabled) {
+        log_warn("mbar: notifications: %s\n", err);
+    }
+
+    a.toast = (a.notify && app_cfg(&a)->toast.enabled)
+                  ? toast_init(app_cfg(&a), a.wl)
+                  : NULL;
+
+    int tray = tray_init(err, sizeof(err));
+    if (tray >= 0)
+        tray_set_callback(app_redraw_all, &a);
+    else
+        log_warn("mbar: tray: %s\n", err);
+
+    a.wallpaper = wallpaper_init(app_cfg(&a), a.wl, err, sizeof(err));
+    if (!a.wallpaper && app_cfg(&a)->wallpaper.enabled)
+        log_warn("mbar: wallpaper: %s\n", err);
+
+    /* Wayland events run on the reactor. */
+    int wl_fd = wayland_fd(a.wl);
+    if (wl_fd >= 0 &&
+        !reactor_add_fd(a.reactor, wl_fd, EV_READ, app_wl_cb, &a))
+        log_warn("mbar: warning: cannot poll compositor fd\n");
+
+    /* D-Bus watch/timeout dispatch is bridged onto the reactor for both
+     * connections; tray_dispatch()/notify_dispatch() still pump each pass. */
+    if (a.notify) {
+        DBusConnection *conn = notify_connection(a.notify);
+        if (conn) {
+            a.notify_glue = dbus_glue_attach(a.reactor, conn);
+            if (!a.notify_glue)
+                log_warn("mbar: warning: cannot attach notification "
+                         "D-Bus watches\n");
+        }
+    }
+    if (tray_active()) {
+        DBusConnection *conn = tray_connection();
+        if (conn) {
+            a.tray_glue = dbus_glue_attach(a.reactor, conn);
+            if (!a.tray_glue)
+                log_warn("mbar: warning: cannot attach tray D-Bus watches\n");
+        }
+    }
+
+    reactor_set_prepare(a.reactor, app_prepare, &a);
+    reactor_set_after(a.reactor, app_after, &a);
+    reactor_set_cancel(a.reactor, app_cancel, &a);
+    reactor_set_extra_fds(a.reactor, app_extra_fill, app_extra_handle, &a);
+
+    long long now = app_now();
+    /* One synchronous snapshot so the first frame is correct, then the watch
+     * streams keep the state fresh on every compositor change. */
+    for (int i = 0; i < a.nbars; i++) bar_refresh(a.bars[i], now);
+
+    a.polling = true;
+    app_open_watch(&a, WATCH_MON);
+    app_open_watch(&a, WATCH_CLI);
+    app_open_watch(&a, WATCH_KB);
+    keyboard_watch_set_active(a.watch_kb != NULL);
+    a.polling = (a.watch_mon == NULL || a.watch_cli == NULL ||
+                 a.watch_kb == NULL);
+    a.watch_retry_at = 0;
+    a.next_refresh = now + app_cfg(&a)->refresh_interval_ms;
+    a.next_mem_log = now + 30LL * 60LL * 1000LL;
+
+    app_schedule_tick(&a, now);
+    (void)reactor_run(a.reactor);
+
+    app_cleanup(&a);
+    return 0;
+}

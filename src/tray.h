@@ -15,6 +15,9 @@ void tray_shutdown(void);
 bool tray_active(void);
 int tray_fd(void);
 void tray_dispatch(void);
+/* Underlying libdbus connection (for attaching a core DbusGlue); NULL when
+ * the tray is unavailable. */
+struct DBusConnection *tray_connection(void);
 
 void tray_set_callback(void (*cb)(void *ud), void *ud);
 

@@ -35,7 +35,8 @@ typedef struct {
 } TSlot;
 
 struct Toast {
-    const Config *cfg;
+    char font[96];      /* copy of cfg->font: no pointer into the config arena */
+    ToastCfg tcfg;      /* copy of cfg->toast */
     Wl *wl;
     char output[64]; /* monitor the toasts appear on; "" = compositor default */
     TSlot slots[MAX_TOASTS];
@@ -60,8 +61,7 @@ static void slot_render(Toast *t, TSlot *slot) {
     cairo_t *cr = cairo_create(surf);
     PangoLayout *layout = pango_cairo_create_layout(cr);
     PangoFontDescription *font =
-        pango_font_description_from_string(t->cfg->font[0] ? t->cfg->font
-                                                            : "sans 10");
+        pango_font_description_from_string(t->font[0] ? t->font : "sans 10");
     pango_layout_set_font_description(layout, font);
     pango_font_description_free(font);
 
@@ -151,10 +151,13 @@ static const WlCallbacks toast_callbacks = {
 
 /* --- lifecycle ---------------------------------------------------------- */
 
+static void slot_destroy(Toast *t, TSlot *slot);
+
 Toast *toast_init(const Config *cfg, Wl *wl) {
     Toast *t = calloc(1, sizeof(*t));
     if (!t) return NULL;
-    t->cfg = cfg;
+    snprintf(t->font, sizeof(t->font), "%s", cfg->font);
+    t->tcfg = cfg->toast;
     t->wl = wl;
     for (int i = 0; i < MAX_TOASTS; i++) {
         t->slots[i].height = TOAST_H;
@@ -162,6 +165,28 @@ Toast *toast_init(const Config *cfg, Wl *wl) {
         t->slots[i].order = -1;
     }
     return t;
+}
+
+void toast_reload(Toast *t, const Config *cfg) {
+    if (!t || !cfg) return;
+    ToastCfg old = t->tcfg;
+    char oldfont[sizeof(t->font)];
+    snprintf(oldfont, sizeof(oldfont), "%s", t->font);
+    snprintf(t->font, sizeof(t->font), "%s", cfg->font);
+    t->tcfg = cfg->toast;
+    /* Geometry/position/margin changes cannot be applied to existing
+     * configured surfaces: drop them and let the next toast_sync() recreate
+     * the still-popup notifications with the new layout. */
+    bool geom_changed = old.position[0] != t->tcfg.position[0] ||
+                        strcmp(old.position, t->tcfg.position) != 0 ||
+                        old.margin != t->tcfg.margin ||
+                        old.width != t->tcfg.width ||
+                        old.max_visible != t->tcfg.max_visible ||
+                        strcmp(old.monitor, t->tcfg.monitor) != 0;
+    if (geom_changed) {
+        for (int i = 0; i < MAX_TOASTS; i++)
+            if (t->slots[i].surface) slot_destroy(t, &t->slots[i]);
+    }
 }
 
 static void slot_destroy(Toast *t, TSlot *slot) {
@@ -230,10 +255,10 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
         }
     }
 
-    int width = t->cfg->toast.width > 0 ? t->cfg->toast.width : TOAST_W;
-    bool bottom = strncmp(t->cfg->toast.position, "bottom", 6) == 0;
+    int width = t->tcfg.width > 0 ? t->tcfg.width : TOAST_W;
+    bool bottom = strncmp(t->tcfg.position, "bottom", 6) == 0;
     int anchor_x = 0;
-    const char *pos = t->cfg->toast.position;
+    const char *pos = t->tcfg.position;
     size_t plen = strlen(pos);
     if (plen >= 6 && !strcmp(pos + plen - 6, "-right")) anchor_x = 1;
     else if (plen >= 7 && !strcmp(pos + plen - 7, "-center")) anchor_x = 2;
@@ -249,8 +274,8 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
     sc.width = width;
     sc.height = TOAST_H;
     sc.exclusive = 0;
-    sc.margin_x = anchor_x == 2 ? 0 : t->cfg->toast.margin;
-    sc.margin_y = t->cfg->toast.margin + order * (TOAST_H + TOAST_GAP);
+    sc.margin_x = anchor_x == 2 ? 0 : t->tcfg.margin;
+    sc.margin_y = t->tcfg.margin + order * (TOAST_H + TOAST_GAP);
     sc.keyboard = false;
     WlCallbacks cb = toast_callbacks;
     cb.ud = slot;
@@ -272,7 +297,7 @@ void toast_set_output(Toast *t, const char *output) {
 void toast_sync(Toast *t, long long now_ms) {
     (void)now_ms;
     if (!t) return;
-    if (!t->cfg->toast.enabled) {
+    if (!t->tcfg.enabled) {
         for (int i = 0; i < MAX_TOASTS; i++)
             if (t->slots[i].surface) slot_destroy(t, &t->slots[i]);
         return;
@@ -283,7 +308,7 @@ void toast_sync(Toast *t, long long now_ms) {
             if (t->slots[i].surface) slot_destroy(t, &t->slots[i]);
         return;
     }
-    int maxv = t->cfg->toast.max_visible;
+    int maxv = t->tcfg.max_visible;
     if (maxv < 1) maxv = 1;
     if (maxv > MAX_TOASTS) maxv = MAX_TOASTS;
     const Notification *pop[MAX_TOASTS];
@@ -309,16 +334,16 @@ void toast_sync(Toast *t, long long now_ms) {
             if (!slot->surface) continue;
         }
         slot->order = k;
-        size_t plen = strlen(t->cfg->toast.position);
+        size_t plen = strlen(t->tcfg.position);
         int anchor_x = 0;
-        if (plen >= 6 && !strcmp(t->cfg->toast.position + plen - 6, "-right"))
+        if (plen >= 6 && !strcmp(t->tcfg.position + plen - 6, "-right"))
             anchor_x = 1;
         else if (plen >= 7 &&
-                 !strcmp(t->cfg->toast.position + plen - 7, "-center"))
+                 !strcmp(t->tcfg.position + plen - 7, "-center"))
             anchor_x = 2;
-        int margin_x = anchor_x == 2 ? 0 : t->cfg->toast.margin;
+        int margin_x = anchor_x == 2 ? 0 : t->tcfg.margin;
         /* margin_y is applied on the anchored vertical edge (top or bottom) */
-        int margin_y = t->cfg->toast.margin + k * (TOAST_H + TOAST_GAP);
+        int margin_y = t->tcfg.margin + k * (TOAST_H + TOAST_GAP);
         wayland_surface_set_margin(slot->surface, margin_x, margin_y);
     }
     for (int i = 0; i < MAX_TOASTS; i++) {

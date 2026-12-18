@@ -34,6 +34,9 @@ void notify_destroy(Notify *n);
 
 int notify_fd(Notify *n);
 void notify_dispatch(Notify *n);
+/* Underlying libdbus connection (for attaching a core DbusGlue); NULL when
+ * the notification server is disabled/unavailable. */
+struct DBusConnection *notify_connection(Notify *n);
 long long notify_next_deadline(Notify *n);
 void notify_tick(Notify *n, long long now_ms);
 

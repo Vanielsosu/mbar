@@ -661,6 +661,10 @@ int tray_fd(void) {
     return fd;
 }
 
+struct DBusConnection *tray_connection(void) {
+    return T.conn;
+}
+
 void tray_dispatch(void) {
     if (!T.conn) return;
     dbus_connection_read_write_dispatch(T.conn, 0);

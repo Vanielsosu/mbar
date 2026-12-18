@@ -106,12 +106,13 @@ static void test_config(void) {
     char err[MAX_ERROR];
 
     /* Minimal valid fixture: one bar, widgets incl. keyboard + lua:network. */
-    ConfigStore store;
-    bool ok = config_load(&store, "tests/fixtures/config-minimal.toml",
+    ConfigArena ca;
+    config_arena_init(&ca);
+    bool ok = config_load(&ca, "tests/fixtures/config-minimal.toml",
                           err, sizeof(err));
     CHECK(ok, "config_load(config-minimal.toml) succeeds (%s)", err);
     if (ok) {
-        Config *cfg = &store.cfg;
+        Config *cfg = &ca.cfg;
         CHECK(cfg->nbar == 1, "minimal config has exactly 1 bar (got %d)",
               cfg->nbar);
         CHECK(cfg->bars[0].nright >= 3,
@@ -161,7 +162,8 @@ static void test_config(void) {
     }
 
     /* Explicit [bar-N] hover keys: hover, hover_bg, hover_radius. */
-    ConfigStore hov;
+    ConfigArena hov;
+    config_arena_init(&hov);
     ok = config_load(&hov, "tests/fixtures/config-hover.toml", err, sizeof(err));
     CHECK(ok, "config_load(config-hover.toml) succeeds (%s)", err);
     if (ok) {
@@ -225,10 +227,11 @@ static void test_config(void) {
         CHECK(config_validate(cfg, err, sizeof(err)),
               "config_validate(config-hover.toml) succeeds (%s)", err);
     }
-    config_clear_widget_lists(&hov.cfg);
+    config_arena_destroy(&hov);
 
     /* Widget lists are dynamic: >16 per side and >48 total must survive. */
-    ConfigStore many;
+    ConfigArena many;
+    config_arena_init(&many);
     ok = config_load(&many, "tests/fixtures/config-many.toml", err, sizeof(err));
     CHECK(ok, "config_load(config-many.toml) succeeds (%s)", err);
     if (ok) {
@@ -244,31 +247,32 @@ static void test_config(void) {
               mb->nright >= 20 ? mb->right[19] : "");
         CHECK(config_validate(&many.cfg, err, sizeof(err)),
               "config_validate(config-many.toml) succeeds (%s)", err);
-        config_clear_widget_lists(&many.cfg);
     }
+    config_arena_destroy(&many);
 
     /* Invalid fixture: bar height 4 is outside 8..512, so config_load()
-     * must fail with a non-empty error message. The fixture carries a
-     * dynamically grown widget list: a failed load must release it. */
-    ConfigStore bad;
+     * must fail with a non-empty error message and reset the candidate. */
+    ConfigArena bad;
+    config_arena_init(&bad);
     ok = config_load(&bad, "tests/fixtures/config-invalid.toml",
                      err, sizeof(err));
     CHECK(!ok, "config_load(config-invalid.toml) fails");
     CHECK(err[0] != '\0', "config_load error message is non-empty (\"%s\")",
           err);
-    CHECK(bad.cfg.bars[0].left == NULL && bad.cfg.bars[0].nleft == 0 &&
-          bad.cfg.bars[0].left_cap == 0,
-          "failed config_load releases dynamically grown widget list "
-          "(left=%p nleft=%d cap=%d)", (void *)bad.cfg.bars[0].left,
-          bad.cfg.bars[0].nleft, bad.cfg.bars[0].left_cap);
-    config_clear_widget_lists(&bad.cfg); /* idempotent after failed load */
+    CHECK(bad.cfg.bars == NULL && bad.cfg.nbar == 0,
+          "failed config_load resets candidate config (bars=%p nbar=%d)",
+          (void *)bad.cfg.bars, bad.cfg.nbar);
+    config_arena_destroy(&bad); /* idempotent after failed load */
 
     /* SIGHUP-style rollback: loading an invalid candidate must leave the
-     * current validated config untouched and free the candidate's lists. */
-    ConfigStore cur;
-    ok = config_load(&cur, "tests/fixtures/config-minimal.toml", err, sizeof(err));
+     * current validated config untouched. */
+    ConfigArena cur;
+    config_arena_init(&cur);
+    ok = config_load(&cur, "tests/fixtures/config-minimal.toml", err,
+                     sizeof(err));
     CHECK(ok, "rollback: current config loads (%s)", err);
-    ConfigStore cand;
+    ConfigArena cand;
+    config_arena_init(&cand);
     bool cand_ok = config_load(&cand, "tests/fixtures/config-invalid.toml",
                                err, sizeof(err));
     CHECK(!cand_ok, "rollback: invalid reload candidate is rejected (%s)", err);
@@ -277,10 +281,10 @@ static void test_config(void) {
           "rollback: current config stays intact after rejected candidate");
     CHECK(config_validate(&cur.cfg, err, sizeof(err)),
           "rollback: current config still validates (%s)", err);
-    CHECK(cand.cfg.bars[0].left == NULL && cand.cfg.bars[0].nleft == 0,
-          "rollback: rejected candidate has no leaked widget lists");
-    config_clear_widget_lists(&cand.cfg);
-    config_clear_widget_lists(&cur.cfg);
+    CHECK(cand.cfg.bars == NULL && cand.cfg.nbar == 0,
+          "rollback: rejected candidate has no leaked config data");
+    config_arena_destroy(&cand);
+    config_arena_destroy(&cur);
 
     /* Repeating a list key replaces the previous entries (and frees them). */
     {
@@ -293,7 +297,8 @@ static void test_config(void) {
                   "left = [\"clock\", \"date\"]\nleft = [\"taglist\"]\n",
                   f);
             fclose(f);
-            ConfigStore dup;
+            ConfigArena dup;
+            config_arena_init(&dup);
             ok = config_load(&dup, path, err, sizeof(err));
             CHECK(ok, "duplicate list key config loads (%s)", err);
             if (ok) {
@@ -302,8 +307,8 @@ static void test_config(void) {
                       "repeated left= replaces previous list (n=%d first=%s)",
                       dup.cfg.bars[0].nleft,
                       dup.cfg.bars[0].nleft ? dup.cfg.bars[0].left[0] : "");
-                config_clear_widget_lists(&dup.cfg);
             }
+            config_arena_destroy(&dup);
             unlink(path);
         }
     }
@@ -313,10 +318,13 @@ static void test_config(void) {
     memset(&cfg2, 0, sizeof(cfg2));
     snprintf(cfg2.font, sizeof(cfg2.font), "sans 10");
     cfg2.refresh_interval_ms = 1000;
+    BarCfg bars2[1];
+    memset(&bars2, 0, sizeof(bars2));
+    bars2[0].height = 4; /* invalid: must be 8..512 */
+    strcpy(bars2[0].position, "top");
+    strcpy(bars2[0].layer, "top");
+    cfg2.bars = bars2;
     cfg2.nbar = 1;
-    cfg2.bars[0].height = 4; /* invalid: must be 8..512 */
-    strcpy(cfg2.bars[0].position, "top");
-    strcpy(cfg2.bars[0].layer, "top");
     err[0] = '\0';
     ok = config_validate(&cfg2, err, sizeof(err));
     CHECK(!ok, "config_validate(height=4) -> false");
@@ -325,7 +333,7 @@ static void test_config(void) {
     /* A valid loaded config with an out-of-range border width: validate must
      * reject it (config_load() clamps at parse time, so only direct
      * config_validate() callers can reach this). */
-    Config cfg3 = store.cfg;
+    Config cfg3 = ca.cfg;
     cfg3.bars[0].border_width = 0;
     err[0] = '\0';
     ok = config_validate(&cfg3, err, sizeof(err));
@@ -343,7 +351,7 @@ static void test_config(void) {
 
     /* Pill/hover margins must be 0..32: an out-of-range value must be
      * rejected with a non-empty error naming the field. */
-    Config cfg4 = store.cfg;
+    Config cfg4 = ca.cfg;
     cfg4.bars[0].hover_margin_x = 99;
     err[0] = '\0';
     ok = config_validate(&cfg4, err, sizeof(err));
@@ -363,9 +371,72 @@ static void test_config(void) {
     err[0] = '\0';
     CHECK(config_validate(&cfg4, err, sizeof(err)),
           "config_validate(margins at 0/32 bounds) succeeds (%s)", err);
-    /* Release the dynamically allocated widget lists of every store loaded
-     * above; the sanitizer CI job (ASan + LSan) fails on any leak. */
-    config_clear_widget_lists(&store.cfg);
+
+    /* config_diff(): equal configs report nothing, each changed area sets its
+     * own bit so SIGHUP can reconfigure only what changed. */
+    {
+        ConfigArena d1, d2;
+        config_arena_init(&d1);
+        config_arena_init(&d2);
+        bool ok1 = config_load(&d1, "tests/fixtures/config-minimal.toml", err,
+                               sizeof(err));
+        bool ok2 = config_load(&d2, "tests/fixtures/config-minimal.toml", err,
+                               sizeof(err));
+        CHECK(ok1 && ok2, "config_diff: both configs load");
+        if (ok1 && ok2) {
+            CHECK(config_diff(&d1.cfg, &d2.cfg) == CONFIG_DIFF_NONE,
+                  "config_diff: identical configs -> CONFIG_DIFF_NONE");
+
+            Config c = d2.cfg;
+            snprintf(c.font, sizeof(c.font), "serif 13");
+            CHECK((config_diff(&d1.cfg, &c) & CONFIG_DIFF_GENERAL) != 0,
+                  "config_diff: font change -> CONFIG_DIFF_GENERAL");
+            c = d2.cfg;
+            snprintf(c.theme, sizeof(c.theme), "gtk");
+            CHECK((config_diff(&d1.cfg, &c) & CONFIG_DIFF_THEME) != 0,
+                  "config_diff: theme change -> CONFIG_DIFF_THEME");
+            c = d2.cfg;
+            snprintf(c.lua_dir, sizeof(c.lua_dir), "/tmp/other-lua");
+            CHECK((config_diff(&d1.cfg, &c) & CONFIG_DIFF_LUA) != 0,
+                  "config_diff: lua dir change -> CONFIG_DIFF_LUA");
+            c = d2.cfg;
+            c.toast.margin += 1;
+            CHECK((config_diff(&d1.cfg, &c) & CONFIG_DIFF_TOAST) != 0,
+                  "config_diff: toast change -> CONFIG_DIFF_TOAST");
+            c = d2.cfg;
+            c.notifications.max_items += 1;
+            CHECK((config_diff(&d1.cfg, &c) & CONFIG_DIFF_NOTIFICATIONS) != 0,
+                  "config_diff: notifications change -> CONFIG_DIFF_NOTIFICATIONS");
+            c = d2.cfg;
+            c.wallpaper.enabled = !c.wallpaper.enabled;
+            CHECK((config_diff(&d1.cfg, &c) & CONFIG_DIFF_WALLPAPER) != 0,
+                  "config_diff: wallpaper change -> CONFIG_DIFF_WALLPAPER");
+
+            Config c5 = d2.cfg;
+            BarCfg bars3[1];
+            memcpy(bars3, &d1.cfg.bars[0], sizeof(bars3[0]));
+            bars3[0].hover_margin_x += 1;
+            c5.bars = bars3;
+            c5.nbar = 1;
+            CHECK((config_diff(&d1.cfg, &c5) & CONFIG_DIFF_BARS) != 0,
+                  "config_diff: bar margin change -> CONFIG_DIFF_BARS");
+            c5 = d2.cfg;
+            c5.nbar = 2;
+            CHECK((config_diff(&d1.cfg, &c5) & CONFIG_DIFF_BARS) != 0,
+                  "config_diff: bar count change -> CONFIG_DIFF_BARS");
+
+            c = d2.cfg;
+            c.toast.margin += 1;
+            unsigned dm = config_diff(&d1.cfg, &c);
+            CHECK((dm & CONFIG_DIFF_TOAST) && !(dm & CONFIG_DIFF_NOTIFICATIONS) &&
+                  !(dm & CONFIG_DIFF_BARS),
+                  "config_diff: toast-only change leaves other bits clear");
+        }
+        config_arena_destroy(&d1);
+        config_arena_destroy(&d2);
+    }
+
+    config_arena_destroy(&ca);
 }
 
 /* ------------------------------------------------------------------ */

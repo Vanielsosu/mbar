@@ -391,6 +391,10 @@ void notify_destroy(Notify *n) {
     free(n);
 }
 
+struct DBusConnection *notify_connection(Notify *n) {
+    return n ? n->conn : NULL;
+}
+
 int notify_fd(Notify *n) {
     int fd = -1;
     if (n && n->conn) dbus_connection_get_unix_fd(n->conn, &fd);

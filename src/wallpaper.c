@@ -48,7 +48,6 @@ typedef struct {
 } WpMonitor;
 
 struct Wallpaper {
-    const Config *cfg;
     Wl *wl;
     WpMonitor mon[8];
     int nmon;
@@ -361,7 +360,6 @@ Wallpaper *wallpaper_init(const Config *cfg, Wl *wl, char *err, size_t errlen) {
     }
     Wallpaper *wp = calloc(1, sizeof(*wp));
     if (!wp) return NULL;
-    wp->cfg = cfg;
     wp->wl = wl;
 
     int nout = wayland_output_count(wl);

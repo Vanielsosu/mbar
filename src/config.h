@@ -1,8 +1,8 @@
-/* config.h — mbar 0.2 configuration (TOML subset).
+/* config.h — mbar configuration (TOML subset), arena-owned.
  *
  * [general]              font, font_icon, icons-path, refresh_interval_ms,
  *                        autohide, hide_delay_ms, theme
- * [bar-1] ... [bar-8]    output, position, height, layer, left/center/right,
+ * [bar-N]                output, position, height, layer, left/center/right,
  *                        background, padding, spacing, exclusive, autohide
  * [widget.NAME]          free-form per-widget options
  * [wallpaper]            enabled, folder, interval_sec, effect, animation_ms,
@@ -13,6 +13,12 @@
  * [lua]                  dir — folder with custom Lua widget modules
  *                        ("lua:<name>" bar entries; options in [widget.lua.<name>])
  *
+ * All variable-length parsed data (bars, widget lists/options, wallpaper
+ * monitor overrides and their strings) is owned by a ConfigArena: loading a
+ * config is transactional — a failed load resets the arena to empty and
+ * leaves nothing to free by hand. Hot reload parses a candidate into a
+ * separate ConfigArena and swaps it in only when validation succeeds.
+ *
  * Deprecated 0.1 keys ([monitor.*], [tags], [taskbar], [tray], ...) are
  * accepted but ignored, with a warning printed once.
  */
@@ -22,10 +28,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define MAX_BARS 8
-#define MAX_WIDGET_TYPES 24
-#define MAX_WIDGET_OPTS 16
-#define MAX_WALLPAPER_MONITORS 8
+#include "core/arena.h"
+
 #define MAX_STRING 256
 #define MAX_ERROR 512
 
@@ -34,7 +38,7 @@ typedef struct {
     char position[16];              /* top | bottom */
     int  height;
     char layer[16];                 /* top | bottom | overlay */
-    char **left;                    /* dyn array of widget names */
+    char **left;                    /* arena array of widget names */
     char **center;
     char **right;
     int  nleft, ncenter, nright;
@@ -60,10 +64,11 @@ typedef struct {
 } BarCfg;
 
 typedef struct {
-    char name[32];
-    char keys[MAX_WIDGET_OPTS][32];
-    char vals[MAX_WIDGET_OPTS][64];
+    char *name;                     /* arena string */
+    char **keys;                    /* arena array of key strings */
+    char **vals;                    /* arena array of value strings */
     int  nkeys;
+    int  cap;
 } WidgetTypeCfg;
 
 typedef struct {
@@ -109,6 +114,20 @@ typedef struct {
     int max_visible;
 } ToastCfg;
 
+/* Diff bitmask returned by config_diff() for SIGHUP hot reload: each changed
+ * area is reconfigured in place; subsystems not named in the mask keep their
+ * runtime state untouched. */
+enum {
+    CONFIG_DIFF_NONE          = 0,
+    CONFIG_DIFF_BARS          = 1u << 0, /* bar sections + widget layout lists */
+    CONFIG_DIFF_GENERAL       = 1u << 1, /* general scalars: fonts, refresh, autohide */
+    CONFIG_DIFF_THEME         = 1u << 2, /* [general] theme / icons-path */
+    CONFIG_DIFF_LUA           = 1u << 3, /* [lua] dir */
+    CONFIG_DIFF_TOAST         = 1u << 4,
+    CONFIG_DIFF_WALLPAPER     = 1u << 5,
+    CONFIG_DIFF_NOTIFICATIONS = 1u << 6,
+};
+
 typedef struct {
     char font[96];                  /* e.g. "JetBrainsMono Nerd Font 12" */
     char font_icon[96];
@@ -119,14 +138,16 @@ typedef struct {
     int  hide_delay_ms;
 
     int  nbar;
-    BarCfg bars[MAX_BARS];
+    BarCfg *bars;                   /* arena array of nbar bars */
 
-    WidgetTypeCfg widgets[MAX_WIDGET_TYPES];
-    int nwidget_types;
+    WidgetTypeCfg *widgets;         /* arena array of nwidget_types types */
+    int  nwidget_types;
+    int  widget_types_cap;
 
     WallpaperCfg wallpaper;
-    WallpaperMonitorCfg wallpaper_monitors[MAX_WALLPAPER_MONITORS];
-    int nwallpaper_monitors;
+    WallpaperMonitorCfg *wallpaper_monitors; /* arena array */
+    int  nwallpaper_monitors;
+    int  wallpaper_monitors_cap;
 
     NotificationCfg notifications;
 
@@ -136,13 +157,24 @@ typedef struct {
     char lua_dir[256];               /* module folder; "" = default */
 } Config;
 
+/* One transactional configuration generation: the arena owns every dynamic
+ * pointer reachable from cfg. Swapping ConfigArena structs by value is safe
+ * (arena blocks are referenced by pointer, never by address of the struct). */
 typedef struct {
+    Arena arena;
     Config cfg;
-} ConfigStore;
+} ConfigArena;
 
-bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen);
+void config_arena_init(ConfigArena *ca);
+void config_arena_destroy(ConfigArena *ca);
+
+/* Parse + validate `path` into `ca`. On failure `ca` is reset to empty (no
+ * allocations remain) and false is returned with `err` filled in. */
+bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen);
 bool config_validate(const Config *cfg, char *err, size_t errlen);
-void config_clear_widget_lists(Config *cfg);
+
+/* Compare two validated configs and return a CONFIG_DIFF_* bitmask. */
+unsigned config_diff(const Config *oldcfg, const Config *newcfg);
 
 const char *config_widget_opt(const Config *cfg, const char *type, const char *key);
 int  config_widget_int(const Config *cfg, const char *type, const char *key, int dflt);

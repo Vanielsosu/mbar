@@ -1361,3 +1361,33 @@ historical.
   implemented seam; `Development` layout/archives/tests; `Configuration`
   SIGHUP service behaviour; `Installation` and `README` 0.8.0 versions and
   highlights; guide/wiki pages kept in sync.
+
+### 12.17 0.8.1 — CI portability fixes (Pango 1.52, fortify warnings, SVG loader)
+
+Patch release so the tag-triggered release workflow runs end-to-end on Ubuntu 24.04.
+
+- **Pango 1.52 compatibility**: `src/render.c` uses `PANGO_WRAP_NONE` only under
+  `#if PANGO_VERSION_CHECK(1, 56, 0)`; older Pango (Ubuntu 24.04 ships 1.52)
+  falls back to `PANGO_WRAP_WORD_CHAR`. With ellipsize + fixed width both still
+  produce a single line (verified with a probe on Pango 1.59: all wrap modes
+  yield `lines=1` for a long string).
+- **GCC 13 / fortify warnings**: `clock.c` and `date.c` day buffer `char buf[8]`
+  → `char buf[16]`; `keyboard.c` `char text[160]` → `char text[256]` in
+  `kb_measure`/`kb_draw` so `"%s %s"` of glyph+display (up to 64+128) cannot
+  truncate. Built warning-free on GCC 13 with `_FORTIFY_SOURCE=3` in CI.
+- **SVG icon tests need a loader**: ubuntu-24.04's `gdk-pixbuf` does not load
+  SVG without `librsvg2-common`; `icon_lookup("mbar-fit-svg", 20)` failed in
+  both CI jobs (RESULT 270 passed, 1 failed). CI and release workflows now
+  install `librsvg2-common`; the deb already suggests `librsvg2-common` and the
+  rpm spec recommends `librsvg2`.
+- **Commits**: `67b8945` (Pango guard + truncation fixes) and `8777ac0`
+  (`librsvg2-common` + package recommends). CI run 50345138322 on `main`
+  passed both jobs; the earlier 0.8.0 runs (CI 50342390543, Release
+  50342408231) failed on these three issues.
+- Version bumped to 0.8.1 in `Makefile`, `src/version.h`, `src/notify.c`,
+  `config/config.toml`, `PKGBUILD`, `packaging/nfpm.yaml`, `rpm/mbar.spec`,
+  `debian/changelog`, `README` and `docs/guide/Installation.md`; tarball
+  checksum re-pinned in `PKGBUILD`; release workflow verifies the built
+  tarball matches that pin and strips the packaged binary. No functional
+  changes; tests unchanged: **C 271, core 100, bytebuf 100, Lua 203**,
+  `make SANITIZE=1 test` clean.

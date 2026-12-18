@@ -1,6 +1,6 @@
 # mbar architecture
 
-This page describes how mbar 0.8.0 is put together: the runtime layers, the
+This page describes how mbar 0.8.x is put together: the runtime layers, the
 event/reload model, the widget and Lua hosts, the compositor backend seam, the
 internal build archives and the test strategy. It is meant for contributors
 who need to change the internals or reuse pieces of mbar.

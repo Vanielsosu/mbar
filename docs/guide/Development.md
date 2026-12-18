@@ -1,9 +1,9 @@
 # Development
 
-The 0.8.0 architecture (Reactor, StateBus, ConfigArena, bar split, Lua host,
+The 0.8.x architecture (Reactor, StateBus, ConfigArena, bar split, Lua host,
 static archives, `CompositorBackend` seam) is described in
 [Architecture](../ARCHITECTURE.md), with the phased change history in
-[SPEC section 12.16](../SPEC.md).
+[SPEC section 12.16](../SPEC.md) and [12.17](../SPEC.md).
 
 ## Layout
 
@@ -105,7 +105,8 @@ GitHub Actions workflows live in `.github/workflows/`:
 - `ci.yml` (push to `main`, pull requests, manual): warning-free build,
   `make test` (C, core/bytebuf selftests and Lua module tests),
   `./mbar -v` and `./mbar -p -c config/config.toml`; a second job builds and
-  runs the tests with `make SANITIZE=1` (ASan/UBSan).
+  runs the tests with `make SANITIZE=1` (ASan/UBSan). Both jobs run on Ubuntu
+  24.04 (Pango 1.52, GCC 13) and install `librsvg2-common` for SVG icon tests.
 - `release.yml` (tag push `v*`): checks `VERSION` matches the tag, builds
   `make dist`, `.deb`/`.rpm` (nfpm) and the Arch package (in an
   `archlinux:base-devel` container), writes `SHA256SUMS` and publishes a GitHub
@@ -120,10 +121,12 @@ UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 make SANITIZE=1 test
 ```
 
-The 0.8.0 release was verified with this sanitizer run clean, with a normal
-warning-free build, and with live bar checks (taglist/taskbar/keyboard/clock/
-date, partial-damage redraws, drop-down and autohide, and Lua modules using
-custom StateBus topics plus `panel.watch`/`panel.exec_async`).
+The 0.8.1 release passes these runs in CI on Ubuntu 24.04 (Pango 1.52,
+GCC 13) and was built locally with the sanitizer clean and a normal
+warning-free build; the 0.8.0 refactor was also verified with live bar checks
+(taglist/taskbar/keyboard/clock/date, partial-damage redraws, drop-down and
+autohide, and Lua modules using custom StateBus topics plus
+`panel.watch`/`panel.exec_async`).
 
 Runtime diagnostics: `--log FILE`, memory reports every 30 min and on
 `SIGUSR1` (see [Configuration](Configuration.md#diagnostics-and-file-logging---log));

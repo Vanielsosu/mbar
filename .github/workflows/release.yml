@@ -47,11 +47,19 @@ jobs:
           make test
 
       - name: Build reproducible source tarball
-        run: make dist
+        run: |
+          make dist
+          VERSION=$(sed -n 's/^VERSION := //p' Makefile)
+          SHA=$(sha256sum "mbar-${VERSION}.tar.gz" | cut -d' ' -f1)
+          echo "tarball sha256: $SHA"
+          grep -Fq "sha256sums=('$SHA')" PKGBUILD || {
+            echo "tarball sha256 $SHA does not match the pin in PKGBUILD"; exit 1; }
 
       - name: Rebuild binary for packaging
         # `make dist` depends on `clean`, so the binary and objects are gone.
-        run: make
+        run: |
+          make
+          strip mbar
 
       - name: Build .deb and .rpm with nFPM
         run: |

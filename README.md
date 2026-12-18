@@ -107,6 +107,22 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   generic app fallback.
 - **TOML configuration**, no rebuild needed to rearrange the bar.
 
+## What's new in 0.8.1
+
+- **CI builds on Ubuntu 24.04 (Pango 1.52, GCC 13)** — `PANGO_WRAP_NONE`
+  (new in Pango 1.56) is guarded and older Pango uses `PANGO_WRAP_WORD_CHAR`
+  for single-line ellipsized labels; three `-Wformat-truncation` warnings in
+  the clock, date and keyboard widgets are fixed. Both the normal and the
+  ASan/UBSan CI jobs are warning-free.
+- **SVG icon tests on minimal systems** — CI installs `librsvg2-common` so
+  `gdk-pixbuf` can load SVG test icons; the `.deb` suggests and `.rpm`
+  recommends `librsvg`/`librsvg2` for SVG icons and wallpapers.
+- **Automated release pipeline verified** — the tag-triggered Release
+  workflow runs end-to-end on `v0.8.1`: source tarball, `.deb`, `.rpm`, Arch
+  package and `SHA256SUMS`.
+- No behaviour changes; test counts stay at C 271, core 100, bytebuf 100,
+  Lua 203.
+
 ## What's new in 0.8.0
 
 - **Reactor event loop** — one `poll()` drives Wayland, compositor watches,
@@ -210,19 +226,19 @@ cd mbar
 makepkg -si
 ```
 
-or install the release package: `sudo pacman -U mbar-0.8.0-1-x86_64.pkg.tar.zst`.
+or install the release package: `sudo pacman -U mbar-0.8.1-1-x86_64.pkg.tar.zst`.
 
 Debian / Ubuntu:
 
 ```sh
-sudo apt install ./mbar_0.8.0_amd64.deb
+sudo apt install ./mbar_0.8.1_amd64.deb
 # or build from a checkout:  sudo apt build-dep . && dpkg-buildpackage -b -uc -us
 ```
 
 Fedora / RHEL:
 
 ```sh
-sudo dnf install ./mbar-0.8.0-1.x86_64.rpm
+sudo dnf install ./mbar-0.8.1-1.x86_64.rpm
 # or build from a checkout:  sudo dnf builddep mbar.spec && rpmbuild -bb rpm/mbar.spec
 ```
 

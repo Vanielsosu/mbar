@@ -13,7 +13,7 @@ values.
 `FILE`:
 
 ```text
-2026-12-16 02:40:23 [INFO] [startup] mbar 0.8.0 starting (log opened)
+2026-12-16 02:40:23 [INFO] [startup] mbar 0.8.1 starting (log opened)
 2026-12-16 02:40:23 [WARN] mbar: warning: IPC watch 'watch all-clients' unavailable, falling back to polling
 2026-12-16 03:10:23 [MEM] periodic: rss=18240 kB data=9024 kB
 2026-12-16 03:10:23 [INFO] [cache] icons=42 lua=310 kB

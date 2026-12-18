@@ -1,6 +1,6 @@
 # Maintainer: mbar contributors
 pkgname=mbar
-pkgver=0.8.0
+pkgver=0.8.1
 pkgrel=1
 pkgdesc='Lightweight Wayland status bar for MangoWM, written in C'
 arch=('x86_64' 'aarch64')
@@ -13,7 +13,7 @@ options=(!debug)
 # Working on a checkout instead? Use `make pkg`, which builds the tarball
 # locally (it is reproducible, so the checksum below matches).
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Vanielsosu/mbar/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('7a830267829dc23dbf9f15e7e7766801fef3595ac4ea45d9fcc959245ac7d9bf')
+sha256sums=('5ac471e2586ff11afc274b6ab000cbb7a3b4063a4032bd1ea144e965e5773fcb')
 
 build() {
     cd "$pkgname-$pkgver"

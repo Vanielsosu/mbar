@@ -1,3 +1,16 @@
+mbar (0.8.1-1) unstable; urgency=medium
+
+  * CI portability fixes for Ubuntu 24.04 (Pango 1.52, GCC 13):
+    PANGO_WRAP_NONE (new in 1.56) is guarded and older Pango falls back to
+    PANGO_WRAP_WORD_CHAR for single-line ellipsized labels; format-truncation
+    warnings in clock/date/keyboard buffers are fixed.
+  * CI and release workflows install librsvg2-common so gdk-pixbuf can load
+    SVG icons in tests and package builds; packages suggest/recommend librsvg.
+  * Release workflow verified end-to-end on v0.8.1; no behaviour changes.
+  * Tests unchanged: 271 C, 100 core, 100 bytebuf, 203 Lua; sanitizer clean.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Fri, 18 Dec 2026 22:20:00 +0000
+
 mbar (0.8.0-1) unstable; urgency=medium
 
   * Reactor event loop: signalfd, timerfd with min-heap timers, dynamic

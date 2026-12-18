@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.8.0
+Version:        0.8.1
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -47,6 +47,11 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Fri Dec 18 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.1-1
+- CI portability fixes for Ubuntu 24.04: guard PANGO_WRAP_NONE for Pango 1.52 (fallback PANGO_WRAP_WORD_CHAR); fix clock/date/keyboard format-truncation warnings.
+- Install librsvg2-common in CI/release workflows for SVG icon loading; recommend librsvg2.
+- Release workflow verified end-to-end on v0.8.1; no behaviour changes; tests unchanged (C 271, core 100, bytebuf 100, Lua 203).
+
 * Fri Dec 18 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.0-1
 - Reactor event loop (signalfd, timerfd, min-heap timers, dynamic fds); D-Bus watch/timeout glue.
 - Arena-backed ConfigArena with transactional SIGHUP reload and diff-based service updates.

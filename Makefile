@@ -105,6 +105,9 @@ test: $(BIN) $(TESTBIN) $(CORETEST) $(BYTETEST)
 # git clone inside a checkout that is itself called "mbar").
 clean:
 	rm -f $(OBJ) $(ARCHIVES) $(TESTBIN) $(CORETEST) $(BYTETEST) $(DEPS)
+	# Sweep stale objects/deps too (e.g. files that moved to another directory),
+	# otherwise they would be copied into the source tarball.
+	rm -f src/*.o src/*.d src/*/*.o src/*/*.d tests/*.d
 	@if [ -f $(BIN) ]; then rm -f $(BIN); fi
 
 install: $(BIN)

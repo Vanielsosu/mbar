@@ -89,7 +89,6 @@ PangoFontDescription *bar_icon_font(Bar *bar) { return bar->icon_font; }
 int bar_width(Bar *bar) { return bar->width; }
 int bar_height(Bar *bar) { return bar->height; }
 const BarState *bar_state(Bar *bar) { return &bar->state; }
-void bar_request_redraw(Bar *bar) { if (bar) bar->dirty = true; }
 void bar_redraw(Bar *bar) { if (bar) bar->dirty = true; }
 bool bar_configured(Bar *bar) { return bar && bar->configured; }
 bool bar_dropdown_is_open(Bar *bar) { return bar && bar->dd.open; }

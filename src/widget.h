@@ -11,8 +11,12 @@
 
 struct Bar;
 
+/* Wide enough for "lua:" plus the 64-byte Lua widget name limit
+ * (LUA_WIDGET_NAME_MAX), so widget names are never truncated. */
+#define WIDGET_NAME_MAX 80
+
 struct Widget {
-    char name[32];
+    char name[WIDGET_NAME_MAX];
     struct Bar *bar;
     const struct WidgetOps *ops;
     void *data;

@@ -117,7 +117,7 @@ static const char *toast_output_name(const Config *cfg) {
 
 static void redraw_all(void *ud) {
     struct Ctx *ctx = ud;
-    for (int i = 0; i < ctx->nbars; i++) bar_request_redraw(ctx->bars[i]);
+    for (int i = 0; i < ctx->nbars; i++) bar_redraw(ctx->bars[i]);
 }
 
 /* Try to open the non-blocking IPC watch streams. */

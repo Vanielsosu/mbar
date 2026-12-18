@@ -17,10 +17,11 @@ struct Widget *widget_create(const char *name, struct Bar *bar) {
     const Config *cfg = bar_config(bar);
     struct Widget *w = NULL;
 
-    if (strncmp(name, "lua:", 4) == 0)
-        return lua_widget_create(bar, cfg, name + 4);
-
-    if (strcmp(name, "taglist") == 0)       w = taglist_widget_create(bar, cfg);
+    /* Every widget kind goes through the same lifecycle: the factory only
+     * allocates and initialises state, then widget_create() calls ops->init
+     * exactly once (Lua widgets load/init their module in that hook too). */
+    if (strncmp(name, "lua:", 4) == 0)      w = lua_widget_create(bar, cfg, name + 4);
+    else if (strcmp(name, "taglist") == 0)  w = taglist_widget_create(bar, cfg);
     else if (strcmp(name, "taskbar") == 0)  w = taskbar_widget_create(bar, cfg);
     else if (strcmp(name, "tray") == 0)     w = tray_widget_create(bar, cfg);
     else if (strcmp(name, "clock") == 0)    w = clock_widget_create(bar, cfg);

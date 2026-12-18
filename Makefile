@@ -28,12 +28,16 @@ SRC := src/main.c src/bar.c src/widget.c src/config.c src/ipc.c src/log.c \
        src/wlr-layer-shell-unstable-v1-protocol.c \
        src/idle-inhibit-unstable-v1-protocol.c
 OBJ := $(SRC:.c=.o)
-HDR := $(wildcard src/*.h src/widgets/*.h)
 BIN := mbar
 
 # Unit-test binary: plain assert-style tests, no external framework.
 TESTBIN := tests/test_unit
 TEST_SRC := src/config.c src/icon.c src/ipc.c src/render.c src/theme.c src/log.c
+
+# Header dependencies are generated per object (-MMD -MP): editing a header
+# rebuilds only the objects/tests that include it, so struct layout edits
+# never leave stale objects behind without forcing a full rebuild.
+DEPS := $(OBJ:.o=.d) tests/test_unit.d
 
 all: $(BIN)
 
@@ -41,15 +45,10 @@ $(BIN): $(OBJ)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 %.o: %.c
-	$(CC) $(CFLAGS) -c -o $@ $<
-
-# Header dependencies: any header change rebuilds every object, so struct
-# layout edits (config.h, bar.h, widget.h) never leave stale objects behind.
-$(OBJ): $(HDR)
-$(TESTBIN): $(HDR)
+	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(TESTBIN): tests/test_unit.c $(TEST_SRC)
-	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
+	$(CC) $(CFLAGS) -MMD -MP -o $@ $^ $(LIBS)
 
 # Build everything, then run the C unit tests and the Lua module contract
 # tests. Idempotent: safe to run twice in a row without a full rebuild.
@@ -64,7 +63,7 @@ test: $(BIN) $(TESTBIN)
 # `rm -f $(BIN)` guards against a directory with the same name (e.g. a nested
 # git clone inside a checkout that is itself called "mbar").
 clean:
-	rm -f $(OBJ) $(TESTBIN)
+	rm -f $(OBJ) $(TESTBIN) $(DEPS)
 	@if [ -f $(BIN) ]; then rm -f $(BIN); fi
 
 install: $(BIN)
@@ -141,5 +140,9 @@ rpm: dist
 	rm -rf .rpmbuild
 
 packages: pkg deb rpm
+
+# Generated header dependencies (missing .d files are silently ignored on a
+# fresh checkout; `-MP` adds empty targets so removed headers don't break make).
+-include $(DEPS)
 
 .PHONY: all clean install uninstall dist pkg deb rpm packages test

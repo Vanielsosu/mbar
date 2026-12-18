@@ -12,3 +12,6 @@ SHA256SUMS
 /.pkgroot/
 *.deb
 *.rpm
+
+# Generated header dependencies (-MMD)
+*.d

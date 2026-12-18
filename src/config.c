@@ -77,8 +77,10 @@ static void side_append(char ***arr, int *n, int *cap, const char *item) {
 }
 
 /* Parse a TOML array of strings: ["a", "b", ...] into a dynamic list.
- * Replaces any previous contents of *arr. */
+ * Replaces any previous contents of *arr (freeing old entries so a repeated
+ * `left = [...]` key never leaks). */
 static void parse_string_array(const char *raw, char ***arr, int *n, int *cap) {
+    for (int i = 0; i < *n; i++) free((*arr)[i]);
     *n = 0;
     if (!raw) return;
     while (*raw && isspace((unsigned char)*raw)) raw++;
@@ -457,7 +459,11 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
 
     free(section);
     fclose(f);
-    if (!ok) return false;
+    if (!ok) {
+        /* Roll back any widget lists parsed before the syntax error. */
+        config_clear_widget_lists(cfg);
+        return false;
+    }
 
     /* Resolve the default Lua module directory when [lua] dir is unset:
      * $XDG_CONFIG_HOME/mbar/widgets, else $HOME/.config/mbar/widgets. */
@@ -492,7 +498,12 @@ bool config_load(ConfigStore *store, const char *path, char *err, size_t errlen)
         side_append(&b->right, &b->nright, &b->right_cap, "tray");
     }
 
-    if (!config_validate(cfg, err, errlen)) return false;
+    if (!config_validate(cfg, err, errlen)) {
+        /* Invalid config: release everything this load allocated so callers
+         * (SIGHUP reload) can keep the previous config without leaking. */
+        config_clear_widget_lists(cfg);
+        return false;
+    }
     return true;
 }
 

@@ -18,6 +18,7 @@
 #include "ipc.h"
 #include "log.h"
 #include "render.h"
+#include "widget.h"
 
 static int n_pass = 0;
 static int n_fail = 0;
@@ -224,6 +225,7 @@ static void test_config(void) {
         CHECK(config_validate(cfg, err, sizeof(err)),
               "config_validate(config-hover.toml) succeeds (%s)", err);
     }
+    config_clear_widget_lists(&hov.cfg);
 
     /* Widget lists are dynamic: >16 per side and >48 total must survive. */
     ConfigStore many;
@@ -246,13 +248,65 @@ static void test_config(void) {
     }
 
     /* Invalid fixture: bar height 4 is outside 8..512, so config_load()
-     * must fail with a non-empty error message. */
+     * must fail with a non-empty error message. The fixture carries a
+     * dynamically grown widget list: a failed load must release it. */
     ConfigStore bad;
     ok = config_load(&bad, "tests/fixtures/config-invalid.toml",
                      err, sizeof(err));
     CHECK(!ok, "config_load(config-invalid.toml) fails");
     CHECK(err[0] != '\0', "config_load error message is non-empty (\"%s\")",
           err);
+    CHECK(bad.cfg.bars[0].left == NULL && bad.cfg.bars[0].nleft == 0 &&
+          bad.cfg.bars[0].left_cap == 0,
+          "failed config_load releases dynamically grown widget list "
+          "(left=%p nleft=%d cap=%d)", (void *)bad.cfg.bars[0].left,
+          bad.cfg.bars[0].nleft, bad.cfg.bars[0].left_cap);
+    config_clear_widget_lists(&bad.cfg); /* idempotent after failed load */
+
+    /* SIGHUP-style rollback: loading an invalid candidate must leave the
+     * current validated config untouched and free the candidate's lists. */
+    ConfigStore cur;
+    ok = config_load(&cur, "tests/fixtures/config-minimal.toml", err, sizeof(err));
+    CHECK(ok, "rollback: current config loads (%s)", err);
+    ConfigStore cand;
+    bool cand_ok = config_load(&cand, "tests/fixtures/config-invalid.toml",
+                               err, sizeof(err));
+    CHECK(!cand_ok, "rollback: invalid reload candidate is rejected (%s)", err);
+    CHECK(cur.cfg.nbar == 1 && cur.cfg.bars[0].nright >= 3 &&
+          cur.cfg.bars[0].right[0] != NULL,
+          "rollback: current config stays intact after rejected candidate");
+    CHECK(config_validate(&cur.cfg, err, sizeof(err)),
+          "rollback: current config still validates (%s)", err);
+    CHECK(cand.cfg.bars[0].left == NULL && cand.cfg.bars[0].nleft == 0,
+          "rollback: rejected candidate has no leaked widget lists");
+    config_clear_widget_lists(&cand.cfg);
+    config_clear_widget_lists(&cur.cfg);
+
+    /* Repeating a list key replaces the previous entries (and frees them). */
+    {
+        const char *path = "/tmp/mbar-test-dup-list.toml";
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL, "can create duplicate-list temp config");
+        if (f) {
+            fputs("[general]\nfont = \"sans 10\"\nrefresh_interval_ms = 1000\n"
+                  "[bar-1]\nheight = 32\nposition = \"top\"\nlayer = \"top\"\n"
+                  "left = [\"clock\", \"date\"]\nleft = [\"taglist\"]\n",
+                  f);
+            fclose(f);
+            ConfigStore dup;
+            ok = config_load(&dup, path, err, sizeof(err));
+            CHECK(ok, "duplicate list key config loads (%s)", err);
+            if (ok) {
+                CHECK(dup.cfg.bars[0].nleft == 1 &&
+                      strcmp(dup.cfg.bars[0].left[0], "taglist") == 0,
+                      "repeated left= replaces previous list (n=%d first=%s)",
+                      dup.cfg.bars[0].nleft,
+                      dup.cfg.bars[0].nleft ? dup.cfg.bars[0].left[0] : "");
+                config_clear_widget_lists(&dup.cfg);
+            }
+            unlink(path);
+        }
+    }
 
     /* Directly validate a hand-made config with a bad height. */
     Config cfg2;
@@ -309,6 +363,9 @@ static void test_config(void) {
     err[0] = '\0';
     CHECK(config_validate(&cfg4, err, sizeof(err)),
           "config_validate(margins at 0/32 bounds) succeeds (%s)", err);
+    /* Release the dynamically allocated widget lists of every store loaded
+     * above; the sanitizer CI job (ASan + LSan) fails on any leak. */
+    config_clear_widget_lists(&store.cfg);
 }
 
 /* ------------------------------------------------------------------ */
@@ -850,6 +907,18 @@ static void test_icon_lookup_sizes(void) {
 /* log (src/log.c)                                                    */
 /* ------------------------------------------------------------------ */
 
+/* Static regression guards for the Widget contract (src/widget.h). */
+_Static_assert(WIDGET_NAME_MAX >= 4 + 64,
+               "Widget.name must fit 'lua:' + LUA_WIDGET_NAME_MAX (64)");
+_Static_assert(sizeof(((struct Widget *)0)->name) == WIDGET_NAME_MAX,
+               "Widget.name uses WIDGET_NAME_MAX");
+
+static void test_widget_contract(void) {
+    CHECK(sizeof(((struct Widget *)0)->name) >= 4 + 64,
+          "Widget.name holds 'lua:' + 64-byte Lua widget name (size=%zu)",
+          sizeof(((struct Widget *)0)->name));
+}
+
 static void test_log(void) {
     const char *path = "tests/test_log.tmp";
     const char *path1 = "tests/test_log.tmp.1";
@@ -922,6 +991,7 @@ int main(void) {
     test_bar_center_start();
     test_bar_border_layout();
     test_bar_autohide_allowed();
+    test_widget_contract();
     test_render_icon_fit();
     test_icon_lookup_sizes();
     test_log();

@@ -117,7 +117,7 @@ static inline bool bar_autohide_allowed(bool dropdown_open,
  * and due, no open drop-down, pointer not inside the drop-down). */
 bool bar_should_autohide(const Bar *bar, long long now);
 
-void bar_request_redraw(Bar *bar);
+void bar_redraw(Bar *bar);
 bool bar_configured(Bar *bar);
 int bar_width(Bar *bar);
 int bar_height(Bar *bar);

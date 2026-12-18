@@ -2,6 +2,8 @@
 # config_validate() at the end, which rejects bar heights outside 8..512
 # (see config.c: "[bar-N] height must be 8..512"). The file itself is
 # syntactically fine; the numeric value is the deliberate error.
+# The widget list is long enough to exercise dynamic growth: a failed load
+# must release those allocations (rollback/leak regression).
 
 [general]
 font = "sans 10"
@@ -12,4 +14,4 @@ output = ""
 position = "top"
 height = 4
 layer = "top"
-left = ["taglist"]
+left = ["taglist", "taskbar", "clock", "date", "sysmon", "tray", "caffeine", "keyboard", "weather", "notifications"]

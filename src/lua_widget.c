@@ -913,6 +913,20 @@ static void lw_retry(LuaWidgetData *d, struct Widget *w, long long now_ms) {
     }
 }
 
+/* ops->init hook: load the Lua module and run its one-time initialisation.
+ * widget_create() calls this exactly once after the widget is fully built,
+ * the same lifecycle every built-in widget follows. */
+static void lw_init_op(struct Widget *w) {
+    LuaWidgetData *d = w->data;
+    char err[256] = "";
+    if (!load_module(d, err, sizeof(err))) {
+        lw_fail(d, "load", err);
+    } else {
+        lw_call_init_and_tick(d);
+    }
+    w->next_tick = d->broken ? d->retry_at : render_now_ms() + d->tick_ms;
+}
+
 struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
                                  const char *name) {
     if (!name || !name[0]) return NULL;
@@ -955,19 +969,14 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
     snprintf(d->dd_hover_bg, sizeof(d->dd_hover_bg), "%s",
              widget_opt_str(cfg, d->opt_type, "hover_bg", "#ffffff1a"));
 
-    char err[256] = "";
-    if (!load_module(d, err, sizeof(err))) {
-        lw_fail(d, "load", err);
-    } else {
-        lw_call_init_and_tick(d);
-    }
-
     snprintf(w->name, sizeof(w->name), "lua:%s", name);
     w->bar = bar;
     w->data = d;
-    w->next_tick = d->broken ? d->retry_at : render_now_ms() + d->tick_ms;
+    /* Module loading happens in lw_init_op(), called by widget_create(). */
+    w->next_tick = render_now_ms() + d->tick_ms;
 
     static const struct WidgetOps ops = {
+        .init = lw_init_op,
         .measure = lw_measure_op,
         .draw = lw_draw,
         .click = lw_click,

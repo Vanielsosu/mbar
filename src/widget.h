@@ -52,6 +52,10 @@ struct WidgetOps {
     void (*motion)(struct Widget *w, int x, int y);
     void (*hover_leave)(struct Widget *w);
     void (*destroy)(struct Widget *w);
+    /* StateBus topics whose changes require repainting this widget. Bars
+     * repaint only the subscribed widgets (and damage only their region)
+     * when a matching topic is published; 0 means "not state-driven". */
+    uint32_t topics;
 };
 
 struct Widget *widget_create(const char *name, struct Bar *bar);

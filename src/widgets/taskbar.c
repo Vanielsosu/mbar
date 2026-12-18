@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/statebus.h"
 #include "capture.h"
 #include "icon.h"
 #include "render.h"
@@ -639,6 +640,7 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
         .hover_leave = tb_hover_leave,
         .tick = tb_tick,
         .destroy = tb_destroy,
+        .topics = STATEBUS_TOPIC_CLIENTS,
     };
     w->ops = &ops;
     return w;

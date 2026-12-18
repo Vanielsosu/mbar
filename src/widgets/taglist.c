@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/statebus.h"
 #include "render.h"
 #include "widget_int.h"
 
@@ -379,6 +380,7 @@ Widget *taglist_widget_create(Bar *bar, const Config *cfg) {
         .motion = tl_motion,
         .hover_leave = tl_hover_leave,
         .destroy = tl_destroy,
+        .topics = STATEBUS_TOPIC_MONITORS,
     };
     w->ops = &ops;
     return w;

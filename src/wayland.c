@@ -659,14 +659,20 @@ struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
     return NULL;
 }
 
-void wayland_surface_commit(WlSurface *s, struct wl_buffer *buf) {
+void wayland_surface_commit_damage(WlSurface *s, struct wl_buffer *buf,
+                                   int32_t x, int32_t y, int32_t w, int32_t h) {
     if (!s || !buf) return;
     for (int i = 0; i < 2; i++)
         if (s->buffers[i] == buf) s->busy[i] = true;
     wl_surface_attach(s->surface, buf, 0, 0);
-    if (s->width > 0 && s->height > 0)
-        wl_surface_damage_buffer(s->surface, 0, 0, s->width, s->height);
+    if (w > 0 && h > 0)
+        wl_surface_damage_buffer(s->surface, x, y, w, h);
     wl_surface_commit(s->surface);
+}
+
+void wayland_surface_commit(WlSurface *s, struct wl_buffer *buf) {
+    if (!s || !buf) return;
+    wayland_surface_commit_damage(s, buf, 0, 0, s->width, s->height);
 }
 
 /* ------------------------------------------------------------------ */

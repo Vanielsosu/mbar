@@ -17,8 +17,9 @@ CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-rec
 LIBS += -fsanitize=address,undefined
 endif
 
-SRC := src/main.c src/core/arena.c src/core/reactor.c src/core/dbus_glue.c src/core/app.c \
-       src/bar.c src/widget.c src/config.c src/ipc.c src/log.c \
+SRC := src/main.c src/core/arena.c src/core/reactor.c src/core/statebus.c src/core/dbus_glue.c src/core/app.c \
+       src/bar.c src/bar_layout.c src/bar_autohide.c src/bar_dropdown.c \
+       src/widget.c src/config.c src/ipc.c src/log.c \
        src/render.c src/theme.c src/capture.c src/wayland.c src/icon.c src/notify.c src/toast.c src/tray.c src/tray_icon.c \
        src/dbusmenu.c \
        src/wallpaper.c src/lua_widget.c src/lua_children.c src/widgets/taglist.c src/widgets/taskbar.c \
@@ -33,7 +34,8 @@ BIN := mbar
 
 # Unit-test binary: plain assert-style tests, no external framework.
 TESTBIN := tests/test_unit
-TEST_SRC := src/config.c src/core/arena.c src/icon.c src/ipc.c src/render.c src/theme.c src/log.c
+TEST_SRC := src/config.c src/core/arena.c src/core/statebus.c src/bar_layout.c src/bar_autohide.c \
+            src/icon.c src/ipc.c src/render.c src/theme.c src/log.c
 CORETEST := tests/core_selftest
 
 # Header dependencies are generated per object (-MMD -MP): editing a header

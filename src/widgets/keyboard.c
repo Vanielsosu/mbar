@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/statebus.h"
 #include "icon.h"
 #include "render.h"
 #include "widget_int.h"
@@ -256,6 +257,7 @@ Widget *keyboard_widget_create(Bar *bar, const Config *cfg) {
         .click = kb_click,
         .tick = kb_tick,
         .destroy = kb_destroy,
+        .topics = STATEBUS_TOPIC_KEYBOARD,
     };
     w->ops = &ops;
     return w;

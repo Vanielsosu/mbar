@@ -1,5 +1,6 @@
 /* app.c — long-running panel application on top of the Reactor. */
 
+#include "core/statebus.h"
 #include "app.h"
 
 #include <errno.h>
@@ -42,6 +43,7 @@ typedef struct App {
     ConfigArena config;
     const char *config_path;
     Reactor *reactor;
+    StateBus *bus; /* topic fan-out for selective widget repaints */
 
     Wl *wl;
     Ipc *ipc;
@@ -99,10 +101,16 @@ static const char *app_cfg_path(const App *a) {
 /* Snapshot of the config currently in force (caller keeps the arena alive). */
 static const Config *app_cfg(App *a) { return &a->config.cfg; }
 
-static void app_redraw_all(void *ud) {
-    App *a = ud;
-    for (int i = 0; i < a->nbars; i++) bar_redraw(a->bars[i]);
+static void app_publish(App *a, uint32_t topics) {
+    if (a->bus) statebus_publish(a->bus, topics);
+    else
+        for (int i = 0; i < a->nbars; i++) bar_redraw(a->bars[i]);
 }
+
+/* Notification/tray service callbacks: publish the matching topic and let
+ * each bar repaint only the widgets subscribed to it. */
+static void app_notify_changed(void *ud) { app_publish((App *)ud, STATEBUS_TOPIC_NOTIFY); }
+static void app_tray_changed(void *ud) { app_publish((App *)ud, STATEBUS_TOPIC_TRAY); }
 
 /* Toasts follow the configured [toast] monitor when set; otherwise they
  * follow the focused window's monitor, then the first monitor, then the
@@ -127,6 +135,7 @@ static void app_on_monitors(const char *json, void *ud) {
     if (ipc_parse_monitors(json, a->monitors, 8, &n)) {
         a->monitor_count = n;
         a->state_dirty = true;
+        app_publish(a, STATEBUS_TOPIC_MONITORS);
     }
 }
 
@@ -136,6 +145,7 @@ static void app_on_clients(const char *json, void *ud) {
     if (ipc_parse_clients(json, a->clients, 64, &n)) {
         a->client_count = n;
         a->state_dirty = true;
+        app_publish(a, STATEBUS_TOPIC_CLIENTS);
     }
 }
 
@@ -156,6 +166,7 @@ static void app_on_keyboardlayout(const char *json, void *ud) {
     snprintf(a->keyboard_layout, sizeof(a->keyboard_layout), "%s", layout);
     for (int i = 0; i < a->nbars; i++)
         bar_apply_keyboard_layout(a->bars[i], layout);
+    app_publish(a, STATEBUS_TOPIC_KEYBOARD);
 }
 
 /* ------------------------------------------------------------------ */
@@ -261,10 +272,10 @@ static void create_bars(App *a) {
         if (!bc->output[0] || !strcmp(bc->output, "all")) {
             for (int o = 0; o < nout; o++) {
                 const WlOutputInfo *oi = wayland_output(a->wl, o);
-                app_add_bar(a, bar_create(cfg, bc, oi->name, a->ipc, a->wl));
+                app_add_bar(a, bar_create(cfg, bc, oi->name, a->ipc, a->wl, a->bus));
             }
             if (nout == 0)
-                app_add_bar(a, bar_create(cfg, bc, "", a->ipc, a->wl));
+                app_add_bar(a, bar_create(cfg, bc, "", a->ipc, a->wl, a->bus));
         } else {
             bool found = false;
             for (int o = 0; o < nout; o++)
@@ -273,7 +284,7 @@ static void create_bars(App *a) {
             if (!found)
                 log_warn("mbar: bar-%d: monitor '%s' not found, "
                          "using compositor default output\n", b + 1, bc->output);
-            app_add_bar(a, bar_create(cfg, bc, bc->output, a->ipc, a->wl));
+            app_add_bar(a, bar_create(cfg, bc, bc->output, a->ipc, a->wl, a->bus));
         }
     }
     if (a->nbars == 0) log_warn("mbar: warning: no bars created\n");
@@ -306,7 +317,7 @@ static void app_notifications_sync(App *a) {
     }
     a->notify = n;
     notify_set_global(n);
-    notify_set_callback(n, app_redraw_all, a);
+    notify_set_callback(n, app_notify_changed, a);
     DBusConnection *conn = notify_connection(n);
     if (conn) {
         a->notify_glue = dbus_glue_attach(a->reactor, conn);
@@ -376,6 +387,9 @@ static void app_reload(App *a) {
     a->state_dirty = true;
     apply_state(a, now);
     for (int i = 0; i < a->nbars; i++) bar_refresh(a->bars[i], now);
+    app_publish(a, STATEBUS_TOPIC_MONITORS | STATEBUS_TOPIC_CLIENTS |
+                   STATEBUS_TOPIC_KEYBOARD | STATEBUS_TOPIC_TRAY |
+                   STATEBUS_TOPIC_NOTIFY);
     a->next_refresh = now + cfg->refresh_interval_ms;
 
     /* Services that keep their own config copies or can be updated in place:
@@ -612,6 +626,10 @@ static void app_cleanup(App *a) {
     }
     if (log_enabled()) log_mem("shutdown");
     destroy_bars(a);
+    if (a->bus) {
+        statebus_destroy(a->bus);
+        a->bus = NULL;
+    }
     wallpaper_destroy(a->wallpaper);
     toast_destroy(a->toast);
     if (a->notify) {
@@ -680,12 +698,15 @@ int app_run(ConfigArena *config, const char *config_path) {
     /* Lua state is created lazily by the first lua:<name> widget. */
     lua_widget_set_ipc(a.ipc);
 
+    a.bus = statebus_new();
+    if (!a.bus)
+        log_warn("mbar: warning: cannot create state bus; bars will redraw fully\n");
     create_bars(&a);
 
     a.notify = notify_init(&app_cfg(&a)->notifications, err, sizeof(err));
     if (a.notify) {
         notify_set_global(a.notify);
-        notify_set_callback(a.notify, app_redraw_all, &a);
+        notify_set_callback(a.notify, app_notify_changed, &a);
     } else if (app_cfg(&a)->notifications.enabled) {
         log_warn("mbar: notifications: %s\n", err);
     }
@@ -696,7 +717,7 @@ int app_run(ConfigArena *config, const char *config_path) {
 
     int tray = tray_init(err, sizeof(err));
     if (tray >= 0)
-        tray_set_callback(app_redraw_all, &a);
+        tray_set_callback(app_tray_changed, &a);
     else
         log_warn("mbar: tray: %s\n", err);
 

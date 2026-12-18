@@ -1,5 +1,6 @@
 /* tray.c widget — StatusNotifierItem icons and dbusmenu drop-downs. */
 
+#include "core/statebus.h"
 #include "log.h"
 #include <linux/input.h>
 #include <stdio.h>
@@ -358,6 +359,7 @@ Widget *tray_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_click = dd_click,
         .dropdown_motion = dd_motion,
         .destroy = tw_destroy,
+        .topics = STATEBUS_TOPIC_TRAY,
     };
     w->ops = &ops;
     return w;

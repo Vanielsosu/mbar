@@ -76,6 +76,9 @@ struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
                                           uint32_t height, void **pixels,
                                           int32_t *stride);
 void wayland_surface_commit(WlSurface *s, struct wl_buffer *buf);
+/* Commit `buf` with damage restricted to the given surface rectangle. */
+void wayland_surface_commit_damage(WlSurface *s, struct wl_buffer *buf,
+                                   int32_t x, int32_t y, int32_t w, int32_t h);
 void wayland_surface_request_frame(WlSurface *s);
 void wayland_surface_cancel_frame(WlSurface *s);
 bool wayland_surface_configured(WlSurface *s);

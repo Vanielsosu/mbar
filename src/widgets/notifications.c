@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/statebus.h"
 #include "icon.h"
 #include "notify.h"
 #include "render.h"
@@ -328,6 +329,7 @@ Widget *notifications_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_motion = nw_dd_motion,
         .dropdown_close = nw_dd_close,
         .destroy = nw_destroy,
+        .topics = STATEBUS_TOPIC_NOTIFY,
     };
     w->ops = &ops;
     return w;

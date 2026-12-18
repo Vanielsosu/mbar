@@ -15,6 +15,7 @@ typedef struct Bar Bar;
 typedef struct Widget Widget;
 typedef struct Wl Wl;
 typedef struct WlSurface WlSurface;
+typedef struct StateBus StateBus;
 
 typedef struct {
     const char *monitor_name;
@@ -26,7 +27,7 @@ typedef struct {
 } BarState;
 
 Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
-                Ipc *ipc, Wl *wl);
+                Ipc *ipc, Wl *wl, StateBus *bus);
 void bar_destroy(Bar *bar);
 
 /* Apply a shared compositor state snapshot (from watch streams); marks the bar

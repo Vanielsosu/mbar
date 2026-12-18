@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 
 #include "bar.h"
+#include "bar_autohide.h"
+#include "bar_layout.h"
+#include "core/statebus.h"
 #include "config.h"
 #include "icon.h"
 #include "ipc.h"
@@ -1049,6 +1052,213 @@ static void test_log(void) {
     }
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Phase 2: StateBus, bar layout engine, auto-hide state machine       */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int calls;
+    uint32_t last;
+} BusSink;
+
+static void bus_sink_cb(void *ud, uint32_t topics) {
+    BusSink *s = ud;
+    s->calls++;
+    s->last = topics;
+}
+
+static void test_statebus(void) {
+    StateBus *bus = statebus_new();
+    CHECK(bus != NULL, "statebus: new returns a bus");
+    CHECK(statebus_subscriber_count(bus) == 0, "statebus: starts empty");
+
+    BusSink a = {0}, b = {0};
+    int ia = statebus_subscribe(bus, STATEBUS_TOPIC_MONITORS, bus_sink_cb, &a);
+    int ib = statebus_subscribe(bus, STATEBUS_TOPIC_MONITORS | STATEBUS_TOPIC_TRAY,
+                                bus_sink_cb, &b);
+    CHECK(ia > 0 && ib > 0 && ia != ib, "statebus: subscribe returns unique ids");
+    CHECK(statebus_subscriber_count(bus) == 2, "statebus: subscriber count tracks adds");
+
+    /* No subscriber for this topic: nothing is delivered. */
+    statebus_publish(bus, STATEBUS_TOPIC_CLIENTS);
+    CHECK(a.calls == 0 && b.calls == 0, "statebus: unmatched topic is not delivered");
+
+    /* Both match MONITORS; the callback sees the intersection mask only. */
+    statebus_publish(bus, STATEBUS_TOPIC_MONITORS | STATEBUS_TOPIC_CLIENTS);
+    CHECK(a.calls == 1 && b.calls == 1, "statebus: matching subscribers called once");
+    CHECK(a.last == STATEBUS_TOPIC_MONITORS && b.last == STATEBUS_TOPIC_MONITORS,
+          "statebus: callback receives only matching topics");
+    CHECK(bus_sink_cb != NULL, "statebus: callback pointer valid");
+
+    /* TRAY only reaches the second subscriber. */
+    statebus_publish(bus, STATEBUS_TOPIC_TRAY);
+    CHECK(a.calls == 1 && b.calls == 2 && b.last == STATEBUS_TOPIC_TRAY,
+          "statebus: partial topic subscription respected");
+
+    /* Unsubscribe stops delivery. */
+    statebus_unsubscribe(bus, ia);
+    CHECK(statebus_subscriber_count(bus) == 1, "statebus: unsubscribe removes entry");
+    statebus_publish(bus, STATEBUS_TOPIC_MONITORS);
+    CHECK(a.calls == 1 && b.calls == 3, "statebus: unsubscribed sink not called");
+
+    /* Zero mask and NULL callback are rejected. */
+    CHECK(statebus_subscribe(bus, 0, bus_sink_cb, &a) == 0,
+          "statebus: zero topic mask rejected");
+    CHECK(statebus_subscribe(bus, STATEBUS_TOPIC_ALL, NULL, &a) == 0,
+          "statebus: NULL callback rejected");
+
+    /* Growth beyond the initial capacity: 20 more subscribers. */
+    BusSink sink = {0};
+    int ids[20];
+    int ok = 1;
+    for (int i = 0; i < 20; i++) {
+        ids[i] = statebus_subscribe(bus, STATEBUS_TOPIC_NOTIFY, bus_sink_cb, &sink);
+        if (ids[i] <= 0) ok = 0;
+    }
+    CHECK(ok, "statebus: 20 additional subscriptions succeed");
+    CHECK(statebus_subscriber_count(bus) == 21, "statebus: subscriber count after growth");
+    statebus_publish(bus, STATEBUS_TOPIC_NOTIFY);
+    CHECK(sink.calls == 20, "statebus: all 20 new subscribers receive publish");
+
+    /* Destroying the bus is safe with subscribers registered. */
+    statebus_destroy(bus);
+    statebus_destroy(NULL);
+    CHECK(statebus_subscriber_count(NULL) == 0, "statebus: count of NULL bus is 0");
+}
+
+/* Widgets used by the pure layout tests (no bar/Wayland needed). */
+static int t_measure_width(Widget *w, int h) {
+    (void)h;
+    return w->width_min;
+}
+static const struct WidgetOps t_layout_ops = { .measure = t_measure_width };
+
+static void test_bar_layout(void) {
+    BarLayout lay = {0};
+    BarLayoutSpec spec = { .width = 400, .height = 32, .padding = 4, .spacing = 6 };
+    Widget l1 = { .width_min = 20, .ops = &t_layout_ops };
+    Widget l2 = { .width_min = 30, .ops = &t_layout_ops };
+    Widget l3 = { .width_min = 10, .ops = &t_layout_ops };
+    Widget c1 = { .width_min = 20, .ops = &t_layout_ops };
+    Widget c2 = { .width_min = 40, .ops = &t_layout_ops };
+    Widget r1 = { .width_min = 30, .ops = &t_layout_ops };
+    Widget r2 = { .width_min = 20, .ops = &t_layout_ops };
+    Widget *left[] = { &l1, &l2, &l3 };
+    Widget *center[] = { &c1, &c2 };
+    Widget *right[] = { &r1, &r2 };
+
+    int rc = bar_layout_compute(&lay, &spec, left, 3, center, 2, right, 2);
+    CHECK(rc == 0, "bar_layout: compute succeeds");
+    CHECK(lay.count == 7, "bar_layout: box count covers all sections");
+    /* Left: x from padding, spacing between widgets, trailing gap included. */
+    CHECK(l1.x == 4 && l1.width == 20, "bar_layout: first left widget at padding");
+    CHECK(l2.x == 30 && l3.x == 66, "bar_layout: left widgets spaced by spacing");
+    CHECK(lay.left_end == 82, "bar_layout: left_end includes trailing gap");
+    /* Right: laid out from the right edge backwards. */
+    CHECK(r2.x == 376 && r1.x == 340, "bar_layout: right widgets anchored right");
+    CHECK(lay.right_start == 334, "bar_layout: right_start includes leading gap");
+    CHECK(lay.left_width == 72 && lay.right_width == 56,
+          "bar_layout: section widths");
+    /* Centre centred within [left_end, right_start]. */
+    CHECK(c1.x == 167 && c2.x == 193, "bar_layout: centre section centred");
+    CHECK(lay.center_width == 66, "bar_layout: centre width excludes nothing");
+
+    /* Hit-testing: widgets hit, gaps and out-of-range miss. */
+    LayoutBox *h1 = bar_layout_hit(&lay, l2.x + 1, 1);
+    CHECK(h1 && h1->widget == &l2, "bar_layout: hit returns left widget box");
+    CHECK(bar_layout_hit(&lay, 85, 1) == NULL, "bar_layout: gap between sections misses");
+    CHECK(bar_layout_hit(&lay, r1.x + 5, 31) == NULL ||
+          (bar_layout_hit(&lay, r1.x + 5, 31) &&
+           bar_layout_hit(&lay, r1.x + 5, 31)->widget == &r1),
+          "bar_layout: right edge hits right widget");
+    LayoutBox *hr = bar_layout_hit(&lay, r1.x + 5, 1);
+    CHECK(hr && hr->widget == &r1 && hr->width == 30,
+          "bar_layout: right widget box geometry");
+    CHECK(bar_layout_hit(&lay, c1.x, 32) == NULL, "bar_layout: y outside bar misses");
+    CHECK(bar_layout_hit(NULL, 0, 0) == NULL, "bar_layout: hit on NULL layout is NULL");
+
+    /* Oversized centre: shrinks proportionally to fit between the sections. */
+    BarLayout lay2 = {0};
+    BarLayoutSpec spec2 = { .width = 200, .height = 32, .padding = 4, .spacing = 10 };
+    Widget a = { .width_min = 60, .ops = &t_layout_ops };
+    Widget b = { .width_min = 80, .ops = &t_layout_ops };
+    Widget c = { .width_min = 80, .ops = &t_layout_ops };
+    Widget d = { .width_min = 40, .ops = &t_layout_ops };
+    Widget *l2a[] = { &a };
+    Widget *c2a[] = { &b, &c };
+    Widget *r2a[] = { &d };
+    rc = bar_layout_compute(&lay2, &spec2, l2a, 1, c2a, 2, r2a, 1);
+    CHECK(rc == 0, "bar_layout: shrink scenario computes");
+    CHECK(b.width == 31 && c.width == 31, "bar_layout: centre shrinks proportionally");
+    CHECK(b.x == 74 && c.x == 115, "bar_layout: shrunk centre placed in free space");
+    CHECK(b.x + b.width <= lay2.right_start && c.x >= lay2.left_end,
+          "bar_layout: shrunk centre fits between sections");
+
+    bar_layout_free(&lay);
+    bar_layout_free(&lay2);
+    CHECK(lay.boxes == NULL && lay.count == 0 && lay2.boxes == NULL,
+          "bar_layout: free releases boxes and zeroes layout");
+    CHECK(bar_layout_compute(NULL, &spec, left, 3, center, 2, right, 2) == -1,
+          "bar_layout: NULL layout rejected");
+}
+
+static void test_bar_autohide(void) {
+    BarAutohide ah;
+
+    bar_autohide_init(&ah, true);
+    CHECK(ah.enabled && !ah.hidden && ah.hide_at == 0,
+          "autohide: enabled bar starts visible with no timer");
+
+    bar_autohide_arm(&ah, 1000, 500);
+    CHECK(ah.hide_at == 1500, "autohide: arm sets deadline now+delay");
+    bar_autohide_arm(&ah, 1200, 500);
+    CHECK(ah.hide_at == 1500, "autohide: arm does not extend an armed timer");
+    bar_autohide_on_motion(&ah, 1100);
+    CHECK(ah.hide_at == 0, "autohide: motion cancels pending hide");
+    bar_autohide_on_enter(&ah, 1200);
+    CHECK(ah.hide_at == 0 && !ah.hidden, "autohide: enter cancels hide");
+
+    bar_autohide_on_leave(&ah, 2000, 500, false);
+    CHECK(ah.hide_at == 2500, "autohide: leave arms hide timer");
+    CHECK(!bar_autohide_should_hide(&ah, 2499, false, false),
+          "autohide: not hidden before deadline");
+    CHECK(!bar_autohide_should_hide(&ah, 2500, true, false),
+          "autohide: open drop-down suppresses hide");
+    CHECK(!bar_autohide_should_hide(&ah, 2500, false, true),
+          "autohide: pointer in drop-down suppresses hide");
+    CHECK(bar_autohide_should_hide(&ah, 2500, false, false),
+          "autohide: hides at deadline when clear");
+    bar_autohide_on_motion(&ah, 2500); /* reconcile timer before next scenario */
+
+    bar_autohide_on_leave(&ah, 3000, 500, true);
+    CHECK(ah.hide_at == 0, "autohide: leave into drop-down does not arm");
+    bar_autohide_arm_if_idle(&ah, 3000, 500, true, false, false);
+    CHECK(ah.hide_at == 0, "autohide: arm_if_idle skips when pointer on bar");
+    bar_autohide_arm_if_idle(&ah, 3000, 500, false, true, false);
+    CHECK(ah.hide_at == 0, "autohide: arm_if_idle skips pointer in dropdown");
+    bar_autohide_arm_if_idle(&ah, 3000, 500, false, false, true);
+    CHECK(ah.hide_at == 0, "autohide: arm_if_idle skips while dropdown open");
+    bar_autohide_arm_if_idle(&ah, 3000, 500, false, false, false);
+    CHECK(ah.hide_at == 3500, "autohide: arm_if_idle arms when idle");
+
+    bar_autohide_hide(&ah);
+    CHECK(ah.hidden && ah.hide_at == 0, "autohide: hide clears timer");
+    bar_autohide_on_leave(&ah, 4000, 500, false);
+    CHECK(ah.hide_at == 0, "autohide: hidden bar does not arm on leave");
+    bar_autohide_arm(&ah, 4000, 500);
+    CHECK(ah.hide_at == 0, "autohide: hidden bar cannot arm");
+    bar_autohide_on_enter(&ah, 4100);
+    CHECK(!ah.hidden, "autohide: enter shows hidden bar");
+
+    bar_autohide_init(&ah, false);
+    bar_autohide_arm(&ah, 5000, 500);
+    CHECK(ah.hide_at == 0, "autohide: disabled bar ignores arm");
+    bar_autohide_on_leave(&ah, 5000, 500, false);
+    CHECK(ah.hide_at == 0 && !bar_autohide_should_hide(&ah, 6000, false, false),
+          "autohide: disabled bar never hides");
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(void) {
@@ -1062,6 +1272,9 @@ int main(void) {
     test_bar_center_start();
     test_bar_border_layout();
     test_bar_autohide_allowed();
+    test_statebus();
+    test_bar_layout();
+    test_bar_autohide();
     test_widget_contract();
     test_render_icon_fit();
     test_icon_lookup_sizes();

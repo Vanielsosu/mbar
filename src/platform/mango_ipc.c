@@ -31,7 +31,7 @@ static bool ipc_connect(Ipc *ipc) {
         close(ipc->fd);
         ipc->fd = -1;
     }
-    ipc->fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    ipc->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (ipc->fd < 0) return false;
     struct sockaddr_un addr = {0};
     addr.sun_family = AF_UNIX;
@@ -210,7 +210,7 @@ IpcWatch *ipc_watch_new(const char *stream) {
     if (!path || !*path) return NULL;
     IpcWatch *w = calloc(1, sizeof(*w));
     if (!w) return NULL;
-    w->fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    w->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (w->fd < 0) { free(w); return NULL; }
     struct sockaddr_un addr = {0};
     addr.sun_family = AF_UNIX;

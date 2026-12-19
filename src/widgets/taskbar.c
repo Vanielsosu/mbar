@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "core/statebus.h"
 #include "capture.h"
@@ -53,6 +54,7 @@ typedef struct {
     /* Preview-on-hover state (see tb_hover_* / tb_tick). */
     int preview_hover;   /* 1 = open the preview menu when hovering a button */
     int preview_delay_ms;
+    int preview_autohide_delay_ms;
     int hover_client_id;
     long long hover_at;
     int hover_btn;       /* index among matched buttons under the pointer, -1 */
@@ -64,14 +66,7 @@ static const char *client_title(const IpcClient *c) {
 
 /* Case-insensitive string equality (keeps the header set unchanged). */
 static bool str_ieq(const char *a, const char *b) {
-    while (*a && *b) {
-        char ca = *a, cb = *b;
-        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
-        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
-        if (ca != cb) return false;
-        a++; b++;
-    }
-    return *a == '\0' && *b == '\0';
+    return strcasecmp(a, b) == 0;
 }
 
 /* True when the client belongs to this taskbar's client set. Modes:
@@ -278,6 +273,35 @@ static int button_index_at(TaskbarData *d, Widget *w, int x) {
     return -1;
 }
 
+/* Bar-space left edge of the matched button for `client_id` (falls back to
+ * w->x if the client is not currently matched). */
+static int button_x_of(TaskbarData *d, Widget *w, int client_id) {
+    Bar *bar = w->bar;
+    const BarState *st = bar_state(bar);
+    int bx = 0;
+    for (int i = 0; i < st->client_count; i++) {
+        const IpcClient *c = &st->clients[i];
+        if (!client_matches(d, bar, c)) continue;
+        if (c->id == client_id) return w->x + bx;
+        bx += button_width(d, w, c) + d->spacing;
+    }
+    return w->x;
+}
+
+/* Close any currently open drop-down and open the preview for `client_id`
+ * anchored beneath its button. */
+static void tb_open_preview(Widget *w, int client_id) {
+    TaskbarData *d = w->data;
+    Bar *bar = w->bar;
+    if (!find_client(bar, client_id)) return;
+    int anchor_x = button_x_of(d, w, client_id);
+    if (bar_dropdown_is_open(bar)) bar_dropdown_close(bar);
+    dd_clear_preview(d);
+    d->dd_client_id = client_id;
+    bar_dropdown_open_at(bar, w, anchor_x);
+    bar_dropdown_set_autohide_delay(bar, d->preview_autohide_delay_ms);
+}
+
 static void tb_dropdown_size(Widget *w, int *width, int *height) {
     TaskbarData *d = w->data;
     const IpcClient *c = find_client(w->bar, d->dd_client_id);
@@ -372,10 +396,10 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
                       "#8a8a8a", false);
     }
 
-    /* Close / Hide buttons at the bottom. */
+    /* Close / Hide (or Restore) buttons at the bottom. */
     int by = height - DD_PAD - DD_BTN_H;
     int bw = (width - 2 * DD_PAD - 8) / 2;
-    const char *labels[2] = {"Close", "Hide"};
+    const char *labels[2] = {"Close", (c && c->is_minimized) ? "Restore" : "Hide"};
     const char *colors[2] = {"#e06c75", "#83e0f2"};
     for (int i = 0; i < 2; i++) {
         int bx = px + i * (bw + 8);
@@ -419,7 +443,8 @@ static bool tb_dropdown_click(Widget *w, uint32_t button, int x, int y) {
             snprintf(cmd, sizeof(cmd), "killclient client,%d", c->id);
             backend_dispatch(bar_backend(bar), cmd);
         } else if (x >= DD_PAD + bw + 8 && x < DD_PAD + 2 * bw + 8) {
-            snprintf(cmd, sizeof(cmd), "minimized client,%d", c->id);
+            snprintf(cmd, sizeof(cmd), "%s client,%d",
+                     c->is_minimized ? "restore_minimized" : "minimized", c->id);
             backend_dispatch(bar_backend(bar), cmd);
         }
         dd_clear_preview(d);
@@ -449,6 +474,8 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
     if (!c) return false;
 
     if (button == BTN_LEFT) {
+        if (bar_dropdown_is_open(bar) && bar_dropdown_owner(bar) == w)
+            bar_dropdown_close(bar);
         char cmd[80];
         /* If the client lives on another monitor, focus that output
          * first so the compositor focuses the right screen. Failure is
@@ -472,8 +499,11 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
     }
 
     if (button == BTN_MIDDLE) {
+        if (bar_dropdown_is_open(bar) && bar_dropdown_owner(bar) == w)
+            bar_dropdown_close(bar);
         char cmd[80];
-        snprintf(cmd, sizeof(cmd), "minimized client,%d", c->id);
+        snprintf(cmd, sizeof(cmd), "%s client,%d",
+                 c->is_minimized ? "restore_minimized" : "minimized", c->id);
         backend_dispatch(bar_backend(bar), cmd);
         return true;
     }
@@ -488,31 +518,79 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
         bar_dropdown_close(bar);
         return true;
     }
-    dd_clear_preview(d);
-    d->dd_client_id = c->id;
-    bar_dropdown_toggle(bar, w);
+    tb_open_preview(w, c->id);
     return true;
+}
+
+/* Cursor-priority preview tracking shared by tb_hover_enter and tb_motion:
+ * - If a preview is already open for another window, immediately close it and
+ *   open the preview for the window under the cursor.
+ * - If the cursor returns to the already-previewed window, cancel any pending
+ *   autohide close.
+ * - If no preview is open yet and hover-preview is enabled, arm the open timer
+ *   for the window under the cursor (or open immediately when delay == 0). */
+static void tb_update_hover_preview(Widget *w, int x) {
+    TaskbarData *d = w->data;
+    Bar *bar = w->bar;
+    const IpcClient *c = button_at(d, w, x);
+    bool dd_ours = bar_dropdown_is_open(bar) && bar_dropdown_owner(bar) == w;
+
+    if (!c) {
+        d->hover_client_id = 0;
+        d->hover_at = 0;
+        w->next_tick = 0;
+        if (dd_ours)
+            bar_dropdown_defer_close(bar, d->preview_autohide_delay_ms);
+        return;
+    }
+
+    if (dd_ours) {
+        if (d->dd_client_id == c->id) {
+            bar_dropdown_cancel_close(bar);
+            d->hover_client_id = 0;
+            d->hover_at = 0;
+            w->next_tick = 0;
+            return;
+        }
+        /* Cursor moved to a different window while a preview is open:
+         * close the old preview and open the new one immediately. */
+        d->hover_client_id = 0;
+        d->hover_at = 0;
+        w->next_tick = 0;
+        tb_open_preview(w, c->id);
+        return;
+    }
+
+    if (!d->preview_hover) return;
+    if (d->hover_client_id == c->id) return;
+    if (d->preview_delay_ms <= 0) {
+        d->hover_client_id = 0;
+        d->hover_at = 0;
+        w->next_tick = 0;
+        tb_open_preview(w, c->id);
+        return;
+    }
+    d->hover_client_id = c->id;
+    d->hover_at = render_now_ms() + d->preview_delay_ms;
+    w->next_tick = d->hover_at;
 }
 
 static void tb_motion(Widget *w, int x, int y) {
     (void)y;
     TaskbarData *d = w->data;
     int idx = button_index_at(d, w, x);
-    if (idx == d->hover_btn) return;
-    d->hover_btn = idx;
-    bar_redraw(w->bar);
+    if (idx != d->hover_btn) {
+        d->hover_btn = idx;
+        bar_redraw(w->bar);
+    }
+    tb_update_hover_preview(w, x);
 }
 
 static void tb_hover_enter(Widget *w, int x, int y) {
     (void)y;
     TaskbarData *d = w->data;
     d->hover_btn = -1; /* tb_motion() follows and sets the real index */
-    if (!d->preview_hover) return;
-    const IpcClient *c = button_at(d, w, x);
-    if (!c) return;
-    d->hover_client_id = c->id;
-    d->hover_at = render_now_ms() + d->preview_delay_ms;
-    w->next_tick = d->hover_at;
+    tb_update_hover_preview(w, x);
 }
 
 static void tb_hover_leave(Widget *w) {
@@ -523,10 +601,10 @@ static void tb_hover_leave(Widget *w) {
     }
     d->hover_client_id = 0;
     d->hover_at = 0;
-    if (!d->preview_hover) return;
+    w->next_tick = 0;
     /* Give the pointer time to travel from the button into the menu. */
     if (bar_dropdown_is_open(w->bar) && bar_dropdown_owner(w->bar) == w)
-        bar_dropdown_defer_close(w->bar, 300);
+        bar_dropdown_defer_close(w->bar, d->preview_autohide_delay_ms);
 }
 
 static void tb_tick(Widget *w, long long now_ms) {
@@ -543,10 +621,7 @@ static void tb_tick(Widget *w, long long now_ms) {
     if (bar_dropdown_is_open(w->bar) && bar_dropdown_owner(w->bar) == w &&
         d->dd_client_id == id)
         return;
-    if (bar_dropdown_is_open(w->bar)) bar_dropdown_close(w->bar);
-    dd_clear_preview(d);
-    d->dd_client_id = id;
-    bar_dropdown_toggle(w->bar, w);
+    tb_open_preview(w, id);
 }
 
 static void tb_dropdown_close(Widget *w) {
@@ -597,6 +672,13 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     d->preview_hover = (str_ieq(preview, "hover") || str_ieq(preview, "hover-open"));
     d->preview_delay_ms = widget_opt_int(cfg, "taskbar", "preview_delay_ms", 350);
     if (d->preview_delay_ms < 0) d->preview_delay_ms = 0;
+    if (config_widget_opt(cfg, "taskbar", "preview-autohide-delay"))
+        d->preview_autohide_delay_ms = widget_opt_int(cfg, "taskbar", "preview-autohide-delay", 300);
+    else if (config_widget_opt(cfg, "taskbar", "preview_autohide_delay_ms"))
+        d->preview_autohide_delay_ms = widget_opt_int(cfg, "taskbar", "preview_autohide_delay_ms", 300);
+    else
+        d->preview_autohide_delay_ms = widget_opt_int(cfg, "taskbar", "preview_autohide_delay", 300);
+    if (d->preview_autohide_delay_ms < 0) d->preview_autohide_delay_ms = 0;
     snprintf(d->bg, sizeof(d->bg), "%s",
              widget_opt_str(cfg, "taskbar", "bg", "#3a3a3aff"));
     snprintf(d->active_bg, sizeof(d->active_bg), "%s",
@@ -640,6 +722,7 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
         .hover_leave = tb_hover_leave,
         .tick = tb_tick,
         .destroy = tb_destroy,
+        .multi_item_dropdown = true,
         .topics = STATEBUS_TOPIC_CLIENTS,
     };
     w->ops = &ops;

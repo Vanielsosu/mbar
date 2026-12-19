@@ -447,9 +447,11 @@ cairo_surface_t *tray_item_icon_at(TrayItem *it, int size) {
             for (int e = 0; e < 2 && !it->icon; e++) {
                 snprintf(path, sizeof(path), "%s/%s.%s",
                          it->icon_theme_path, it->icon_name, exts[e]);
-                if (access(path, R_OK) == 0)
+                if (access(path, R_OK) == 0) {
                     it->icon = render_image_load(path, size, size,
                                                  RENDER_MODE_FIT);
+                    if (it->icon) it->icon_owned = true;
+                }
             }
         }
     }

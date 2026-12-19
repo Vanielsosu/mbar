@@ -117,6 +117,68 @@ static inline bool bar_autohide_allowed(bool dropdown_open,
     return !dropdown_open && !pointer_in_dropdown;
 }
 
+/* Scaled window rectangle inside a tag preview minimap. Pure so tests can
+ * cover geometry scaling without Wayland. */
+typedef struct {
+    int x, y, w, h;
+} TagPreviewRect;
+
+static inline TagPreviewRect tag_preview_map_rect(int mon_x, int mon_y,
+                                                  int mon_w, int mon_h,
+                                                  int cx, int cy,
+                                                  int cw, int ch,
+                                                  int map_x, int map_y,
+                                                  int map_w, int map_h) {
+    TagPreviewRect r = {map_x, map_y, 0, 0};
+    if (map_w <= 0 || map_h <= 0 || cw <= 0 || ch <= 0) return r;
+    if (mon_w <= 0) mon_w = 1920;
+    if (mon_h <= 0) mon_h = 1080;
+
+    double sx = (double)map_w / (double)mon_w;
+    double sy = (double)map_h / (double)mon_h;
+    double rx0 = (double)(cx - mon_x) * sx;
+    double ry0 = (double)(cy - mon_y) * sy;
+    double rx1 = (double)(cx - mon_x + cw) * sx;
+    double ry1 = (double)(cy - mon_y + ch) * sy;
+
+    if (rx0 < 0.0) rx0 = 0.0;
+    if (ry0 < 0.0) ry0 = 0.0;
+    if (rx1 > (double)map_w) rx1 = (double)map_w;
+    if (ry1 > (double)map_h) ry1 = (double)map_h;
+    if (rx0 > (double)map_w) rx0 = (double)map_w;
+    if (ry0 > (double)map_h) ry0 = (double)map_h;
+
+    int x0 = (int)(rx0 + 0.5);
+    int y0 = (int)(ry0 + 0.5);
+    int x1 = (int)(rx1 + 0.5);
+    int y1 = (int)(ry1 + 0.5);
+    int rw = x1 - x0;
+    int rh = y1 - y0;
+
+    /* Inset by 1px on each side so adjacent tiled windows stay distinct. */
+    if (rw > 4) { x0 += 1; rw -= 2; }
+    if (rh > 4) { y0 += 1; rh -= 2; }
+
+    int min_w = map_w < 12 ? map_w : 12;
+    int min_h = map_h < 12 ? map_h : 12;
+    if (rw < min_w) {
+        rw = min_w;
+        if (x0 + rw > map_w) x0 = map_w - rw;
+        if (x0 < 0) x0 = 0;
+    }
+    if (rh < min_h) {
+        rh = min_h;
+        if (y0 + rh > map_h) y0 = map_h - rh;
+        if (y0 < 0) y0 = 0;
+    }
+
+    r.x = map_x + x0;
+    r.y = map_y + y0;
+    r.w = rw;
+    r.h = rh;
+    return r;
+}
+
 /* True when an autohide bar should hide at `now` (not hidden, autohide armed
  * and due, no open drop-down, pointer not inside the drop-down). */
 bool bar_should_autohide(const Bar *bar, long long now);
@@ -126,6 +188,100 @@ bool bar_should_autohide(const Bar *bar, long long now);
  * values for scrolling down, so the sign is inverted. */
 static inline int bar_scroll_delta(int32_t wayland_value) {
     return -wayland_value;
+}
+
+/* Map a physical surface point (sx, sy) into logical bar coordinates (lx, ly).
+ * Vertical bars ("left"/"right") rotate logical horizontal space 90 degrees
+ * clockwise onto the vertical surface (translate(surface_w, 0) + rotate(+pi/2)),
+ * so lx runs top-to-bottom (sy) and ly runs right-to-left (surface_w - 1 - sx). */
+static inline void bar_surface_to_logical(bool vertical, int surface_w,
+                                          int sx, int sy, int *lx, int *ly) {
+    if (!vertical) {
+        if (lx) *lx = sx;
+        if (ly) *ly = sy;
+        return;
+    }
+    int y = surface_w - 1 - sx;
+    if (y < 0) y = 0;
+    if (surface_w > 0 && y >= surface_w) y = surface_w - 1;
+    if (lx) *lx = sy;
+    if (ly) *ly = y;
+}
+
+/* Map a logical bar damage rectangle (lx, ly, lw, lh) back into physical
+ * surface coordinates for wl_surface_damage_buffer(). */
+static inline void bar_logical_to_surface_rect(bool vertical, int surface_w,
+                                               int lx, int ly, int lw, int lh,
+                                               int *sx, int *sy,
+                                               int *sw, int *sh) {
+    if (!vertical) {
+        if (sx) *sx = lx;
+        if (sy) *sy = ly;
+        if (sw) *sw = lw;
+        if (sh) *sh = lh;
+        return;
+    }
+    if (sx) *sx = surface_w - (ly + lh);
+    if (sy) *sy = lx;
+    if (sw) *sw = lh;
+    if (sh) *sh = lw;
+}
+
+/* Autohide off-screen margin for a hidden bar of thickness `thick`. Keeps a
+ * 3px (or 1px for tiny bars) transparent input sliver at the anchored edge. */
+static inline void bar_autohide_hidden_margin(const char *position, int thick,
+                                              int *margin_x, int *margin_y) {
+    int sliver = thick > 4 ? 3 : 1;
+    int offset = -(thick - sliver);
+    if (bar_position_is_vertical(position)) {
+        if (margin_x) *margin_x = offset;
+        if (margin_y) *margin_y = 0;
+    } else {
+        if (margin_x) *margin_x = 0;
+        if (margin_y) *margin_y = offset;
+    }
+}
+
+/* Drop-down popup placement computed purely from bar position, bar surface
+ * size, logical anchor along the bar, and requested popup dimensions. */
+typedef struct {
+    bool anchor_top;
+    int anchor_x;    /* 0 = left, 1 = right */
+    int margin_x;
+    int margin_y;
+    int w, h;        /* clamped popup dimensions; 0 when invalid */
+} BarDropdownPlace;
+
+static inline BarDropdownPlace bar_dropdown_place(const char *position,
+                                                  int bar_w, int bar_h,
+                                                  int anchor_pos,
+                                                  int dd_w, int dd_h) {
+    BarDropdownPlace p = {0};
+    if (dd_w <= 0 || dd_h <= 0 || bar_w <= 0 || bar_h <= 0) return p;
+    if (bar_position_is_vertical(position)) {
+        int h = dd_h > bar_h ? bar_h : dd_h;
+        int py = anchor_pos;
+        if (py + h > bar_h - 4) py = bar_h - h - 4;
+        if (py < 4) py = 4;
+        p.anchor_top = true;
+        p.anchor_x = (position && strcmp(position, "right") == 0) ? 1 : 0;
+        p.margin_x = 2;
+        p.margin_y = py;
+        p.w = dd_w;
+        p.h = h;
+        return p;
+    }
+    int w = dd_w > bar_w ? bar_w : dd_w;
+    int px = anchor_pos;
+    if (px + w > bar_w - 4) px = bar_w - w - 4;
+    if (px < 4) px = 4;
+    p.anchor_top = !(position && strcmp(position, "bottom") == 0);
+    p.anchor_x = 0;
+    p.margin_x = px;
+    p.margin_y = 2;
+    p.w = w;
+    p.h = dd_h;
+    return p;
 }
 
 void bar_redraw(Bar *bar);
@@ -152,11 +308,14 @@ struct Widget **bar_widgets(Bar *bar, int *count);
 
 /* Drop-down support: open/close the bar's popup surface for a widget. */
 void bar_dropdown_toggle(Bar *bar, Widget *owner);
+void bar_dropdown_open_at(Bar *bar, Widget *owner, int anchor_x);
 void bar_dropdown_close(Bar *bar);
 bool bar_dropdown_is_open(Bar *bar);
 Widget *bar_dropdown_owner(Bar *bar);
 int bar_dropdown_width(Bar *bar);
 int bar_dropdown_height(Bar *bar);
 void bar_dropdown_defer_close(Bar *bar, int delay_ms);
+void bar_dropdown_cancel_close(Bar *bar);
+void bar_dropdown_set_autohide_delay(Bar *bar, int delay_ms);
 
 #endif

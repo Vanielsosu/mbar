@@ -8,6 +8,7 @@
 #include "bar_internal.h"
 
 #include <linux/input.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,10 +87,22 @@ static void bar_subscribe(Bar *bar) {
 /* Layout + rendering                                                  */
 /* ------------------------------------------------------------------ */
 
+static bool bar_is_vertical(const Bar *bar) {
+    return bar && bar_position_is_vertical(bar->bcfg.position);
+}
+
+static int bar_len(const Bar *bar) {
+    return bar_is_vertical(bar) ? bar->height : bar->width;
+}
+
+static int bar_thick(const Bar *bar) {
+    return bar_is_vertical(bar) ? bar->width : bar->height;
+}
+
 static void bar_compute_layout(Bar *bar) {
     BarLayoutSpec spec = {
-        .width = bar->width,
-        .height = bar->height,
+        .width = bar_len(bar),
+        .height = bar_thick(bar),
         .padding = bar->bcfg.padding,
         .spacing = bar->bcfg.spacing,
     };
@@ -115,10 +128,11 @@ static void bar_draw_hover_pill(Bar *bar, Widget *w) {
     cairo_set_source_rgba(bar->cr, hr, hg, hb, ha);
     int rad = bar->bcfg.hover_radius;
     if (rad < 0) rad = 0;
+    int thick = bar_thick(bar);
     int hx = w->x + bar->bcfg.hover_margin_x;
     int hy = bar->bcfg.hover_margin_y;
     int hw = w->width - 2 * bar->bcfg.hover_margin_x;
-    int hh = bar->height - 2 * bar->bcfg.hover_margin_y;
+    int hh = thick - 2 * bar->bcfg.hover_margin_y;
     if (hx < w->x) hx = w->x;
     if (hw < 1) hw = 1;
     if (hx + hw > w->x + w->width) hw = w->x + w->width - hx;
@@ -128,7 +142,7 @@ static void bar_draw_hover_pill(Bar *bar, Widget *w) {
 }
 
 static void bar_draw_borders_region(Bar *bar, int x, int w) {
-    BarBorderLayout bl = bar_border_layout(bar->height, bar->bcfg.border_top,
+    BarBorderLayout bl = bar_border_layout(bar_thick(bar), bar->bcfg.border_top,
                                            bar->bcfg.border_bottom,
                                            bar->bcfg.border_width);
     if (!bl.top && !bl.bottom) return;
@@ -174,20 +188,33 @@ static void bar_draw_content(Bar *bar) {
 
     bar_fill_background(bar, 0, 0, bar->width, bar->height);
 
+    bool vert = bar_is_vertical(bar);
+    int len = bar_len(bar);
+    int thick = bar_thick(bar);
+
+    cairo_save(bar->cr);
+    if (vert) {
+        cairo_translate(bar->cr, (double)bar->width, 0.0);
+        cairo_rotate(bar->cr, M_PI / 2.0);
+        if (bar->layout) pango_cairo_update_layout(bar->cr, bar->layout);
+    }
+
     for (int i = 0; i < bar->nwidgets; i++) {
         Widget *w = bar->widgets[i];
-        w->height = bar->height;
+        w->height = thick;
         bar_draw_hover_pill(bar, w);
         if (w->ops->draw) {
             cairo_save(bar->cr);
-            cairo_rectangle(bar->cr, w->x, 0, w->width, bar->height);
+            cairo_rectangle(bar->cr, w->x, 0, w->width, thick);
             cairo_clip(bar->cr);
-            w->ops->draw(w, bar->cr, w->x, 0, bar->height);
+            w->ops->draw(w, bar->cr, w->x, 0, thick);
             cairo_restore(bar->cr);
         }
     }
 
-    bar_draw_borders_region(bar, 0, bar->width);
+    bar_draw_borders_region(bar, 0, len);
+    cairo_restore(bar->cr);
+    if (vert && bar->layout) pango_cairo_update_layout(bar->cr, bar->layout);
 }
 
 /* Repaint only the widgets subscribed to the dirty topics. Returns false when
@@ -200,14 +227,25 @@ bool bar_draw_topics(Bar *bar) {
     if (bar->ah.hidden) return false; /* hidden bar: full redraw is a cheap clear */
     if (bar->dd.open) return false; /* keep popup/anchor visuals consistent */
 
+    bool vert = bar_is_vertical(bar);
+    int len = bar_len(bar);
+    int thick = bar_thick(bar);
+
     /* Geometry check first: any subscribed widget that changed width moves
      * its neighbours, so the whole bar must be laid out again. */
     for (int i = 0; i < bar->nwidgets; i++) {
         Widget *w = bar->widgets[i];
         if (!(w->ops->topics & bar->dirty_topics)) continue;
-        int mw = w->ops->measure ? w->ops->measure(w, bar->height) : 0;
+        int mw = w->ops->measure ? w->ops->measure(w, thick) : 0;
         if (mw < w->width_min) mw = w->width_min;
         if (mw != w->width) return false;
+    }
+
+    cairo_save(bar->cr);
+    if (vert) {
+        cairo_translate(bar->cr, (double)bar->width, 0.0);
+        cairo_rotate(bar->cr, M_PI / 2.0);
+        if (bar->layout) pango_cairo_update_layout(bar->cr, bar->layout);
     }
 
     int dx0 = -1, dx1 = -1;
@@ -217,7 +255,7 @@ bool bar_draw_topics(Bar *bar) {
         int rx = w->x;
         int rw = w->width;
         if (rx < 0) { rw += rx; rx = 0; }
-        if (rx + rw > bar->width) rw = bar->width - rx;
+        if (rx + rw > len) rw = len - rx;
         if (rw <= 0) continue;
         if (dx1 < 0) { dx0 = rx; dx1 = rx + rw; }
         else {
@@ -228,41 +266,48 @@ bool bar_draw_topics(Bar *bar) {
         cairo_save(bar->cr);
         cairo_set_operator(bar->cr, CAIRO_OPERATOR_SOURCE);
         cairo_set_source_rgba(bar->cr, 0, 0, 0, 0);
-        cairo_rectangle(bar->cr, rx, 0, rw, bar->height);
+        cairo_rectangle(bar->cr, rx, 0, rw, thick);
         cairo_fill(bar->cr);
         cairo_set_operator(bar->cr, CAIRO_OPERATOR_OVER);
-        bar_fill_background(bar, rx, 0, rw, bar->height);
+        bar_fill_background(bar, rx, 0, rw, thick);
         cairo_restore(bar->cr);
 
         bar_draw_hover_pill(bar, w);
         if (w->ops->draw) {
             cairo_save(bar->cr);
-            cairo_rectangle(bar->cr, rx, 0, rw, bar->height);
+            cairo_rectangle(bar->cr, rx, 0, rw, thick);
             cairo_clip(bar->cr);
-            w->ops->draw(w, bar->cr, w->x, 0, bar->height);
+            w->ops->draw(w, bar->cr, w->x, 0, thick);
             cairo_restore(bar->cr);
         }
         bar_draw_borders_region(bar, rx, rw);
     }
+
+    cairo_restore(bar->cr);
+    if (vert && bar->layout) pango_cairo_update_layout(bar->cr, bar->layout);
+
     if (dx1 < 0) return true;
-    bar->dmg_x = dx0;
-    bar->dmg_y = 0;
-    bar->dmg_w = dx1 - dx0;
-    bar->dmg_h = bar->height;
+    bar_logical_to_surface_rect(vert, bar->width, dx0, 0, dx1 - dx0, thick,
+                                &bar->dmg_x, &bar->dmg_y,
+                                &bar->dmg_w, &bar->dmg_h);
     return true;
 }
 
-static void bar_blit_damage(Bar *bar, int x, int y, int w, int h) {
+static bool bar_blit_damage(Bar *bar, int x, int y, int w, int h) {
     void *pixels = NULL;
     int32_t stride = 0;
     struct wl_buffer *buf = wayland_surface_acquire(bar->surface,
             (uint32_t)bar->width, (uint32_t)bar->height, &pixels, &stride);
-    if (!buf || !pixels) return;
+    if (!buf || !pixels) return false;
     unsigned char *src = cairo_image_surface_get_data(bar->cs);
     int src_stride = cairo_image_surface_get_stride(bar->cs);
-    for (int row = 0; row < bar->height; row++)
-        memcpy((unsigned char *)pixels + (size_t)row * stride,
-               src + (size_t)row * src_stride, (size_t)bar->width * 4);
+    if (stride == src_stride && stride == bar->width * 4) {
+        memcpy(pixels, src, (size_t)bar->height * (size_t)stride);
+    } else {
+        for (int row = 0; row < bar->height; row++)
+            memcpy((unsigned char *)pixels + (size_t)row * stride,
+                   src + (size_t)row * src_stride, (size_t)bar->width * 4);
+    }
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > bar->width) w = bar->width - x;
@@ -272,6 +317,7 @@ static void bar_blit_damage(Bar *bar, int x, int y, int w, int h) {
     else
         wayland_surface_commit(bar->surface, buf);
     bar->dirty = false;
+    return true;
 }
 
 void bar_render_if_dirty(Bar *bar) {
@@ -282,14 +328,18 @@ void bar_render_if_dirty(Bar *bar) {
     }
     if (full) bar_draw_content(bar);
     cairo_surface_flush(bar->cs);
+    bool committed;
     if (!full && bar->dmg_w > 0 && bar->dmg_h > 0) {
-        bar_blit_damage(bar, bar->dmg_x, bar->dmg_y, bar->dmg_w, bar->dmg_h);
+        committed = bar_blit_damage(bar, bar->dmg_x, bar->dmg_y,
+                                    bar->dmg_w, bar->dmg_h);
     } else {
-        bar_blit_damage(bar, 0, 0, bar->width, bar->height);
+        committed = bar_blit_damage(bar, 0, 0, bar->width, bar->height);
     }
-    bar->dirty = false;
-    bar->dirty_all = false;
-    bar->dirty_topics = 0;
+    if (committed) {
+        bar->dirty = false;
+        bar->dirty_all = false;
+        bar->dirty_topics = 0;
+    }
     /* Repaint an open drop-down in the same frame as the bar so interactive
      * widgets (calendar navigation, sysmon, notification list) update at the
      * speed of the click instead of the bar refresh interval. */
@@ -331,24 +381,29 @@ static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
                        int32_t x, int32_t y, void *ud) {
     (void)s;
     Bar *bar = ud;
+    int lx = 0, ly = 0;
+    bar_surface_to_logical(bar_is_vertical(bar), bar->width, x, y, &lx, &ly);
     /* Keep the pointer position fresh even for release events. */
     bar->ptr_inside = true;
-    bar->ptr_x = x;
-    bar->ptr_y = y;
+    bar->ptr_x = lx;
+    bar->ptr_y = ly;
     bar_autohide_on_motion(&bar->ah, render_now_ms());
     if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
     /* Clicking the owner widget toggles its drop-down; any other bar click
      * closes an open drop-down first. */
     for (int i = 0; i < bar->nwidgets; i++) {
         Widget *w = bar->widgets[i];
-        if (x >= w->x && x < w->x + w->width) {
+        if (lx >= w->x && lx < w->x + w->width) {
             if (bar->dd.open && bar->dd.owner == w) {
+                if (!w->ops->multi_item_dropdown) {
+                    bar_dropdown_close(bar);
+                    return;
+                }
+            } else if (bar->dd.open) {
                 bar_dropdown_close(bar);
-                return;
             }
-            if (bar->dd.open) bar_dropdown_close(bar);
             /* Widget ops receive coordinates local to the widget. */
-            if (w->ops->click) w->ops->click(w, button, x - w->x, y);
+            if (w->ops->click) w->ops->click(w, button, lx - w->x, ly);
             return;
         }
     }
@@ -358,14 +413,16 @@ static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
 static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
     (void)s;
     Bar *bar = ud;
+    int lx = 0, ly = 0;
+    bar_surface_to_logical(bar_is_vertical(bar), bar->width, x, y, &lx, &ly);
     bar_autohide_on_motion(&bar->ah, render_now_ms());
     bar->ptr_inside = true;
-    bar->ptr_x = x;
-    bar->ptr_y = y;
+    bar->ptr_x = lx;
+    bar->ptr_y = ly;
     /* Track which widget the pointer is over and notify widgets on changes,
      * so a widget can open its drop-down on hover (taskbar preview) and
      * repaint a hover highlight. */
-    Widget *hit = widget_at(bar, x);
+    Widget *hit = widget_at(bar, lx);
     if (hit != bar->hover) {
         if (bar->hover) {
             bar->hover->hovered = false;
@@ -376,13 +433,13 @@ static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
         if (hit) {
             hit->hovered = true;
             if (hit->ops->hover_enter)
-                hit->ops->hover_enter(hit, x - hit->x, y);
+                hit->ops->hover_enter(hit, lx - hit->x, ly);
         }
         bar->dirty = true;
         bar->dirty_all = true;
     }
     /* Every motion inside the widget, with widget-local coordinates. */
-    if (hit && hit->ops->motion) hit->ops->motion(hit, x - hit->x, y);
+    if (hit && hit->ops->motion) hit->ops->motion(hit, lx - hit->x, ly);
 }
 
 static void bar_axis(WlSurface *s, int32_t axis, int32_t value, void *ud) {
@@ -403,9 +460,10 @@ static void bar_enter(WlSurface *s, void *ud) {
     /* The pointer is on the bar again: do not hide underneath it. */
     bar_autohide_on_enter(&bar->ah, render_now_ms());
     if (was_hidden) {
+        int thick = bar_cfg_thickness(&bar->bcfg);
         wayland_surface_set_margin(bar->surface, 0, 0);
         wayland_surface_set_exclusive(bar->surface,
-                bar->bcfg.exclusive ? bar->bcfg.height : 0);
+                bar->bcfg.exclusive ? thick : 0);
         bar->dirty = true;
         bar->dirty_all = true;
     }
@@ -492,15 +550,21 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
     else if (strcmp(bcfg->layer, "overlay") == 0) layer = 3;
     else if (strcmp(bcfg->layer, "background") == 0) layer = 0;
 
+    bool vertical = bar_position_is_vertical(bcfg->position);
+    bool anchor_right = strcmp(bcfg->position, "right") == 0;
+    int thick = bar_cfg_thickness(bcfg);
+
     WlSurfaceCfg sc = {
         .ns = "mbar",
         .output = output,
         .layer = layer,
-        .anchor_top = (strcmp(bcfg->position, "bottom") != 0),
-        .full_width = true,
-        .width = 0,
-        .height = bcfg->height,
-        .exclusive = bcfg->exclusive ? bcfg->height : 0,
+        .anchor_top = vertical ? true : (strcmp(bcfg->position, "bottom") != 0),
+        .anchor_x = (vertical && anchor_right) ? 1 : 0,
+        .full_width = !vertical,
+        .full_height = vertical,
+        .width = vertical ? thick : 0,
+        .height = vertical ? 0 : thick,
+        .exclusive = bcfg->exclusive ? thick : 0,
         .margin_x = 0,
         .margin_y = 0,
         .keyboard = false,
@@ -665,8 +729,10 @@ void bar_tick(Bar *bar, long long now_ms) {
         /* Keep a 3px *input* sliver at the edge so the pointer can reveal
          * the bar again; the sliver itself is drawn transparent, so the bar
          * is visually fully hidden. */
-        int sliver = bar->bcfg.height > 4 ? 3 : 1;
-        wayland_surface_set_margin(bar->surface, 0, -(bar->bcfg.height - sliver));
+        int thick = bar_cfg_thickness(&bar->bcfg);
+        int mx = 0, my = 0;
+        bar_autohide_hidden_margin(bar->bcfg.position, thick, &mx, &my);
+        wayland_surface_set_margin(bar->surface, mx, my);
         bar->dirty = true;
         bar->dirty_all = true;
     }

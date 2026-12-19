@@ -36,13 +36,15 @@ typedef struct {
     const char *ns;        /* layer-shell namespace */
     const char *output;    /* monitor name, NULL = compositor default */
     int layer;             /* 0=background 1=bottom 2=top 3=overlay */
-    bool anchor_top;       /* anchor top (else bottom) */
-    /* Horizontal anchor for fixed-size surfaces: 0=left, 1=right, 2=center.
-     * Ignored when full_width or height==0. */
+    bool anchor_top;       /* anchor top (else bottom); ignored when full_height */
+    /* Horizontal anchor for fixed-size or full_height surfaces:
+     * 0=left, 1=right, 2=center (center ignored for full_height).
+     * Ignored when full_width or (height==0 && !full_height). */
     int anchor_x;
     bool full_width;       /* anchor left+right, width = output width */
+    bool full_height;      /* anchor top+bottom, height = output height */
     int32_t width;         /* used when !full_width, 0 = ask compositor */
-    int32_t height;        /* 0 = fullscreen (with full_width+anchor both) */
+    int32_t height;        /* used when !full_height; 0 = fullscreen (with full_width) */
     int32_t exclusive;     /* exclusive zone, 0 = none */
     int32_t margin_x;      /* left/right margin */
     int32_t margin_y;      /* top or bottom margin depending on anchor */

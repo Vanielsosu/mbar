@@ -324,7 +324,7 @@ header rebuilds only the objects that actually include it. `.gitignore` ignores
   sources and exercises config parsing/validation/rollback, fixture files in
   `tests/fixtures/` (`config-minimal.toml`, `config-invalid.toml`,
   `config-hover.toml`, `config-many.toml`) and backend NULL safety. Current
-  count: **271 checks**.
+  count: **320 checks**.
 - **Core self-tests** — `tests/core_selftest.c` links `arena.c` and `reactor.c`
   and verifies allocator alignment/growth and reactor timers/fd/prepare hooks;
   **100 checks**.

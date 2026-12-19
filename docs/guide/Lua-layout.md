@@ -4,27 +4,11 @@ Per-tag MangoWM layout switcher: shows the active window layout of the
 current tag and switches layouts on the current tag only through MangoWM's
 `setlayout` IPC command.
 
-## Configuration
 
-```toml
-[bar-1]
-right = ["lua:layout"]
+## Options
 
-[widget.lua.layout]
-layouts = "tile,scroller,monocle,grid,deck,dwindle,fair"
-# monitor = "DP-1"
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `layouts` | `"tile,scroller,monocle,grid,deck,dwindle,fair"` | comma-separated layout names used for click/scroll cycling and the drop-down; names must match MangoWM's `get layouts` (`tile`, `scroller`, `monocle`, `grid`, `deck`, `dwindle`, `fair`, `center_tile`, ...) |
-| `monitor` | focused monitor | monitor name whose active tag is shown; when omitted the monitor MangoWM reports as active (the focused one) is used |
-| `show_icon` | `false` | show the icon of the current layout before the name: `icons/layout-tile.png`, `layout-scroller.png`, `layout-monocle.png`, `layout-grid.png`, `layout-deck.png`, `layout-dwindle.png` or `layout-fair.png` (unknown layouts fall back to `layout.png`) |
-| `icon` | per-layout | pin a fixed icon name instead (e.g. `"layout"`) when `show_icon = true` |
-| `icon_only` | `false` | show only the per-layout icon (no text): `M.text` returns `""`, and the icon is drawn even without `show_icon = true`; click, scroll and the drop-down keep working |
-
-`padding`, `fg`, `icon_size`, `spacing` and `hover_bg` are accepted as host
-options. The module reads no `label` option.
+All options, defaults and shared host options are listed in
+[Widget-Options](Widget-Options.md#layout).
 
 ## Display
 
@@ -32,7 +16,10 @@ The full layout name of the active tag on the selected monitor (e.g.
 `dwindle`, `fair`). MangoWM's `get all-monitors` JSON reports a short symbol
 (`DW`, `F`, `T`, ...), which the module maps to the full name using
 `get layouts`. `?` is shown when the MangoWM query fails or no active tag is
-found.
+found. With `show_icon = true` the current layout's icon is drawn before the
+name (`layout-tile`, `layout-scroller`, `layout-monocle`, `layout-grid`,
+`layout-deck`, `layout-dwindle` or `layout-fair`; unknown layouts fall back to
+`layout`); `icon` pins a fixed icon and `icon_only` shows only the icon.
 
 ## Interactions
 
@@ -65,13 +52,3 @@ The 300 ms tick stays as a fallback. (`panel.watch()` runs its argument through
 - MangoWM with the `get all-monitors`, `get layouts`, `watch all-monitors` and
   `setlayout` IPC commands (verified against MangoWM 0.19.14).
 - No external tools.
-
-## Example
-
-```toml
-[bar-1]
-left = ["taglist", "lua:layout"]
-
-[widget.lua.layout]
-layouts = "tile,center_tile,scroller,monocle,grid,deck,dwindle,fair"
-```

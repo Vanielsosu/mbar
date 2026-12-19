@@ -3,44 +3,11 @@
 NetworkManager status and connection picker built on `nmcli`
 (NetworkManager). Refreshes on `nmcli monitor` events.
 
-## Configuration
 
-```toml
-[bar-1]
-right = ["clock", "lua:network"]
+## Options
 
-[widget.lua.network]
-show_icon = true
-icon_wifi = "wifi"
-icon_ethernet = "ethernet"
-icon_offline = "offline"
-# icon = ""                # optional single override for all states
-label = "no nmcli"         # shown when nmcli is missing or fails
-max_chars = 24
-max_profiles = 6           # saved (inactive) connections in the drop-down
-max_wifi = 8               # nearby wifi networks in the drop-down
-icon_size = 16
-spacing = 4
-padding = 10
-fg = "#d4d4d4"
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `label` | `"no nmcli"` | text when `nmcli` is unavailable or returns nothing |
-| `max_chars` | `24` | truncate the bar text (UTF-8 safe) |
-| `show_icon` | `false` | draw a state icon |
-| `icon_wifi` / `icon_ethernet` / `icon_offline` | `"wifi"` / `"ethernet"` / `"offline"` | icons for wifi / wired / offline |
-| `icon` | — | single icon override for all states |
-| `max_profiles` | `6` | maximum inactive saved connections shown |
-| `max_wifi` | `8` | maximum nearby wifi networks shown |
-
-Host options used here: `padding` (10), `fg` (`#d4d4d4`), `icon_size` (16,
-clamped 8..64), `spacing` (4) and `hover_bg` (`#ffffff1a`, clickable row hover
-fill in the drop-down).
-
-Icon precedence: `icon_wifi` / `icon_ethernet` / `icon_offline`, then `icon`,
-then the built-in name.
+All options, defaults and shared host options are listed in
+[Widget-Options](Widget-Options.md#network).
 
 ## Display
 
@@ -53,8 +20,9 @@ first device whose state starts with `connected` wins:
 - nothing connected: `offline`
 - `nmcli` missing or failing: `label` (default `no nmcli`)
 
-Truncated to `max_chars` (default 24). Tick interval 2000 ms. Icon: `wifi`,
-`ethernet` or `offline`; none when `show_icon` is false or `nmcli` is
+Truncated to `max_chars` (default 24). Tick interval 2000 ms. Icon (
+`show_icon = true`): `icon_wifi`, `icon_ethernet` or `icon_offline`, then the
+single `icon` override, then the built-in names; none when `nmcli` is
 unavailable.
 
 ## Interactions
@@ -89,4 +57,3 @@ triggers a host refresh. The 2000 ms `tick_ms` poll stays as a fallback.
 
 - `nmcli` from NetworkManager.
 - `nm-connection-editor` for the settings row (optional).
-

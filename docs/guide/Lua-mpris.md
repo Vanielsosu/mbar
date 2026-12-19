@@ -3,38 +3,11 @@
 MPRIS media player widget: shows the active track and controls playback. Uses
 `playerctl` when available and falls back to `gdbus` (glib2).
 
-## Configuration
 
-```toml
-[bar-1]
-right = ["clock", "lua:mpris"]
+## Options
 
-[widget.lua.mpris]
-show_icon = true
-player = "vlc"                 # optional preferred player (suffix or full bus name)
-label = "Nothing playing"      # shown when no track is playing
-max_chars = 28
-icon = "play"                  # single icon override
-icon_play = "play"
-icon_pause = "pause"
-icon_size = 16
-spacing = 4
-padding = 10
-fg = "#d4d4d4"
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `show_icon` | `false` | draw the `play` / `pause` icon |
-| `icon` | — | single icon override for both states |
-| `icon_play` / `icon_pause` | `"play"` / `"pause"` | icon while Playing / Paused |
-| `player` | auto | preferred player: playerctl name or bus name (e.g. `"vlc"`) |
-| `label` | `"Nothing playing"` | text when nothing is playing |
-| `max_chars` | `28` | maximum text length; a cut title gets a trailing `…` |
-
-Host options used here: `padding` (10), `fg` (`#d4d4d4`), `icon_size` (16,
-clamped 8..64), `spacing` (4) and `hover_bg` (`#ffffff1a`, clickable row hover
-fill in the drop-down).
+All options, defaults and shared host options are listed in
+[Widget-Options](Widget-Options.md#mpris).
 
 ## Display
 
@@ -88,4 +61,3 @@ The `gdbus` fallback path has no event watch and relies on polling.
 - `gdbus` path uses `ListNames`, `Properties.Get` (`PlaybackStatus`,
   `Metadata`) and the MPRIS control methods (`PlayPause`, `Play`, `Pause`,
   `Next`, `Previous`, `Stop`).
-

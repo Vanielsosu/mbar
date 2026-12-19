@@ -4,24 +4,11 @@ Pure-Lua 25/5 pomodoro timer with no external dependencies. Remaining time is
 derived from `panel.now()` monotonic timestamps, so the countdown never drifts
 with the rendering rate.
 
-## Configuration
 
-```toml
-[bar-1]
-right = ["lua:pomodoro"]
+## Options
 
-[widget.lua.pomodoro]
-padding = 10
-fg = "#d4d4d4"
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `padding` | `10` | horizontal padding (host option) |
-| `fg` | `"#d4d4d4"` | text colour (host option) |
-
-The module reads no options of its own; `label`, `icon`, `show_icon`,
-`icon_size`, `spacing` and `hover_bg` have no effect.
+All options, defaults and shared host options are listed in
+[Widget-Options](Widget-Options.md#pomodoro).
 
 ## Display
 
@@ -51,13 +38,3 @@ None; the 1000 ms polling tick drives the countdown.
 ## Requirements
 
 - None (`panel.now()` or `os.time()` when run under a bare Lua interpreter).
-
-## Example
-
-```toml
-[bar-1]
-right = ["clock", "lua:pomodoro"]
-
-[widget.lua.pomodoro]
-fg = "#83e0f2"
-```

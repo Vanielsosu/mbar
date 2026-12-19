@@ -248,10 +248,7 @@ DbusGlue *dbus_glue_attach(Reactor *r, DBusConnection *conn) {
         !dbus_connection_set_timeout_functions(conn, glue_timeout_add,
                                                glue_timeout_remove,
                                                glue_timeout_toggle, g, NULL)) {
-        g->attached = false;
-        free(g->watches);
-        free(g->timeouts);
-        free(g);
+        dbus_glue_detach(g);
         return NULL;
     }
     return g;

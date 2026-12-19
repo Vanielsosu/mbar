@@ -182,7 +182,8 @@ void toast_reload(Toast *t, const Config *cfg) {
                         old.margin != t->tcfg.margin ||
                         old.width != t->tcfg.width ||
                         old.max_visible != t->tcfg.max_visible ||
-                        strcmp(old.monitor, t->tcfg.monitor) != 0;
+                        strcmp(old.monitor, t->tcfg.monitor) != 0 ||
+                        strcmp(oldfont, t->font) != 0;
     if (geom_changed) {
         for (int i = 0; i < MAX_TOASTS; i++)
             if (t->slots[i].surface) slot_destroy(t, &t->slots[i]);
@@ -207,7 +208,7 @@ static void slot_destroy(Toast *t, TSlot *slot) {
 void toast_destroy(Toast *t) {
     if (!t) return;
     for (int i = 0; i < MAX_TOASTS; i++)
-        if (t->slots[i].surface) wayland_surface_destroy(t->slots[i].surface);
+        slot_destroy(t, &t->slots[i]);
     free(t);
 }
 
@@ -280,7 +281,7 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
     WlCallbacks cb = toast_callbacks;
     cb.ud = slot;
     slot->surface = wayland_surface_create(t->wl, &sc, &cb);
-    if (!slot->surface) slot->id = -1;
+    if (!slot->surface) slot_destroy(t, slot);
 }
 
 void toast_set_output(Toast *t, const char *output) {

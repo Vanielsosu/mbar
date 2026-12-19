@@ -25,17 +25,8 @@ tray protocol used by KDE, Steam, Discord, Telegram, nm-applet, etc.
 
 ## Widget
 
-```toml
-[bar-1]
-right = ["tray"]
-
-[widget.tray]
-padding = 6
-spacing = 8
-icon_size = 16
-```
-
-`icon_size` is the preferred icon edge (at least 16 px). mbar picks the best
+Add `tray` to a bar section and set its padding, spacing or icon size as
+described in [Widget-Options](Widget-Options.md#tray). mbar picks the best
 matching `IconPixmap` variant an item offers, converts it to premultiplied
 ARGB32, scales it with its aspect ratio and centres it in the slot; themed and
 file icons are rendered at the requested size too. The item under the pointer

@@ -61,45 +61,53 @@ int l_panel_exec(lua_State *ls) {
 /* ------------------------------------------------------------------ */
 
 static void lw_watch_kill(LuaWatch *w) {
-    if (w->pid > 0) kill(w->pid, SIGTERM);
+    if (w->pid > 0) kill(-w->pid, SIGTERM);
     w->pid = 0;
 }
 
-/* Spawn `/bin/sh -c cmd` with stdout connected to a pipe; the read end is
- * stored in w (non-blocking). Returns false on pipe/fork failure. The child
- * is auto-reaped (main sets SIGCHLD to SIG_IGN), never waitpid()ed. */
-static bool lw_watch_spawn(LuaWatch *w) {
+/* Spawn `/bin/sh -c cmd` with stdout connected to a non-blocking CLOEXEC pipe.
+ * Optionally places the child in its own process group so kill(-pid, ...)
+ * terminates any grandchildren (e.g. pactl, playerctl, nmcli). */
+static bool lw_spawn_pipe(const char *cmd, bool new_pgroup,
+                          int *out_fd, pid_t *out_pid, const char *what) {
     int pfd[2];
-    if (pipe(pfd) < 0) {
-        log_warn("lua: watch: pipe() failed: %s\n", strerror(errno));
+    if (pipe2(pfd, O_CLOEXEC) < 0) {
+        log_warn("lua: %s: pipe2() failed: %s\n", what, strerror(errno));
         return false;
     }
     pid_t pid = fork();
     if (pid < 0) {
-        log_warn("lua: watch: fork() failed: %s\n", strerror(errno));
+        log_warn("lua: %s: fork() failed: %s\n", what, strerror(errno));
         close(pfd[0]);
         close(pfd[1]);
         return false;
     }
     if (pid == 0) {
         /* Child: restore the default signal mask (the panel blocks SIGINT/
-         * SIGTERM/SIGUSR1/SIGHUP for its signalfd), redirect stdout to the
-         * pipe, then exec the shell. */
+         * SIGTERM/SIGUSR1/SIGHUP for its signalfd), optionally start a new
+         * process group, redirect stdout to the pipe, then exec the shell. */
         sigset_t empty;
         sigemptyset(&empty);
         sigprocmask(SIG_SETMASK, &empty, NULL);
+        if (new_pgroup) setpgid(0, 0);
         close(pfd[0]);
         if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
         close(pfd[1]);
-        execl("/bin/sh", "sh", "-c", w->cmd, (char *)NULL);
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);
     }
-    /* Parent: keep the read end only. */
+    /* Parent: keep the read end only, non-blocking. */
     close(pfd[1]);
     int flags = fcntl(pfd[0], F_GETFL, 0);
     if (flags >= 0) fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
-    w->fd = pfd[0];
-    w->pid = pid;
+    *out_fd = pfd[0];
+    *out_pid = pid;
+    return true;
+}
+
+static bool lw_watch_spawn(LuaWatch *w) {
+    if (!lw_spawn_pipe(w->cmd, true, &w->fd, &w->pid, "watch"))
+        return false;
     w->len = 0;
     w->respawn_at = 0;
     return true;
@@ -145,12 +153,10 @@ int l_panel_watch(lua_State *ls) {
     }
     w->ref = luaL_ref(ls, LUA_REGISTRYINDEX);
     if (!lw_watch_spawn(w)) {
-        /* Keep the watch registered: it respawns lazily after ~2 s. */
         luaL_unref(ls, LUA_REGISTRYINDEX, w->ref);
         w->ref = LUA_NOREF;
         free(w->cmd);
         w->cmd = NULL;
-        d->nwatches--;
         lua_pushnil(ls);
         return 1;
     }
@@ -206,9 +212,7 @@ int l_panel_exec_async(lua_State *ls) {
     }
     e->ref = luaL_ref(ls, LUA_REGISTRYINDEX);
 
-    int pfd[2];
-    if (pipe(pfd) < 0) {
-        log_warn("lua: exec_async: pipe() failed: %s\n", strerror(errno));
+    if (!lw_spawn_pipe(e->cmd, false, &e->fd, &e->pid, "exec_async")) {
         luaL_unref(ls, LUA_REGISTRYINDEX, e->ref);
         e->ref = LUA_NOREF;
         free(e->cmd);
@@ -216,36 +220,6 @@ int l_panel_exec_async(lua_State *ls) {
         lua_pushnil(ls);
         return 1;
     }
-    pid_t pid = fork();
-    if (pid < 0) {
-        log_warn("lua: exec_async: fork() failed: %s\n", strerror(errno));
-        close(pfd[0]);
-        close(pfd[1]);
-        luaL_unref(ls, LUA_REGISTRYINDEX, e->ref);
-        e->ref = LUA_NOREF;
-        free(e->cmd);
-        e->cmd = NULL;
-        lua_pushnil(ls);
-        return 1;
-    }
-    if (pid == 0) {
-        /* Child: restore the default signal mask, redirect stdout to the
-         * pipe, then exec the shell. */
-        sigset_t empty;
-        sigemptyset(&empty);
-        sigprocmask(SIG_SETMASK, &empty, NULL);
-        close(pfd[0]);
-        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
-        close(pfd[1]);
-        execl("/bin/sh", "sh", "-c", e->cmd, (char *)NULL);
-        _exit(127);
-    }
-    /* Parent: keep the read end only, non-blocking. */
-    close(pfd[1]);
-    int flags = fcntl(pfd[0], F_GETFL, 0);
-    if (flags >= 0) fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
-    e->fd = pfd[0];
-    e->pid = pid;
     d->nexecs++;
     lua_pushboolean(ls, 1);
     return 1;
@@ -260,8 +234,7 @@ static void lw_watch_refresh(LuaWidgetData *d) {
     /* Module callbacks resolve panel.* and mbar.* through their per-widget
      * environment, so a text/watch callback that calls panel.watch() keeps
      * registering against the same widget. */
-    refresh_text(d);
-    if (d->widget) bar_redraw(d->widget->bar);
+    if (refresh_text(d) && d->widget) bar_redraw(d->widget->bar);
 }
 
 /* Close a dead pipe and schedule a lazy respawn. */
@@ -305,14 +278,14 @@ static void lw_watch_drain(LuaWidgetData *d, int wi) {
             total += (size_t)n;
             for (ssize_t i = 0; i < n; i++) {
                 char c = buf[i];
-                if (w->len < sizeof(w->buf) - 1)
-                    w->buf[w->len++] = c;
                 if (c == '\n') {
                     w->buf[w->len] = '\0';
-                    lw_watch_call(d, w, w->buf, w->len ? w->len - 1 : 0);
+                    lw_watch_call(d, w, w->buf, w->len);
                     w = &d->watches[wi];
                     w->len = 0;
                     any = true;
+                } else if (w->len < sizeof(w->buf) - 1) {
+                    w->buf[w->len++] = c;
                 }
             }
             continue;

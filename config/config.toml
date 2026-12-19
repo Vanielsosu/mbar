@@ -1,4 +1,4 @@
-# mbar 0.8.1 configuration
+# mbar 0.8.2 configuration
 
 [general]
 font = "JetBrainsMono Nerd Font 12"
@@ -22,8 +22,8 @@ hide_delay_ms = 600
 # (see [lua] below).
 [bar-1]
 output = ""                 # "" or "all" = every monitor, or a monitor name
-position = "top"
-height = 32
+position = "top"            # top | bottom | left | right
+height = 32                 # bar thickness in pixels (vertical bars may also set width)
 layer = "top"
 left = ["taglist"]
 center = ["taskbar"]
@@ -88,6 +88,11 @@ border = false
 border_color = "#ffffff30"
 # pill_margin_x = 2   # active pill inset from tag left/right (default: bar pill_margin_x)
 # pill_margin_y = 2   # active pill inset from bar top/bottom
+# Tag preview on hover: minimal workspace geometry minimap with window icons.
+# preview = false             # true / "hover" to enable tag preview on hover
+# preview_delay_ms = 350      # hover delay before tag preview opens (ms)
+# preview-autohide-delay = 300 # delay before tag preview closes after leaving (ms)
+# preview_width = 240         # preview width in pixels (140..640)
 
 [widget.taskbar]
 # Which clients to list: "monitor" (all clients on this bar's output,
@@ -100,6 +105,7 @@ show = "both"               # "both", "icon" or "text"
 # (pointer rests on a button for preview_delay_ms, no click needed).
 preview = "click"
 preview_delay_ms = 350
+preview-autohide-delay = 300  # delay before preview closes after leaving (ms)
 max_width = 220
 padding = 6
 spacing = 4

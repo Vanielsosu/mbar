@@ -366,11 +366,11 @@ Wallpaper *wallpaper_init(const Config *cfg, Wl *wl, char *err, size_t errlen) {
     if (nout > 8) nout = 8;
     for (int i = 0; i < nout; i++) {
         const WlOutputInfo *oi = wayland_output(wl, i);
-        WpMonitor *m = &wp->mon[i];
-        m->owner = wp;
         WallpaperMonitorCfg mc;
         resolve_monitor_cfg(cfg, oi->name, &mc);
         if (!mc.enabled) continue;
+        WpMonitor *m = &wp->mon[wp->nmon];
+        m->owner = wp;
         snprintf(m->name, sizeof(m->name), "%s", oi->name);
         snprintf(m->folder, sizeof(m->folder), "%s", mc.folder);
         m->interval_sec = mc.interval_sec;
@@ -406,8 +406,14 @@ Wallpaper *wallpaper_init(const Config *cfg, Wl *wl, char *err, size_t errlen) {
             .ud = m,
         };
         m->surface = wayland_surface_create(wl, &sc, &cb);
-        if (m->surface) wp->nmon++;
-        else log_warn("wallpaper: cannot create surface for %s\n", m->name);
+        if (m->surface) {
+            wp->nmon++;
+        } else {
+            log_warn("wallpaper: cannot create surface for %s\n", m->name);
+            for (int f = 0; f < m->nfiles; f++) free(m->files[f]);
+            free(m->files);
+            memset(m, 0, sizeof(*m));
+        }
     }
     wp->active = wp->nmon > 0;
     if (!wp->active) {

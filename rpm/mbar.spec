@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.8.1
+Version:        0.8.2
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -47,6 +47,13 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Sat Dec 19 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.2-1
+- Vertical bars (`position = left|right`, optional `width` 8..512) with rotated content, input mapping, damage, autohide and drop-down placement.
+- Taglist workspace previews (`preview`, `preview_delay_ms`, `preview-autohide-delay`, `preview_width`): minimap with window rects/icons, tiled/floating/focused state and minimized strip.
+- Taskbar preview hover priority, `preview-autohide-delay`, restore minimized; tray menu anchoring, hidden dbusmenu rows skipped, path-form SNI addresses resolved.
+- Notifications: correct image-data/icon_data decoding, replacement keeps id, popup expiry fix, icon-cache cleanup; Lua watch/async process-group teardown, redraw-on-change, `tick_ms = 0`; weather pipe + cpu_temp sysfs; lifecycle/leak fixes.
+- Docs/wiki de-duplicated; tests C 320, core 100, bytebuf 100, Lua 203, passing; sanitizer clean.
+
 * Fri Dec 18 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.1-1
 - CI portability fixes for Ubuntu 24.04: guard PANGO_WRAP_NONE for Pango 1.52 (fallback PANGO_WRAP_WORD_CHAR); fix clock/date/keyboard format-truncation warnings.
 - Install librsvg2-common in CI/release workflows for SVG icon loading; recommend librsvg2.

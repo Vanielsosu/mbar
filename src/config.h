@@ -27,6 +27,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "core/arena.h"
 
@@ -35,8 +36,9 @@
 
 typedef struct {
     char output[64];                /* monitor name, or "all"/"" = all */
-    char position[16];              /* top | bottom */
+    char position[16];              /* top | bottom | left | right */
     int  height;
+    int  width;                     /* optional thickness override for left/right */
     char layer[16];                 /* top | bottom | overlay */
     char **left;                    /* arena array of widget names */
     char **center;
@@ -191,5 +193,18 @@ const WidgetTypeCfg *config_widget_type(const Config *cfg, const char *type);
  * is unknown. */
 int config_widget_keys(const Config *cfg, const char *type,
                        const char **keys, const char **vals, int max);
+
+/* True when a bar position is vertical ("left" or "right"). */
+static inline bool bar_position_is_vertical(const char *pos) {
+    return pos && (strcmp(pos, "left") == 0 || strcmp(pos, "right") == 0);
+}
+
+/* Effective bar thickness in pixels: horizontal bars use `height`; vertical
+ * bars (`left`/`right`) use `width` when specified (> 0), else `height`. */
+static inline int bar_cfg_thickness(const BarCfg *b) {
+    if (!b) return 32;
+    if (bar_position_is_vertical(b->position) && b->width > 0) return b->width;
+    return b->height;
+}
 
 #endif

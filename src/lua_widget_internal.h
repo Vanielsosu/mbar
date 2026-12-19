@@ -153,7 +153,7 @@ static inline LuaWidgetData *lw_ctx_data(lua_State *ls) {
 
 /* Shared helpers defined in lua_widget.c. */
 void lw_log(const LuaWidgetData *d, const char *what, const char *err);
-void refresh_text(LuaWidgetData *d);
+bool refresh_text(LuaWidgetData *d);
 
 /* panel.* child-process C functions implemented in lua_children.c. They are
  * closures with the owning LuaWidgetCtx as upvalue 1. */

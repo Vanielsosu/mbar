@@ -47,7 +47,7 @@ static void unquote(const char *raw, char *out, size_t n) {
         size_t i = 0;
         while (*raw && *raw != q) {
             char c = *raw++;
-            if (c == '\\' && q == '"') {
+            if (c == '\\' && q == '"' && *raw) {
                 char e = *raw++;
                 switch (e) {
                 case 'n': c = '\n'; break;
@@ -133,6 +133,7 @@ static void bar_defaults(BarCfg *b, int idx) {
     b->output[0] = '\0';
     set_str(b->position, sizeof(b->position), "top");
     b->height = 32;
+    b->width = 0;
     set_str(b->layer, sizeof(b->layer), "top");
     set_str(b->background, sizeof(b->background), "#201b14e6");
     b->padding = 8;
@@ -311,6 +312,7 @@ static void bar_set(Arena *a, BarCfg *b, const char *section, const char *key, c
     if (strcmp(key, "output") == 0) set_str(b->output, sizeof(b->output), val);
     else if (strcmp(key, "position") == 0) set_str(b->position, sizeof(b->position), val);
     else if (strcmp(key, "height") == 0) b->height = parse_int(val);
+    else if (strcmp(key, "width") == 0) b->width = parse_int(val);
     else if (strcmp(key, "layer") == 0) set_str(b->layer, sizeof(b->layer), val);
     else if (strcmp(key, "left") == 0) parse_string_array(a, val, &b->left, &b->nleft, &b->left_cap);
     else if (strcmp(key, "center") == 0) parse_string_array(a, val, &b->center, &b->ncenter, &b->center_cap);
@@ -428,7 +430,7 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
         return false;
     }
 
-    char *section = NULL;         /* current section name (malloc) */
+    char sec[160] = "general";
     char line[2048];
     int lineno = 0;
     bool ok = true;
@@ -436,11 +438,13 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
     while (fgets(line, sizeof(line), f)) {
         lineno++;
         char *s = line;
-        /* strip comments (not inside quotes) */
-        bool inq = false;
+        /* strip comments (not inside single or double quotes) */
+        char quote = 0;
         for (char *p = s; *p; p++) {
-            if (*p == '"' && (p == s || p[-1] != '\\')) inq = !inq;
-            if (*p == '#' && !inq) { *p = '\0'; break; }
+            if (quote == '"' && *p == '\\' && p[1]) { p++; continue; }
+            if (!quote && (*p == '"' || *p == '\'')) quote = *p;
+            else if (quote && *p == quote) quote = 0;
+            else if (*p == '#' && !quote) { *p = '\0'; break; }
         }
         s = trim(s);
         if (!*s) continue;
@@ -453,8 +457,7 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
                 break;
             }
             *end = '\0';
-            free(section);
-            section = strdup(trim(s + 1));
+            set_str(sec, sizeof(sec), trim(s + 1));
             continue;
         }
 
@@ -479,14 +482,11 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
             break;
         }
 
-        char sec[160] = "general";
-        if (section) set_str(sec, sizeof(sec), section);
-
         if (strcmp(sec, "general") == 0) {
             general_set(cfg, key, val);
         } else if (strncmp(sec, "bar-", 4) == 0) {
             int idx = atoi(sec + 4);
-            if (idx < 1) {
+            if (idx < 1 || idx > 64) {
                 snprintf(err, errlen, "line %d: invalid bar section [%s]", lineno, sec);
                 ok = false;
                 break;
@@ -502,22 +502,12 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
             bar_set(a, b, sec, key, val);
         } else if (strncmp(sec, "widget.", 7) == 0) {
             WidgetTypeCfg *w = widget_slot(a, cfg, sec + 7);
-            if (w) {
-                char v[1024];
-                unquote(val, v, sizeof(v));
-                widget_put(a, w, key, v);
-            }
+            if (w) widget_put(a, w, key, val);
         } else if (strcmp(sec, "wallpaper") == 0) {
-            char v[256];
-            unquote(val, v, sizeof(v));
-            wallpaper_set(&cfg->wallpaper, sec, key, v);
+            wallpaper_set(&cfg->wallpaper, sec, key, val);
         } else if (strncmp(sec, "wallpaper.", 10) == 0) {
             WallpaperMonitorCfg *m = wallpaper_mon_slot(a, cfg, sec + 10);
-            if (m) {
-                char v[256];
-                unquote(val, v, sizeof(v));
-                wallpaper_mon_set(m, sec, key, v);
-            }
+            if (m) wallpaper_mon_set(m, sec, key, val);
         } else if (strcmp(sec, "notifications") == 0) {
             notifications_set(cfg, key, val);
         } else if (strcmp(sec, "toast") == 0) {
@@ -530,7 +520,6 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
         }
     }
 
-    free(section);
     fclose(f);
     if (!ok) {
         config_arena_reset(ca);
@@ -607,8 +596,13 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
             snprintf(err, errlen, "[bar-%d] height must be 8..512", i + 1);
             return false;
         }
-        if (strcmp(b->position, "top") && strcmp(b->position, "bottom")) {
-            snprintf(err, errlen, "[bar-%d] position must be top|bottom", i + 1);
+        if (b->width != 0 && (b->width < 8 || b->width > 512)) {
+            snprintf(err, errlen, "[bar-%d] width must be 8..512", i + 1);
+            return false;
+        }
+        if (strcmp(b->position, "top") && strcmp(b->position, "bottom") &&
+            strcmp(b->position, "left") && strcmp(b->position, "right")) {
+            snprintf(err, errlen, "[bar-%d] position must be top|bottom|left|right", i + 1);
             return false;
         }
         if (strcmp(b->layer, "top") && strcmp(b->layer, "bottom") &&
@@ -709,6 +703,7 @@ static bool bar_diff(const BarCfg *a, const BarCfg *b) {
     if (strcmp(a->output, b->output) != 0) return true;
     if (strcmp(a->position, b->position) != 0) return true;
     if (a->height != b->height) return true;
+    if (a->width != b->width) return true;
     if (strcmp(a->layer, b->layer) != 0) return true;
     if (strcmp(a->background, b->background) != 0) return true;
     if (a->padding != b->padding || a->spacing != b->spacing) return true;
@@ -809,9 +804,6 @@ unsigned config_diff(const Config *oldcfg, const Config *newcfg) {
         d |= CONFIG_DIFF_THEME;
     if (strcmp(oldcfg->lua_dir, newcfg->lua_dir) != 0)
         d |= CONFIG_DIFF_LUA;
-    if (strcmp(oldcfg->font, newcfg->font) != 0 ||
-        strcmp(oldcfg->font_icon, newcfg->font_icon) != 0)
-        d |= CONFIG_DIFF_GENERAL;
     if (oldcfg->nbar != newcfg->nbar) {
         d |= CONFIG_DIFF_BARS;
     } else {

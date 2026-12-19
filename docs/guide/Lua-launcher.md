@@ -3,43 +3,11 @@
 Application launcher widget. Left click opens the launcher; the drop-down
 offers "All applications" plus configurable favorites.
 
-## Configuration
 
-```toml
-[bar-1]
-right = ["lua:launcher"]
+## Options
 
-[widget.lua.launcher]
-show_icon = true
-icon = "launcher"
-label = "apps"
-max_chars = 16
-title = "Launcher"
-launcher = "tablonch"          # precedence: cmd > launcher (+_args) > default
-launcher_args = "--dmenu"
-# cmd = "rofi -show drun"      # full command, wins over launcher/launcher_args
-favorites = "firefox, org.gnome.Nautilus, foot -e htop"
-icon_size = 16
-spacing = 4
-padding = 10
-fg = "#d4d4d4"
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `label` | `"apps"` | bar text |
-| `max_chars` | `16` | truncate the bar text; never splits a UTF-8 sequence |
-| `show_icon` | `false` | draw the launcher icon |
-| `icon` | `"launcher"` | icon file name |
-| `cmd` | — | full "All applications" command, e.g. `"fuzzel"`; highest precedence |
-| `launcher` | — | launcher program, e.g. `"tablonch"`; used when `cmd` is unset |
-| `launcher_args` | `""` | optional arguments appended to `launcher` |
-| `favorites` | `""` | comma-separated favorite entries |
-| `title` | `"Launcher"` | drop-down title |
-
-Host options used here: `padding` (10), `fg` (`#d4d4d4`), `icon_size` (16,
-clamped 8..64), `spacing` (4) and `hover_bg` (`#ffffff1a`, clickable row hover
-fill in the drop-down).
+All options, defaults and shared host options are listed in
+[Widget-Options](Widget-Options.md#launcher).
 
 ## Display
 
@@ -83,4 +51,3 @@ None; polling every 1000 ms.
 - `rofi` (default), or whatever `cmd` / `launcher` points at.
 - `setsid` (util-linux) for detached launches.
 - `gtk-launch` for bare favorite names (optional).
-

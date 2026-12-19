@@ -10,6 +10,7 @@
 
 #include "icon.h"
 #include "render.h"
+#include "version.h"
 
 #define MAX_HISTORY 128
 
@@ -54,10 +55,22 @@ static void free_icon_data(Notification *nt) {
 
 static void remove_at(Notify *n, int idx) {
     free_icon_data(&n->items[idx]);
-    if (idx < n->count - 1)
-        memmove(&n->items[idx], &n->items[idx + 1],
-                sizeof(n->items[0]) * (size_t)(n->count - idx - 1));
+    if (n->icon_cache[idx]) {
+        cairo_surface_destroy(n->icon_cache[idx]);
+        n->icon_cache[idx] = NULL;
+        n->icon_cache_id[idx] = 0;
+    }
+    if (idx < n->count - 1) {
+        size_t tail = (size_t)(n->count - idx - 1);
+        memmove(&n->items[idx], &n->items[idx + 1], sizeof(n->items[0]) * tail);
+        memmove(&n->icon_cache[idx], &n->icon_cache[idx + 1],
+                sizeof(n->icon_cache[0]) * tail);
+        memmove(&n->icon_cache_id[idx], &n->icon_cache_id[idx + 1],
+                sizeof(n->icon_cache_id[0]) * tail);
+    }
     n->count--;
+    n->icon_cache[n->count] = NULL;
+    n->icon_cache_id[n->count] = 0;
 }
 
 static void emit_closed(Notify *n, int id, uint32_t reason) {
@@ -76,19 +89,28 @@ static cairo_surface_t *convert_icon_data(Notify *n, const Notification *nt) {
     if (!nt->icon_data || nt->icon_w <= 0 || nt->icon_h <= 0) return NULL;
     cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
             nt->icon_w, nt->icon_h);
+    if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(s);
+        return NULL;
+    }
     unsigned char *dst = cairo_image_surface_get_data(s);
     int stride = cairo_image_surface_get_stride(s);
     const unsigned char *src = nt->icon_data;
     for (int y = 0; y < nt->icon_h; y++) {
+        uint32_t *row = (uint32_t *)(dst + (size_t)y * stride);
+        const unsigned char *srow = src + (size_t)y * nt->icon_w * 4;
         for (int x = 0; x < nt->icon_w; x++) {
-            /* wire format: ARGB big-endian bytes */
-            unsigned char a = src[(y * nt->icon_w + x) * 4 + 0];
-            unsigned char r = src[(y * nt->icon_w + x) * 4 + 1];
-            unsigned char g = src[(y * nt->icon_w + x) * 4 + 2];
-            unsigned char b = src[(y * nt->icon_w + x) * 4 + 3];
-            uint32_t *p = (uint32_t *)(dst + (size_t)y * stride + (size_t)x * 4);
-            *p = ((uint32_t)a << 24) | ((uint32_t)r << 16) |
-                 ((uint32_t)g << 8) | (uint32_t)b;
+            /* Normalized RGBA bytes -> premultiplied Cairo ARGB32 */
+            unsigned r = srow[x * 4 + 0];
+            unsigned g = srow[x * 4 + 1];
+            unsigned b = srow[x * 4 + 2];
+            unsigned a = srow[x * 4 + 3];
+            if (a != 255) {
+                r = (r * a + 127) / 255;
+                g = (g * a + 127) / 255;
+                b = (b * a + 127) / 255;
+            }
+            row[x] = (a << 24) | (r << 16) | (g << 8) | b;
         }
     }
     cairo_surface_mark_dirty(s);
@@ -148,7 +170,8 @@ static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
             const char *p = NULL;
             dbus_message_iter_get_basic(&var, &p);
             if (p) snprintf(nt->icon, sizeof(nt->icon), "%s", p);
-        } else if (!strcmp(key, "image-data") && type == DBUS_TYPE_STRUCT) {
+        } else if ((!strcmp(key, "image-data") || !strcmp(key, "icon_data")) &&
+                   type == DBUS_TYPE_STRUCT) {
             DBusMessageIter st;
             dbus_message_iter_recurse(&var, &st);
             int w = 0, h = 0, stride = 0;
@@ -169,12 +192,29 @@ static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
                     int len = 0;
                     const unsigned char *data = NULL;
                     dbus_message_iter_get_fixed_array(&bytes, &data, &len);
-                    if (w > 0 && h > 0 && data && len >= w * h * 4) {
-                        nt->icon_data = malloc((size_t)w * h * 4);
-                        if (nt->icon_data) {
-                            memcpy(nt->icon_data, data, (size_t)w * h * 4);
-                            nt->icon_w = w;
-                            nt->icon_h = h;
+                    int ch = (channels == 3 || channels == 4) ? channels : (has_alpha ? 4 : 3);
+                    if (w > 0 && h > 0 && w <= 4096 && h <= 4096 &&
+                        (bits == 0 || bits == 8) && data) {
+                        int min_row = w * ch;
+                        int rs = (stride >= min_row) ? stride : min_row;
+                        size_t need = (size_t)(h - 1) * (size_t)rs + (size_t)min_row;
+                        if ((size_t)len >= need) {
+                            free_icon_data(nt);
+                            nt->icon_data = malloc((size_t)w * (size_t)h * 4);
+                            if (nt->icon_data) {
+                                for (int y = 0; y < h; y++) {
+                                    const unsigned char *sr = data + (size_t)y * (size_t)rs;
+                                    unsigned char *dr = nt->icon_data + (size_t)y * (size_t)w * 4;
+                                    for (int x = 0; x < w; x++) {
+                                        dr[x * 4 + 0] = sr[x * ch + 0];
+                                        dr[x * 4 + 1] = sr[x * ch + 1];
+                                        dr[x * 4 + 2] = sr[x * ch + 2];
+                                        dr[x * 4 + 3] = (ch == 4 && has_alpha) ? sr[x * ch + 3] : 255;
+                                    }
+                                }
+                                nt->icon_w = w;
+                                nt->icon_h = h;
+                            }
                         }
                     }
                 }
@@ -243,9 +283,18 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         }
 
         int idx = -1;
+        bool replaced = false;
         if (replaces) {
             idx = find_id(n, (int)replaces);
-            if (idx >= 0) free_icon_data(&n->items[idx]);
+            if (idx >= 0) {
+                free_icon_data(&n->items[idx]);
+                if (n->icon_cache[idx]) {
+                    cairo_surface_destroy(n->icon_cache[idx]);
+                    n->icon_cache[idx] = NULL;
+                    n->icon_cache_id[idx] = 0;
+                }
+                replaced = true;
+            }
         }
         if (idx < 0) {
             if (n->count >= MAX_HISTORY) {
@@ -255,7 +304,7 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
                 idx = n->count++;
             }
         }
-        nt.id = n->next_id++;
+        nt.id = replaced ? (int)replaces : n->next_id++;
         if (expire < 0) expire = 5000;
         nt.expire_at = expire ? nt.time_ms + expire : 0;
         nt.popup = true;
@@ -309,7 +358,7 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         DBusMessage *reply = dbus_message_new_method_return(msg);
         const char *name = "mbar";
         const char *vendor = "mangowm";
-        const char *version = "0.8.1";
+        const char *version = MBAR_VERSION;
         const char *spec = "1.2";
         dbus_message_append_args(reply, DBUS_TYPE_STRING, &name,
                                  DBUS_TYPE_STRING, &vendor,
@@ -356,13 +405,16 @@ Notify *notify_init(const NotificationCfg *cfg, char *err, size_t errlen) {
     dbus_connection_set_exit_on_disconnect(n->conn, false);
 
     const char *path = "/org/freedesktop/Notifications";
-    dbus_bus_request_name(n->conn, "org.freedesktop.Notifications",
-                          DBUS_NAME_FLAG_DO_NOT_QUEUE, &derr);
-    if (dbus_error_is_set(&derr)) {
+    int req = dbus_bus_request_name(n->conn, "org.freedesktop.Notifications",
+                                    DBUS_NAME_FLAG_DO_NOT_QUEUE, &derr);
+    if (dbus_error_is_set(&derr) ||
+        (req != DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER &&
+         req != DBUS_REQUEST_NAME_REPLY_ALREADY_OWNER)) {
         if (err && errlen)
             snprintf(err, errlen,
                      "another notification daemon owns the bus name");
         dbus_error_free(&derr);
+        dbus_connection_close(n->conn);
         dbus_connection_unref(n->conn);
         n->conn = NULL;
         free(n);
@@ -414,7 +466,8 @@ long long notify_next_deadline(Notify *n) {
     long long best = 0;
     if (!n) return 0;
     for (int i = 0; i < n->count; i++) {
-        long long e = n->items[i].expire_at;
+        if (!n->items[i].popup) continue;
+        long long e = n->items[i].popup_until;
         if (e && (!best || e < best)) best = e;
     }
     return best;

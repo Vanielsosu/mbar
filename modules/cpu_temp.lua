@@ -14,15 +14,18 @@ end
 
 local function hwmon_inputs()
     local out = {}
-    local p = io.popen("ls -d /sys/class/hwmon/hwmon*/temp*_input 2>/dev/null")
-    if not p then return out end
-    for line in p:lines() do
-        local v = read_file(line)
-        if v and tonumber(v) then
-            out[#out + 1] = {path = line, value = tonumber(v)}
+    for i = 0, 15 do
+        local base = "/sys/class/hwmon/hwmon" .. i
+        if not read_file(base .. "/name") then break end
+        for j = 1, 8 do
+            local path = base .. "/temp" .. j .. "_input"
+            local v = read_file(path)
+            local n = v and tonumber(v)
+            if n then
+                out[#out + 1] = {path = path, value = n}
+            end
         end
     end
-    p:close()
     return out
 end
 

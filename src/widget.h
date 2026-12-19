@@ -52,6 +52,10 @@ struct WidgetOps {
     void (*motion)(struct Widget *w, int x, int y);
     void (*hover_leave)(struct Widget *w);
     void (*destroy)(struct Widget *w);
+    /* True for multi-item widgets (taskbar, taglist) that handle bar clicks
+     * themselves even while their own drop-down is open (e.g. switching target
+     * or focusing a window/tag instead of having bar_button swallow the click). */
+    bool multi_item_dropdown;
     /* StateBus topics whose changes require repainting this widget. Bars
      * repaint only the subscribed widgets (and damage only their region)
      * when a matching topic is published; 0 means "not state-driven". */

@@ -1343,6 +1343,248 @@ static void test_bar_scroll_delta(void) {
     CHECK(bar_scroll_delta(0) == 0, "scroll: zero delta stays zero");
 }
 
+static void test_tag_preview_map_rect(void) {
+    /* Fullscreen window on 1920x1080 mapped to 220x124 minimap at (10, 38). */
+    TagPreviewRect full = tag_preview_map_rect(0, 0, 1920, 1080,
+                                               0, 0, 1920, 1080,
+                                               10, 38, 220, 124);
+    CHECK(full.x == 11 && full.y == 39 && full.w == 218 && full.h == 122,
+          "tag_preview: fullscreen inset by 1px (got %d,%d %dx%d)",
+          full.x, full.y, full.w, full.h);
+
+    /* Two side-by-side tiled windows on a secondary monitor at x=1920. */
+    TagPreviewRect left = tag_preview_map_rect(1920, 0, 1920, 1080,
+                                               1920, 0, 960, 1080,
+                                               10, 38, 220, 124);
+    TagPreviewRect right = tag_preview_map_rect(1920, 0, 1920, 1080,
+                                                2880, 0, 960, 1080,
+                                                10, 38, 220, 124);
+    CHECK(left.x >= 10 && left.x + left.w < right.x &&
+          right.x + right.w <= 10 + 220,
+          "tag_preview: secondary monitor tiled halves separated (L=%d..%d R=%d..%d)",
+          left.x, left.x + left.w, right.x, right.x + right.w);
+
+    /* Tiny window near bottom-right corner clamps to minimum size inside canvas. */
+    TagPreviewRect tiny = tag_preview_map_rect(0, 0, 1920, 1080,
+                                               1900, 1060, 20, 20,
+                                               10, 38, 220, 124);
+    CHECK(tiny.w == 12 && tiny.h == 12 &&
+          tiny.x >= 10 && tiny.x + tiny.w <= 230 &&
+          tiny.y >= 38 && tiny.y + tiny.h <= 162,
+          "tag_preview: tiny corner window clamped inside minimap (got %d,%d %dx%d)",
+          tiny.x, tiny.y, tiny.w, tiny.h);
+
+    /* Zero-sized client returns empty rect. */
+    TagPreviewRect zero = tag_preview_map_rect(0, 0, 1920, 1080,
+                                               0, 0, 0, 0,
+                                               10, 38, 220, 124);
+    CHECK(zero.w == 0 && zero.h == 0,
+          "tag_preview: zero-size client returns empty rect");
+}
+
+static void test_preview_config_opts(void) {
+    ConfigArena ca;
+    config_arena_init(&ca);
+    char err[MAX_ERROR] = {0};
+    bool ok = config_load(&ca, "config/config.toml", err, sizeof(err));
+    CHECK(ok, "preview opts: default config.toml loads (%s)", err);
+    if (ok) {
+        int delay = config_widget_int(&ca.cfg, "taskbar", "preview-autohide-delay", -1);
+        CHECK(delay == 300,
+              "preview opts: taskbar preview-autohide-delay parsed (got %d)", delay);
+    }
+    config_arena_destroy(&ca);
+
+    const char *tmp = "/tmp/mbar-test-preview-opts.toml";
+    FILE *f = fopen(tmp, "w");
+    CHECK(f != NULL, "preview opts: can create temp config");
+    if (f) {
+        fputs("[bar-1]\nheight = 30\nleft = [\"taglist\", \"taskbar\"]\n"
+              "[widget.taskbar]\npreview = \"hover\"\npreview_delay_ms = 120\n"
+              "preview-autohide-delay = 450\n"
+              "[widget.taglist]\npreview = true\npreview_delay_ms = 200\n"
+              "preview-autohide-delay = 150\npreview_width = 280\n", f);
+        fclose(f);
+        config_arena_init(&ca);
+        ok = config_load(&ca, tmp, err, sizeof(err));
+        CHECK(ok, "preview opts: temp config loads (%s)", err);
+        if (ok) {
+            CHECK(config_widget_int(&ca.cfg, "taskbar", "preview-autohide-delay", 0) == 450,
+                  "preview opts: taskbar preview-autohide-delay == 450");
+            CHECK(config_widget_bool(&ca.cfg, "taglist", "preview", false) == true,
+                  "preview opts: taglist preview == true");
+            CHECK(config_widget_int(&ca.cfg, "taglist", "preview_delay_ms", 0) == 200,
+                  "preview opts: taglist preview_delay_ms == 200");
+            CHECK(config_widget_int(&ca.cfg, "taglist", "preview-autohide-delay", 0) == 150,
+                  "preview opts: taglist preview-autohide-delay == 150");
+            CHECK(config_widget_int(&ca.cfg, "taglist", "preview_width", 0) == 280,
+                  "preview opts: taglist preview_width == 280");
+        }
+        config_arena_destroy(&ca);
+        remove(tmp);
+    }
+}
+
+static void test_bar_vertical_position(void) {
+    /* Orientation and thickness helpers. */
+    CHECK(!bar_position_is_vertical("top"), "position: top is horizontal");
+    CHECK(!bar_position_is_vertical("bottom"), "position: bottom is horizontal");
+    CHECK(bar_position_is_vertical("left"), "position: left is vertical");
+    CHECK(bar_position_is_vertical("right"), "position: right is vertical");
+    CHECK(!bar_position_is_vertical(NULL), "position: NULL is not vertical");
+
+    BarCfg bh = { .height = 32, .width = 48 };
+    strcpy(bh.position, "top");
+    CHECK(bar_cfg_thickness(&bh) == 32,
+          "thickness: horizontal bar uses height even if width set (got %d)",
+          bar_cfg_thickness(&bh));
+    strcpy(bh.position, "left");
+    CHECK(bar_cfg_thickness(&bh) == 48,
+          "thickness: vertical bar uses width when set (got %d)",
+          bar_cfg_thickness(&bh));
+    bh.width = 0;
+    CHECK(bar_cfg_thickness(&bh) == 32,
+          "thickness: vertical bar falls back to height when width==0 (got %d)",
+          bar_cfg_thickness(&bh));
+
+    /* Config parsing, validation, and diff for left/right positions. */
+    const char *path = "/tmp/mbar-test-vertical-pos.toml";
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL, "vertical config: can create temp file");
+    if (f) {
+        fputs("[general]\nfont = \"sans 10\"\nrefresh_interval_ms = 1000\n"
+              "[bar-1]\nposition = \"left\"\nheight = 36\n"
+              "left = [\"taglist\"]\ncenter = [\"clock\"]\nright = [\"tray\"]\n"
+              "[bar-2]\nposition = \"right\"\nheight = 32\nwidth = 40\n"
+              "left = [\"clock\"]\n", f);
+        fclose(f);
+
+        ConfigArena ca;
+        config_arena_init(&ca);
+        char err[MAX_ERROR] = {0};
+        bool ok = config_load(&ca, path, err, sizeof(err));
+        CHECK(ok, "vertical config: loads and validates (%s)", err);
+        if (ok) {
+            CHECK(ca.cfg.nbar == 2, "vertical config: 2 bars loaded (got %d)",
+                  ca.cfg.nbar);
+            CHECK(strcmp(ca.cfg.bars[0].position, "left") == 0 &&
+                  bar_cfg_thickness(&ca.cfg.bars[0]) == 36,
+                  "vertical config: bar-1 left thickness=36");
+            CHECK(strcmp(ca.cfg.bars[1].position, "right") == 0 &&
+                  ca.cfg.bars[1].width == 40 &&
+                  bar_cfg_thickness(&ca.cfg.bars[1]) == 40,
+                  "vertical config: bar-2 right width=40");
+
+            /* config_diff detects position and width changes. */
+            Config mod = ca.cfg;
+            BarCfg mbars[2];
+            memcpy(mbars, ca.cfg.bars, sizeof(mbars));
+            mod.bars = mbars;
+            strcpy(mbars[0].position, "right");
+            CHECK((config_diff(&ca.cfg, &mod) & CONFIG_DIFF_BARS) != 0,
+                  "config_diff: left->right sets CONFIG_DIFF_BARS");
+            strcpy(mbars[0].position, "left");
+            mbars[1].width = 44;
+            CHECK((config_diff(&ca.cfg, &mod) & CONFIG_DIFF_BARS) != 0,
+                  "config_diff: bar width change sets CONFIG_DIFF_BARS");
+
+            /* Validation rejects invalid position and out-of-range width. */
+            strcpy(mbars[0].position, "middle");
+            err[0] = '\0';
+            CHECK(!config_validate(&mod, err, sizeof(err)),
+                  "config_validate: rejects position=\"middle\"");
+            CHECK(strstr(err, "top|bottom|left|right") != NULL,
+                  "config_validate: error lists all 4 positions (\"%s\")", err);
+
+            strcpy(mbars[0].position, "left");
+            mbars[1].width = 4;
+            err[0] = '\0';
+            CHECK(!config_validate(&mod, err, sizeof(err)),
+                  "config_validate: rejects width=4");
+            mbars[1].width = 600;
+            CHECK(!config_validate(&mod, err, sizeof(err)),
+                  "config_validate: rejects width=600");
+        }
+        config_arena_destroy(&ca);
+        unlink(path);
+    }
+
+    /* Surface <-> logical coordinate mapping. */
+    int lx = 0, ly = 0;
+    bar_surface_to_logical(false, 1920, 120, 15, &lx, &ly);
+    CHECK(lx == 120 && ly == 15, "coord: horizontal is identity");
+    bar_surface_to_logical(true, 32, 0, 250, &lx, &ly);
+    CHECK(lx == 250 && ly == 31,
+          "coord: vertical sx=0 maps to ly=31, sy=250 -> lx=250 (got %d,%d)",
+          lx, ly);
+    bar_surface_to_logical(true, 32, 31, 10, &lx, &ly);
+    CHECK(lx == 10 && ly == 0,
+          "coord: vertical sx=31 maps to ly=0 (got %d,%d)", lx, ly);
+
+    int sx = 0, sy = 0, sw = 0, sh = 0;
+    bar_logical_to_surface_rect(false, 1920, 100, 0, 50, 32, &sx, &sy, &sw, &sh);
+    CHECK(sx == 100 && sy == 0 && sw == 50 && sh == 32,
+          "damage: horizontal rect is identity");
+    bar_logical_to_surface_rect(true, 32, 100, 0, 50, 32, &sx, &sy, &sw, &sh);
+    CHECK(sx == 0 && sy == 100 && sw == 32 && sh == 50,
+          "damage: vertical strip maps to (0,100,32,50) (got %d,%d,%d,%d)",
+          sx, sy, sw, sh);
+
+    /* Autohide off-screen margins. */
+    int mx = 0, my = 0;
+    bar_autohide_hidden_margin("top", 32, &mx, &my);
+    CHECK(mx == 0 && my == -29, "autohide margin: top -> (0, -29)");
+    bar_autohide_hidden_margin("bottom", 32, &mx, &my);
+    CHECK(mx == 0 && my == -29, "autohide margin: bottom -> (0, -29)");
+    bar_autohide_hidden_margin("left", 36, &mx, &my);
+    CHECK(mx == -33 && my == 0, "autohide margin: left -> (-33, 0)");
+    bar_autohide_hidden_margin("right", 4, &mx, &my);
+    CHECK(mx == -3 && my == 0, "autohide margin: right tiny bar -> (-3, 0)");
+
+    /* Dropdown placement for all 4 bar positions. */
+    BarDropdownPlace pt = bar_dropdown_place("top", 1920, 32, 200, 240, 180);
+    CHECK(pt.anchor_top && pt.anchor_x == 0 && pt.margin_x == 200 &&
+          pt.margin_y == 2 && pt.w == 240 && pt.h == 180,
+          "dropdown: top bar placement");
+    BarDropdownPlace pb = bar_dropdown_place("bottom", 1920, 32, 1800, 240, 180);
+    CHECK(!pb.anchor_top && pb.anchor_x == 0 && pb.margin_x == 1920 - 240 - 4 &&
+          pb.margin_y == 2 && pb.w == 240 && pb.h == 180,
+          "dropdown: bottom bar clamps x to right edge");
+    BarDropdownPlace pl = bar_dropdown_place("left", 32, 1080, 150, 240, 180);
+    CHECK(pl.anchor_top && pl.anchor_x == 0 && pl.margin_x == 2 &&
+          pl.margin_y == 150 && pl.w == 240 && pl.h == 180,
+          "dropdown: left bar opens to right at y=150 with unclamped width");
+    BarDropdownPlace pr = bar_dropdown_place("right", 36, 1080, 980, 240, 180);
+    CHECK(pr.anchor_top && pr.anchor_x == 1 && pr.margin_x == 2 &&
+          pr.margin_y == 1080 - 180 - 4 && pr.w == 240 && pr.h == 180,
+          "dropdown: right bar opens to left and clamps y to bottom edge");
+
+    /* End-to-end vertical layout + pointer hit-testing. */
+    BarLayout vlay = {0};
+    BarLayoutSpec vspec = { .width = 1080, .height = 36, .padding = 8, .spacing = 6 };
+    Widget vl = { .width_min = 60, .ops = &t_layout_ops };
+    Widget vc = { .width_min = 80, .ops = &t_layout_ops };
+    Widget vr = { .width_min = 40, .ops = &t_layout_ops };
+    Widget *vl_arr[] = { &vl };
+    Widget *vc_arr[] = { &vc };
+    Widget *vr_arr[] = { &vr };
+    CHECK(bar_layout_compute(&vlay, &vspec, vl_arr, 1, vc_arr, 1, vr_arr, 1) == 0,
+          "vertical layout: compute succeeds");
+    bar_surface_to_logical(true, 36, 18, 20, &lx, &ly);
+    LayoutBox *vh = bar_layout_hit(&vlay, lx, ly);
+    CHECK(vh && vh->widget == &vl,
+          "vertical layout: pointer near top hits left-section widget");
+    bar_surface_to_logical(true, 36, 18, 540, &lx, &ly);
+    vh = bar_layout_hit(&vlay, lx, ly);
+    CHECK(vh && vh->widget == &vc,
+          "vertical layout: pointer at vertical midpoint hits center widget");
+    bar_surface_to_logical(true, 36, 18, 1050, &lx, &ly);
+    vh = bar_layout_hit(&vlay, lx, ly);
+    CHECK(vh && vh->widget == &vr,
+          "vertical layout: pointer near bottom hits right-section widget");
+    bar_layout_free(&vlay);
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(void) {
@@ -1359,8 +1601,11 @@ int main(void) {
     test_backend_null_safety();
     test_statebus();
     test_bar_layout();
+    test_bar_vertical_position();
     test_bar_autohide();
     test_bar_scroll_delta();
+    test_tag_preview_map_rect();
+    test_preview_config_opts();
     test_widget_contract();
     test_render_icon_fit();
     test_icon_lookup_sizes();

@@ -211,7 +211,17 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
                 dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &arg,
                                       DBUS_TYPE_INVALID);
                 if (arg && arg[0] && arg[0] != '/') {
-                    add_item(arg, "/StatusNotifierItem");
+                    const char *slash = strchr(arg, '/');
+                    if (slash) {
+                        char svc[256];
+                        size_t slen = (size_t)(slash - arg);
+                        if (slen >= sizeof(svc)) slen = sizeof(svc) - 1;
+                        memcpy(svc, arg, slen);
+                        svc[slen] = '\0';
+                        add_item(svc, slash);
+                    } else {
+                        add_item(arg, "/StatusNotifierItem");
+                    }
                     tray_changed();
                 }
                 return DBUS_HANDLER_RESULT_HANDLED;
@@ -638,6 +648,9 @@ void tray_shutdown(void) {
     /* icon surfaces are owned by the icon theme cache; nothing to destroy */
     for (int i = 0; i < T.count; i++)
         item_free(&T.items[i]);
+    free(T.items);
+    T.items = NULL;
+    T.cap = 0;
     T.count = 0;
     if (T.conn) {
         dbus_connection_remove_filter(T.conn, tray_filter, NULL);

@@ -3,7 +3,7 @@
 The 0.8.x architecture (Reactor, StateBus, ConfigArena, bar split, Lua host,
 static archives, `CompositorBackend` seam) is described in
 [Architecture](../ARCHITECTURE.md), with the phased change history in
-[SPEC section 12.16](../SPEC.md) and [12.17](../SPEC.md).
+[SPEC sections 12.16–12.18](../SPEC.md).
 
 ## Layout
 
@@ -64,7 +64,7 @@ Header dependencies are generated per object with `-MMD -MP` and included with
 it (the old full-rebuild `HDR` variable is gone). `.gitignore` ignores `*.d` and
 `*.a`.
 
-Test inventory: C `tests/test_unit` (271 checks), `tests/core_selftest`
+Test inventory: C `tests/test_unit` (320 checks), `tests/core_selftest`
 (100 checks), `tests/bytebuf_selftest` (100 checks), and Lua
 `tests/lua/test_modules.lua` (203 checks). `make test` runs all of them.
 
@@ -121,12 +121,15 @@ UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 make SANITIZE=1 test
 ```
 
-The 0.8.1 release passes these runs in CI on Ubuntu 24.04 (Pango 1.52,
+The 0.8.1 release passed these runs in CI on Ubuntu 24.04 (Pango 1.52,
 GCC 13) and was built locally with the sanitizer clean and a normal
 warning-free build; the 0.8.0 refactor was also verified with live bar checks
 (taglist/taskbar/keyboard/clock/date, partial-damage redraws, drop-down and
 autohide, and Lua modules using custom StateBus topics plus
-`panel.watch`/`panel.exec_async`).
+`panel.watch`/`panel.exec_async`). The 0.8.2 release adds vertical bar and
+preview geometry tests (C 320) and was verified locally with a warning-free
+build, `make test`, and the ASan/UBSan suite; see [SPEC](../SPEC.md) section
+12.18 for the change list.
 
 Runtime diagnostics: `--log FILE`, memory reports every 30 min and on
 `SIGUSR1` (see [Configuration](Configuration.md#diagnostics-and-file-logging---log));

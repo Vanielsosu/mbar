@@ -25,8 +25,11 @@ int bar_height(Bar *bar);
 void bar_redraw(Bar *bar);
 const BarState *bar_state(Bar *bar);
 void bar_dropdown_toggle(Bar *bar, struct Widget *owner);
+void bar_dropdown_open_at(Bar *bar, struct Widget *owner, int anchor_x);
 void bar_dropdown_close(Bar *bar);
 bool bar_dropdown_is_open(Bar *bar);
+void bar_dropdown_cancel_close(Bar *bar);
+void bar_dropdown_set_autohide_delay(Bar *bar, int delay_ms);
 
 /* Widget constructors. */
 struct Widget *taglist_widget_create(struct Bar *bar, const Config *cfg);

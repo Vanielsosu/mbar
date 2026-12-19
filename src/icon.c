@@ -169,11 +169,20 @@ static void lower_copy(char *dst, size_t dstlen, const char *src) {
 
 /* Read the configured icon theme from the GTK settings files. */
 static bool gtk_icon_theme(char *out, size_t len) {
+    const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
-    const char *names[] = { "/gtk-4.0/settings.ini", "/gtk-3.0/settings.ini" };
+    char base[512];
+    if (xdg && xdg[0]) {
+        str_copy(base, sizeof(base), xdg);
+    } else if (home && home[0]) {
+        path_join(base, sizeof(base), home, ".config");
+    } else {
+        return false;
+    }
+    const char *names[] = { "gtk-4.0/settings.ini", "gtk-3.0/settings.ini" };
     for (int i = 0; i < 2; i++) {
         char path[512];
-        path_join(path, sizeof(path), home ? home : "", names[i]);
+        path_join(path, sizeof(path), base, names[i]);
         FILE *f = fopen(path, "r");
         if (!f) continue;
         char line[256];
@@ -883,18 +892,21 @@ static int steam_appid_for(const char *appid, const char *title) {
 cairo_surface_t *icon_lookup_app(const char *appid, const char *title,
                                  int size, const char *fallback_icon) {
     if (size <= 0) return NULL;
+    /* Key on appid alone when present so dynamic window titles (browser tabs,
+     * terminal cwds, song titles) don't churn and exhaust the 256-slot cache. */
+    bool use_appid = (appid && appid[0]);
     char key[256];
-    snprintf(key, sizeof(key), "app:%s|%s", appid ? appid : "",
-             title ? title : "");
+    snprintf(key, sizeof(key), "app:%s", use_appid ? appid : (title ? title : ""));
     for (int i = 0; i < ncache; i++)
         if (cache[i].size == size && strcmp(cache[i].key, key) == 0)
             return cache[i].surface;
 
     cairo_surface_t *sur = NULL;
 
-    /* 1-2. The app id / title as theme icon names. */
-    if (appid && appid[0]) sur = icon_lookup(appid, size);
-    if (!sur && title && title[0]) sur = icon_lookup(title, size);
+    /* 1-2. The app id (or bare single-token title) as theme icon names. */
+    if (use_appid) sur = icon_lookup(appid, size);
+    if (!sur && title && title[0] && !strpbrk(title, " /\\"))
+        sur = icon_lookup(title, size);
 
     /* 3. Matching desktop entry (Icon= may be a theme name or a path). */
     if (!sur) {

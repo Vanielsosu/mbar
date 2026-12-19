@@ -80,8 +80,15 @@ static bool parse_rgb(const char *s, int *r, int *g, int *b, int *a) {
     }
     if (!strncmp(s, "rgb", 3)) {
         int rr = 0, gg = 0, bb = 0, aa = 255;
-        if (sscanf(s, "rgb(%d,%d,%d", &rr, &gg, &bb) == 3 ||
-            sscanf(s, "rgba(%d,%d,%d,%d", &rr, &gg, &bb, &aa) == 4) {
+        double af = 1.0;
+        if (sscanf(s, "rgba(%d,%d,%d,%lf", &rr, &gg, &bb, &af) == 4) {
+            if (af <= 1.0) af *= 255.0;
+            if (af < 0.0) af = 0.0;
+            if (af > 255.0) af = 255.0;
+            *r = rr; *g = gg; *b = bb; *a = (int)(af + 0.5);
+            return true;
+        }
+        if (sscanf(s, "rgb(%d,%d,%d", &rr, &gg, &bb) == 3) {
             *r = rr; *g = gg; *b = bb; *a = aa;
             return true;
         }
@@ -198,7 +205,7 @@ static void parse_css_file(const char *path) {
         while (*p && !isspace((unsigned char)*p) && *p != ';') p++;
         int nlen = (int)(p - name);
         while (*p && (isspace((unsigned char)*p) || *p == ':')) p++;
-        char val[TH_VAL_MAX];
+        char val[64];
         size_t vo = 0;
         while (*p && *p != ';' && *p != '\n' &&
                vo + 1 < sizeof(val)) {
@@ -312,7 +319,7 @@ static void load_qt(void) {
         while (*v && isspace((unsigned char)*v)) v++;
         char *e = v + strlen(v);
         while (e > v && isspace((unsigned char)e[-1])) e--;
-        char val[TH_VAL_MAX];
+        char val[64];
         snprintf(val, sizeof(val), "%.*s", (int)(e - v), v);
         int r, g, b, a;
         if (!parse_rgb(val, &r, &g, &b, &a)) continue;
@@ -334,7 +341,7 @@ static void load_qt(void) {
     if (win_bg[0]) snprintf(P.bg, sizeof(P.bg), "%s", win_bg);
     if (win_fg[0]) snprintf(P.fg, sizeof(P.fg), "%s", win_fg);
     if (view_bg[0]) snprintf(P.base, sizeof(P.base), "%s", view_bg);
-    if (btn_bg[0]) snprintf(P.base, sizeof(P.base), "%s", btn_bg);
+    else if (btn_bg[0]) snprintf(P.base, sizeof(P.base), "%s", btn_bg);
     if (sel_bg[0]) snprintf(P.sel_bg, sizeof(P.sel_bg), "%s", sel_bg);
     if (sel_fg[0]) snprintf(P.sel_fg, sizeof(P.sel_fg), "%s", sel_fg);
 }

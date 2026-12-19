@@ -125,42 +125,64 @@ void render_icon_fit(cairo_t *cr, cairo_surface_t *sur, double x, double y,
     cairo_restore(cr);
 }
 
-/* Draw src (w x h) onto a dest surface of dw x dh in the given mode. */
-static cairo_surface_t *scale_to(const unsigned char *pixels, int sw, int sh,
-                                 int dst_w, int dst_h, int mode) {
-    if (sw <= 0 || sh <= 0 || dst_w <= 0 || dst_h <= 0) return NULL;
-    cairo_surface_t *tmp = cairo_image_surface_create_for_data(
-        (unsigned char *)pixels, CAIRO_FORMAT_ARGB32, sw, sh, sw * 4);
-    cairo_surface_t *out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
-                                                      dst_w, dst_h);
-    cairo_t *cr = cairo_create(out);
-    /* Leave the destination transparent: icons and images with an alpha
-     * channel must composite over the bar background instead of being
-     * flattened onto an opaque black rectangle. */
+static cairo_surface_t *pixbuf_to_surface(GdkPixbuf *pb) {
+    int sw = gdk_pixbuf_get_width(pb);
+    int sh = gdk_pixbuf_get_height(pb);
+    int nch = gdk_pixbuf_get_n_channels(pb);
+    int src_stride = gdk_pixbuf_get_rowstride(pb);
+    const guchar *px = gdk_pixbuf_get_pixels(pb);
 
-    if (mode == RENDER_MODE_STRETCH) {
-        cairo_scale(cr, (double)dst_w / sw, (double)dst_h / sh);
-        cairo_set_source_surface(cr, tmp, 0, 0);
-        cairo_paint(cr);
-    } else if (mode == RENDER_MODE_FIT) {
-        double sc = fmin((double)dst_w / sw, (double)dst_h / sh);
-        double w = sw * sc, h = sh * sc;
-        cairo_save(cr);
-        cairo_translate(cr, (dst_w - w) / 2.0, (dst_h - h) / 2.0);
-        cairo_scale(cr, sc, sc);
-        cairo_set_source_surface(cr, tmp, 0, 0);
-        cairo_paint(cr);
-        cairo_restore(cr);
-    } else { /* FILL: cover + centre */
-        double sc = fmax((double)dst_w / sw, (double)dst_h / sh);
-        double w = sw * sc, h = sh * sc;
-        cairo_save(cr);
-        cairo_translate(cr, (dst_w - w) / 2.0, (dst_h - h) / 2.0);
-        cairo_scale(cr, sc, sc);
-        cairo_set_source_surface(cr, tmp, 0, 0);
-        cairo_paint(cr);
-        cairo_restore(cr);
+    cairo_surface_t *sur = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sw, sh);
+    if (cairo_surface_status(sur) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(sur);
+        return NULL;
     }
+    unsigned char *dst_base = cairo_image_surface_get_data(sur);
+    int dst_stride = cairo_image_surface_get_stride(sur);
+    for (int yy = 0; yy < sh; yy++) {
+        const guchar *row = px + (size_t)yy * src_stride;
+        unsigned char *dst = dst_base + (size_t)yy * dst_stride;
+        for (int xx = 0; xx < sw; xx++) {
+            unsigned char R = row[xx * nch + 0];
+            unsigned char G = nch > 1 ? row[xx * nch + 1] : R;
+            unsigned char B = nch > 2 ? row[xx * nch + 2] : R;
+            unsigned char A = nch > 3 ? row[xx * nch + 3] : 255;
+            dst[xx * 4 + 0] = (unsigned char)(B * A / 255);
+            dst[xx * 4 + 1] = (unsigned char)(G * A / 255);
+            dst[xx * 4 + 2] = (unsigned char)(R * A / 255);
+            dst[xx * 4 + 3] = A;
+        }
+    }
+    cairo_surface_mark_dirty(sur);
+    return sur;
+}
+
+static cairo_surface_t *scale_surface(cairo_surface_t *tmp, int sw, int sh,
+                                      int tw, int th, int mode) {
+    if (!tmp) return NULL;
+    if (sw == tw && sh == th && mode != RENDER_MODE_FIT) return tmp;
+    cairo_surface_t *out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
+    if (cairo_surface_status(out) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(out);
+        cairo_surface_destroy(tmp);
+        return NULL;
+    }
+    cairo_t *cr = cairo_create(out);
+    double sx = (double)tw / sw;
+    double sy = (double)th / sh;
+    if (mode == RENDER_MODE_FILL) {
+        double s = sx > sy ? sx : sy;
+        cairo_translate(cr, (tw - sw * s) / 2.0, (th - sh * s) / 2.0);
+        cairo_scale(cr, s, s);
+    } else if (mode == RENDER_MODE_FIT) {
+        double s = sx < sy ? sx : sy;
+        cairo_translate(cr, (tw - sw * s) / 2.0, (th - sh * s) / 2.0);
+        cairo_scale(cr, s, s);
+    } else {
+        cairo_scale(cr, sx, sy);
+    }
+    cairo_set_source_surface(cr, tmp, 0, 0);
+    cairo_paint(cr);
     cairo_destroy(cr);
     cairo_surface_destroy(tmp);
     cairo_surface_flush(out);
@@ -178,31 +200,9 @@ cairo_surface_t *render_image_load(const char *path, int target_w, int target_h,
     }
     int sw = gdk_pixbuf_get_width(pb);
     int sh = gdk_pixbuf_get_height(pb);
-    int nch = gdk_pixbuf_get_n_channels(pb);
-    int stride = gdk_pixbuf_get_rowstride(pb);
-    guchar *px = gdk_pixbuf_get_pixels(pb);
-
-    /* Copy into packed ARGB32. */
-    unsigned char *packed = malloc((size_t)sw * sh * 4);
-    if (!packed) { g_object_unref(pb); return NULL; }
-    for (int yy = 0; yy < sh; yy++) {
-        const guchar *row = px + (size_t)yy * stride;
-        unsigned char *dst = packed + (size_t)yy * sw * 4;
-        for (int xx = 0; xx < sw; xx++) {
-            unsigned char R = row[xx * nch + 0];
-            unsigned char G = nch > 1 ? row[xx * nch + 1] : R;
-            unsigned char B = nch > 2 ? row[xx * nch + 2] : R;
-            unsigned char A = nch > 3 ? row[xx * nch + 3] : 255;
-            dst[xx * 4 + 0] = (unsigned char)(B * A / 255);
-            dst[xx * 4 + 1] = (unsigned char)(G * A / 255);
-            dst[xx * 4 + 2] = (unsigned char)(R * A / 255);
-            dst[xx * 4 + 3] = A;
-        }
-    }
+    cairo_surface_t *tmp = pixbuf_to_surface(pb);
     g_object_unref(pb);
-    cairo_surface_t *out = scale_to(packed, sw, sh, target_w, target_h, mode);
-    free(packed);
-    return out;
+    return scale_surface(tmp, sw, sh, target_w, target_h, mode);
 }
 
 cairo_surface_t *render_pixbuf_surface(void *pixbuf_ptr, int w, int h) {
@@ -210,42 +210,10 @@ cairo_surface_t *render_pixbuf_surface(void *pixbuf_ptr, int w, int h) {
     if (!pb) return NULL;
     int sw = gdk_pixbuf_get_width(pb);
     int sh = gdk_pixbuf_get_height(pb);
-    int nch = gdk_pixbuf_get_n_channels(pb);
-    int stride = gdk_pixbuf_get_rowstride(pb);
-    guchar *px = gdk_pixbuf_get_pixels(pb);
-    unsigned char *packed = malloc((size_t)sw * sh * 4);
-    if (!packed) return NULL;
-    for (int yy = 0; yy < sh; yy++) {
-        const guchar *row = px + (size_t)yy * stride;
-        unsigned char *dst = packed + (size_t)yy * sw * 4;
-        for (int xx = 0; xx < sw; xx++) {
-            unsigned char R = row[xx * nch + 0];
-            unsigned char G = nch > 1 ? row[xx * nch + 1] : R;
-            unsigned char B = nch > 2 ? row[xx * nch + 2] : R;
-            unsigned char A = nch > 3 ? row[xx * nch + 3] : 255;
-            dst[xx * 4 + 0] = (unsigned char)(B * A / 255);
-            dst[xx * 4 + 1] = (unsigned char)(G * A / 255);
-            dst[xx * 4 + 2] = (unsigned char)(R * A / 255);
-            dst[xx * 4 + 3] = A;
-        }
-    }
-    cairo_surface_t *out;
+    cairo_surface_t *tmp = pixbuf_to_surface(pb);
     if (w > 0 && h > 0)
-        out = scale_to(packed, sw, sh, w, h, RENDER_MODE_FILL);
-    else {
-        out = cairo_image_surface_create_for_data(packed, CAIRO_FORMAT_ARGB32,
-                                                  sw, sh, sw * 4);
-        /* caller must keep data alive: copy instead */
-        cairo_surface_t *copy = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sw, sh);
-        cairo_t *cr = cairo_create(copy);
-        cairo_set_source_surface(cr, out, 0, 0);
-        cairo_paint(cr);
-        cairo_destroy(cr);
-        cairo_surface_destroy(out);
-        out = copy;
-    }
-    free(packed);
-    return out;
+        return scale_surface(tmp, sw, sh, w, h, RENDER_MODE_FILL);
+    return tmp;
 }
 
 long long render_now_ms(void) {

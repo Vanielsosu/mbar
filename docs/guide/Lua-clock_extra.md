@@ -3,26 +3,11 @@
 Date and time with seconds. Left click toggles between 24-hour and 12-hour
 formatting.
 
-## Configuration
 
-```toml
-[bar-1]
-right = ["lua:clock_extra"]
+## Options
 
-[widget.lua.clock_extra]
-# format = "%a %d %b %H:%M:%S"   # optional; overrides the built-in formats
-padding = 10
-fg = "#d4d4d4"
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `format` | see below | custom `os.date`/`strftime` format; overrides the 12h/24h toggle |
-| `padding` | `10` | horizontal padding (host option) |
-| `fg` | `"#d4d4d4"` | text colour (host option) |
-
-`icon_size`, `spacing`, `show_icon` and `hover_bg` are accepted by the host but
-have no effect on this text-only widget.
+All options, defaults and shared host options are listed in
+[Widget-Options](Widget-Options.md#clock_extra).
 
 ## Display
 
@@ -52,13 +37,3 @@ None; the text is recomputed on every 1000 ms polling tick.
 ## Requirements
 
 - None beyond the host; uses Lua's `os.date()` only.
-
-## Example
-
-```toml
-[bar-1]
-right = ["lua:clock_extra"]
-
-[widget.lua.clock_extra]
-fg = "#83e0f2"
-```

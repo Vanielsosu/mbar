@@ -82,7 +82,7 @@ bars = 2                          # optional; defaults to number of [bar-N] sect
 
 [bar-1]
 output = "DP-1"                   # monitor name, or "all"/absent = every monitor
-position = "top"                  # top|bottom
+position = "top"                  # top|bottom|left|right
 height = 32
 layer = "top"                     # background|bottom|top|overlay
 left = ["taglist"]
@@ -1391,3 +1391,87 @@ Patch release so the tag-triggered release workflow runs end-to-end on Ubuntu 24
   tarball matches that pin and strips the packaged binary. No functional
   changes; tests unchanged: **C 271, core 100, bytebuf 100, Lua 203**,
   `make SANITIZE=1 test` clean.
+
+### 12.18 0.8.2 — vertical bars, workspace/window previews, service and lifecycle fixes
+
+Feature release. All WIP changes from the 0.8.2 cycle are included; tests were
+extended from C 271 to **C 320**, with core 100, bytebuf 100 and Lua 203
+unchanged.
+
+- **Vertical bars**: `[bar-N] position` accepts `top | bottom | left | right`.
+  Effective thickness is `bar_cfg_thickness()`: horizontal bars use `height`;
+  vertical bars use `width` when it is non-zero, otherwise `height` (both are
+  validated 8..512; `width` may be `0`). Vertical bars anchor to the full output
+  height (`full_height`, `set_size(0)`), while horizontal bars use `height` as
+  thickness. Content is drawn through a rotated cairo surface (clockwise),
+  input is mapped back with
+  `bar_surface_to_logical` (`ly = surface_w - 1 - sx`, `lx = sy`), damage rects
+  map through `bar_logical_to_surface_rect`, autohide slivers/margins sit on the
+  bar's edge, and drop-downs open beside the bar clamped to the bar length.
+  Config validation rejects unknown positions and out-of-range widths; `-p`
+  reports `[bar-N] width must be 8..512` / `position must be
+  top|bottom|left|right`.
+- **Taglist workspace previews**: `preview` on `[widget.taglist]` accepts
+  `true | 1 | yes | hover | hover-open` (boolean or string); `preview_delay_ms`
+  defaults to 350, `preview-autohide-delay` (aliases `preview_autohide_delay`,
+  `preview_autohide_delay_ms`) defaults to 300, and `preview_width` defaults to
+  240 (clamped 140..640). A hovered/clicked tag shows a mini map of its
+  workspace: monitor outline, window rectangles with app icons, z-order with
+  focused/tiled/floating tint, and a minimized strip. Clicking a window row
+  dispatches `view,<tag>` followed by `focusid client,<id>`. The pure geometry
+  helper `tag_preview_map_rect(...)` is unit-tested.
+- **Taskbar and tray**: taskbar preview hover switches immediately to the
+  window under the cursor; `preview-autohide-delay` (hyphen or underscore)
+  defaults to 300; the Close button restores minimized clients (label
+  `Restore`), and middle click toggles minimized via `restore_minimized`. Tray
+  drop-downs open anchored to the clicked icon (`bar_dropdown_open_at`), skip
+  hidden dbusmenu rows, and resolve path-form SNI item addresses such as
+  `org/ayatana/NotificationItem/steam`.
+- **Notifications and toasts**: `image-data` / `icon_data` hints are decoded as
+  RGBA with stride/channel handling and premultiplied alpha; a replacement
+  notification keeps its id; popup expiry uses `popup_until` instead of the
+  history `expire_at`, so short client timeouts are not cut further; icon cache
+  entries are freed on replace/remove. The server checks that
+  `dbus_bus_request_name` actually acquired `org.freedesktop.Notifications`.
+- **Lua host**: `panel.watch` and `panel.exec_async` children run in their own
+  process group (`lw_spawn_pipe(..., new_pgroup)`, `pipe2(O_CLOEXEC)`) and are
+  killed as a group on teardown; watch output line handling is fixed; a widget
+  redraws only when `refresh_text` changes text, icon or colours; `tick_ms <= 0`
+  disables the periodic tick; drop-down sizes are computed when height is
+  omitted; subscriptions unref on destroy.
+- **Services and platform**: Reactor tick timer is only armed as a 4 Hz fallback
+  when D-Bus glue is missing; failed reactor hooks cancel cleanly; wallpaper
+  monitors are indexed correctly; theme alpha and Qt view/button precedence are
+  fixed; weather reads `curl` stdout over a non-blocking pipe (no temp files),
+  kills the child on abort and uses a 65 KiB buffer; `modules/cpu_temp.lua`
+  scans `/sys/class/hwmon/hwmon0..15/temp1..8_input` directly; the `date`
+  widget shares `clock_create_kind` in `src/widgets/clock.c` (`date.c` removed),
+  ticks at midnight and supports `monday_first`; icon/surface/state-bus leaks
+  and fd lifecycle issues were fixed across bar, dropdown, tray, toast and
+  notification code. `bar_blit_damage` and dropdown blits only clear dirty
+  regions on a successful commit.
+- **Tests**: 49 new C checks (C 271 → 320) cover vertical config validation and
+  diffing, `bar_surface_to_logical`, logical→surface damage mapping, autohide
+  margins, dropdown placement, vertical layout/hit-testing, tag preview map
+  geometry and preview config options. `make test` passes C 320, core 100,
+  bytebuf 100, Lua 203; `make SANITIZE=1 test` is clean.
+- **Docs**: wiki and guide de-duplicated — `Widget-Options.md` is the sole option
+  reference (all built-in and bundled Lua tables, vertical/preview options);
+  `Widgets.md` describes behaviour/interactions only; `Configuration.md` covers
+  sections, colours, reload and logging; Lua module pages keep behaviour and a
+  quick start and link to `Widget-Options` instead of repeating option tables or
+  examples; `Lua-Widgets.md` drops changelog/history and bundled-widget tables;
+  `Troubleshooting.md` links to the owning page; `Home.md`/`docs/guide/README.md`
+  is a concise landing with one documentation index; the root `README.md` was
+  reduced to features, 0.8.2 highlights, install and docs links (older release
+  notes link to GitHub Releases). All guide pages plus `Architecture.md` are
+  mirrored to the wiki; `Installation`, `Development`, `Credits` and the root
+  README carry 0.8.2 references.
+- **Version/package metadata**: `Makefile`, `src/version.h`,
+  `src/notify.c` (`GetServerInformation` now uses `MBAR_VERSION` instead of a
+  hard-coded string), `config/config.toml`, `PKGBUILD` (including the
+  reproducible tarball checksum), `packaging/nfpm.yaml`, `rpm/mbar.spec`
+  (version + changelog), `debian/changelog`, `README`, `Installation` and
+  `Development` updated to 0.8.2. Release artifacts: source tarball, `.deb`,
+  `.rpm`, Arch package and `SHA256SUMS`, built by the tag-triggered workflow on
+  `v0.8.2`.

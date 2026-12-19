@@ -114,7 +114,8 @@ static bool nw_click(Widget *w, uint32_t button, int x, int y) {
 
 static void nw_tick(Widget *w, long long now_ms) {
     w->next_tick = now_ms + 30000;
-    bar_redraw(w->bar);
+    if (bar_dropdown_is_open(w->bar) && bar_dropdown_owner(w->bar) == w)
+        bar_redraw(w->bar);
 }
 
 static void dd_size(Widget *w, int *width, int *height) {

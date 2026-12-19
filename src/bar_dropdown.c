@@ -32,6 +32,17 @@ void bar_dropdown_defer_close(Bar *bar, int delay_ms) {
     bar->dd.close_at = render_now_ms() + delay_ms;
 }
 
+void bar_dropdown_cancel_close(Bar *bar) {
+    if (!bar || !bar->dd.open) return;
+    bar->dd.close_at = 0;
+}
+
+void bar_dropdown_set_autohide_delay(Bar *bar, int delay_ms) {
+    if (!bar) return;
+    if (delay_ms < 0) delay_ms = 0;
+    bar->dd.autohide_delay_ms = delay_ms;
+}
+
 static void dd_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     (void)s;
     Bar *bar = ud;
@@ -44,6 +55,11 @@ static void dd_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     bar->dd.configured = true;
     bar->dd.cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     bar->dd.cr = cairo_create(bar->dd.cs);
+    cairo_font_options_t *fo = cairo_font_options_create();
+    cairo_font_options_set_hint_style(fo, CAIRO_HINT_STYLE_NONE);
+    cairo_font_options_set_antialias(fo, CAIRO_ANTIALIAS_GRAY);
+    cairo_set_font_options(bar->dd.cr, fo);
+    cairo_font_options_destroy(fo);
     /* A PangoLayout is bound to the cairo context it was created with, so a
      * fresh menu surface needs a fresh layout (widgets use bar_dd_layout()
      * while drawing a drop-down). */
@@ -79,9 +95,10 @@ static void dd_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
     bar->dd.px = x;
     bar->dd.py = y;
     bar->dd.ptr_inside = true;
-    if (bar->dd.open && bar->dd.owner && bar->dd.owner->ops->dropdown_motion)
+    if (bar->dd.open && bar->dd.owner && bar->dd.owner->ops->dropdown_motion) {
         bar->dd.owner->ops->dropdown_motion(bar->dd.owner, x, y);
-    if (bar->dd.open && bar->dd.configured) bar_dd_draw(bar);
+        if (bar->dd.open && bar->dd.configured) bar_dd_draw(bar);
+    }
 }
 
 static void dd_leave(WlSurface *s, void *ud) {
@@ -94,7 +111,9 @@ static void dd_leave(WlSurface *s, void *ud) {
         bar->dd.owner->ops->dropdown_motion(bar->dd.owner, -1, -1);
         if (bar->dd.open && bar->dd.configured) bar_dd_draw(bar);
     }
-    bar->dd.close_at = render_now_ms() + 300;
+    int delay = bar->dd.autohide_delay_ms;
+    if (delay < 0) delay = 0;
+    bar->dd.close_at = render_now_ms() + delay;
 }
 
 static void dd_key(WlSurface *s, uint32_t key, uint32_t state, void *ud) {
@@ -129,31 +148,33 @@ void bar_dd_draw(Bar *bar) {
     if (!buf || !pixels) return;
     unsigned char *src = cairo_image_surface_get_data(bar->dd.cs);
     int src_stride = cairo_image_surface_get_stride(bar->dd.cs);
-    for (int y = 0; y < bar->dd.h; y++)
-        memcpy((unsigned char *)pixels + (size_t)y * stride,
-               src + (size_t)y * src_stride, (size_t)bar->dd.w * 4);
+    if (stride == src_stride && stride == bar->dd.w * 4) {
+        memcpy(pixels, src, (size_t)bar->dd.h * (size_t)stride);
+    } else {
+        for (int y = 0; y < bar->dd.h; y++)
+            memcpy((unsigned char *)pixels + (size_t)y * stride,
+                   src + (size_t)y * src_stride, (size_t)bar->dd.w * 4);
+    }
     wayland_surface_commit(bar->dd.surface, buf);
 }
 
-void bar_dropdown_toggle(Bar *bar, Widget *owner) {
+static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
     if (!bar || !owner) return;
-    if (bar->dd.open && bar->dd.owner == owner) {
-        bar_dropdown_close(bar);
-        return;
-    }
     if (!owner->ops->dropdown_size || !owner->ops->dropdown_draw) return;
 
     int w = 0, h = 0;
     owner->ops->dropdown_size(owner, &w, &h);
-    if (w <= 0 || h <= 0) return;
-    if (w > bar->width) w = bar->width;
-    if (w <= 0 || h <= 0) return;
+    BarDropdownPlace p = bar_dropdown_place(bar->bcfg.position,
+                                            bar->width, bar->height,
+                                            anchor_x, w, h);
+    if (p.w <= 0 || p.h <= 0) return;
 
     bar->dd.owner = owner;
-    bar->dd.w = w;
-    bar->dd.h = h;
+    bar->dd.w = p.w;
+    bar->dd.h = p.h;
     bar->dd.open = true;
     bar->dd.close_at = 0;
+    bar->dd.autohide_delay_ms = 300;
     bar->dd.px = -1;
     bar->dd.py = -1;
     bar->dd.ptr_inside = false;
@@ -162,29 +183,21 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
      * drop-down stays open. */
     bar_autohide_cancel(&bar->ah);
 
-    int px = owner->x;
-    if (px + w > bar->width - 4) px = bar->width - w - 4;
-    if (px < 4) px = 4;
-
-    bool top = strcmp(bar->bcfg.position, "bottom") != 0;
-    /* The layer-surface margin is measured from the output edge, so the bar
-     * height must NOT be added again here: top bars get a 2px gap under the
-     * bar, bottom bars a 2px gap above it. */
-    int margin_y = 2;
-
     if (!bar->dd.surface) {
         bar->dd.configured = false; /* wait for dd_configure() before drawing */
         WlSurfaceCfg sc = {
             .ns = "mbar-dropdown",
             .output = bar->output_name,
             .layer = 3,
-            .anchor_top = top,
+            .anchor_top = p.anchor_top,
+            .anchor_x = p.anchor_x,
             .full_width = false,
-            .width = w,
-            .height = h,
+            .full_height = false,
+            .width = p.w,
+            .height = p.h,
             .exclusive = 0,
-            .margin_x = px,
-            .margin_y = margin_y,
+            .margin_x = p.margin_x,
+            .margin_y = p.margin_y,
             .keyboard = true,
         };
         WlCallbacks cb = {
@@ -203,9 +216,25 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
          * configure before attaching a new buffer again. */
         bar->dd.configured = false;
         wayland_surface_set_exclusive(bar->dd.surface, 0);
-        wayland_surface_set_margin(bar->dd.surface, px, margin_y);
-        wayland_surface_set_size(bar->dd.surface, w, h);
+        wayland_surface_set_margin(bar->dd.surface, p.margin_x, p.margin_y);
+        wayland_surface_set_size(bar->dd.surface, p.w, p.h);
     }
+}
+
+void bar_dropdown_open_at(Bar *bar, Widget *owner, int anchor_x) {
+    if (!bar || !owner) return;
+    if (bar->dd.open && bar->dd.owner != owner) bar_dropdown_close(bar);
+    bar_dropdown_open_internal(bar, owner, anchor_x);
+}
+
+void bar_dropdown_toggle(Bar *bar, Widget *owner) {
+    if (!bar || !owner) return;
+    if (bar->dd.open && bar->dd.owner == owner) {
+        bar_dropdown_close(bar);
+        return;
+    }
+    if (bar->dd.open) bar_dropdown_close(bar);
+    bar_dropdown_open_internal(bar, owner, owner->x);
 }
 
 void bar_dropdown_close(Bar *bar) {

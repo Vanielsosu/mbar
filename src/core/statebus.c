@@ -71,7 +71,8 @@ void statebus_publish(StateBus *bus, uint32_t topics) {
     /* Snapshot the subscriber list so a callback that unsubscribes (or
      * subscribes) during delivery cannot invalidate the iteration. */
     int n = bus->count;
-    Subscriber *snap = malloc((size_t)n * sizeof(*snap));
+    Subscriber stack_snap[16];
+    Subscriber *snap = (n <= 16) ? stack_snap : malloc((size_t)n * sizeof(*snap));
     if (!snap) {
         /* Fall back to in-place iteration; callbacks in this project never
          * mutate the bus while being called. */
@@ -87,7 +88,7 @@ void statebus_publish(StateBus *bus, uint32_t topics) {
         uint32_t hit = snap[i].topics & topics;
         if (hit) snap[i].cb(snap[i].ud, hit);
     }
-    free(snap);
+    if (snap != stack_snap) free(snap);
 }
 
 int statebus_subscriber_count(const StateBus *bus) {

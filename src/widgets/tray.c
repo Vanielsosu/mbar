@@ -53,7 +53,8 @@ static int tw_measure(Widget *w, int h) {
     return n * sz + (n - 1) * d->spacing + d->padding * 2;
 }
 
-static void draw_fallback(cairo_t *cr, int x, int y, int sz, const char *title) {
+static void draw_fallback(Widget *w, cairo_t *cr, int x, int y, int sz,
+                          const char *title) {
     double r, g, b, a;
     if (parse_color("#4a4a4a", &r, &g, &b, &a)) {
         cairo_set_source_rgba(cr, r, g, b, a);
@@ -61,25 +62,7 @@ static void draw_fallback(cairo_t *cr, int x, int y, int sz, const char *title) 
         cairo_fill(cr);
     }
     char ch[2] = { title && title[0] ? title[0] : '?', 0 };
-    cairo_surface_t *sur = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sz, sz);
-    cairo_t *c = cairo_create(sur);
-    PangoLayout *l = pango_cairo_create_layout(c);
-    PangoFontDescription *fd = pango_font_description_new();
-    pango_font_description_set_size(fd, (int)(sz * 0.6 * PANGO_SCALE));
-    pango_layout_set_font_description(l, fd);
-    pango_layout_set_text(l, ch, -1);
-    int pw = 0, ph = 0;
-    pango_layout_get_pixel_size(l, &pw, &ph);
-    cairo_set_source_rgba(c, 0.9, 0.9, 0.9, 1.0);
-    cairo_move_to(c, (sz - pw) / 2.0, (sz - ph) / 2.0);
-    pango_cairo_show_layout(c, l);
-    pango_font_description_free(fd);
-    g_object_unref(l);
-    cairo_destroy(c);
-    cairo_surface_flush(sur);
-    cairo_set_source_surface(cr, sur, x, y);
-    cairo_paint(cr);
-    cairo_surface_destroy(sur);
+    draw_text(cr, bar_layout(w->bar), ch, x, y, sz, sz, "#e6e6e6", true);
 }
 
 static void tw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
@@ -103,7 +86,7 @@ static void tw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
              * be exactly sz x sz. */
             render_icon_fit(cr, icon, cx, cy, sz, sz);
         } else {
-            draw_fallback(cr, cx, cy, sz, tray_item_title(i));
+            draw_fallback(w, cr, cx, cy, sz, tray_item_title(i));
         }
         cx += sz + d->spacing;
     }
@@ -166,24 +149,24 @@ static void open_menu(Widget *w, int idx) {
     d->depth = 0;
     d->parent_ids[0] = 0;
     if (!load_menu(d, idx, 0)) return;
-    if (!d->dd_open) {
-        d->dd_open = true;
-        bar_dropdown_toggle(w->bar, w);
-    } else {
-        /* Already open on this widget: re-measure the surface. */
-        bar_dropdown_close(w->bar);
-        d->dd_open = true;
-        bar_dropdown_toggle(w->bar, w);
-    }
+    int sz = d->icon_size < 16 ? 16 : d->icon_size;
+    int anchor_x = w->x + d->padding + idx * (sz + d->spacing);
+    if (bar_dropdown_is_open(w->bar)) bar_dropdown_close(w->bar);
+    d->dd_open = true;
+    bar_dropdown_open_at(w->bar, w, anchor_x);
 }
 
-static void close_menu(Widget *w) {
+static void dd_on_close(Widget *w) {
     TrayWidgetData *d = w->data;
     d->dd_open = false;
     d->nrows = 0;
     d->depth = 0;
     d->dd_hover = -1;
+}
+
+static void close_menu(Widget *w) {
     bar_dropdown_close(w->bar);
+    dd_on_close(w);
 }
 
 static bool tw_click(Widget *w, uint32_t button, int x, int y) {
@@ -358,7 +341,9 @@ Widget *tray_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_draw = dd_draw,
         .dropdown_click = dd_click,
         .dropdown_motion = dd_motion,
+        .dropdown_close = dd_on_close,
         .destroy = tw_destroy,
+        .multi_item_dropdown = true,
         .topics = STATEBUS_TOPIC_TRAY,
     };
     w->ops = &ops;

@@ -1,11 +1,15 @@
 # Troubleshooting
 
-## The bar does not appear
+Quick checks for the most common problems. Configuration details live on the
+linked pages.
 
-1. Validate the config: `mbar -p -c ~/.config/mbar/config.toml` — it prints the
-   error and exits non-zero on invalid values.
+## The bar does not appear or refuses to start
+
+1. Validate the config: `mbar -p -c ~/.config/mbar/config.toml` prints invalid
+   values and exits non-zero. Unknown keys are only warnings; a wrong value
+   aborts start-up (for example `[bar-1] position must be top|bottom|left|right`).
 2. Run it from a terminal and read stderr:
-   `mbar -c ~/.config/mbar/config.toml`
+   `mbar -c ~/.config/mbar/config.toml`.
 3. Check that you are inside a MangoWM Wayland session:
    `echo $WAYLAND_DISPLAY $XDG_CURRENT_DESKTOP`.
 4. Check the layer surfaces: `mmsg get all-layers` should list
@@ -13,53 +17,47 @@
 5. If another bar (another mbar instance or a different panel) is already on the
    same output, both may render on top of each other.
 
-## Config errors
-
-Unknown keys are warnings; wrong values abort start-up with a message like
-`[bar-1] position must be top|bottom`. Run with `-p` after every edit.
+See also [Configuration](Configuration.md) for `-c`, `-p` and reload options.
 
 ## Tray shows no icons / icons do nothing
 
-See [Tray](Tray.md) — most cases are a missing/dead SNI item in the application or
-another tray host also running.
+See [Tray](Tray.md#troubleshooting); most cases are a missing/dead SNI item in the
+application or another tray host also running.
 
 ## Notifications never appear
 
 - Another daemon owns `org.freedesktop.Notifications` (dunst/mako/swaync). mbar
   then stays passive; either disable the other daemon or set
-  `[notifications] enabled = false`.
+  `[notifications] enabled = false` — see [Notifications](Notifications.md#opting-out).
 - Only the built-in server shows mbar toasts; a foreign daemon shows its own
   popups.
 - Check with `notify-send test` and `MBAR_DEBUG=1 mbar ...`.
 
 ## Weather widget is empty
 
-`curl` must be installed and `[widget.weather] url` reachable. The widget hides
-itself while no data is available. Increase `interval` if you hit rate limits.
+`curl` must be installed and `[widget.weather] url` reachable; the widget hides
+itself while no data is available. Increase `interval` if you hit rate limits
+(see [Widget-Options](Widget-Options.md#weather)).
 
 ## Lua widget missing
 
-- `lua:<name>` prints `[lua] widget '<name>': ...` on stderr with the reason
-  (module not found, Lua error, missing `text()`).
-- Module directory: `[lua] dir` (default `~/.config/mbar/widgets`), then
-  `/usr/share/mbar/modules`, then `./modules`; a module can be `<name>.lua` or
-  `<name>/init.lua`.
-- A module that errors shows `!<name>` and retries with exponential backoff
-  (1 s, 2 s, 4 s, 8 s, 16 s, then every 30 s), reloading from disk; fix the
-  file and the widget recovers without a restart.
+- `lua:<name>` prints `[lua] widget '<name>': ...` on stderr with the reason.
+- Module lookup, recovery and backoff are described in
+  [Lua Widgets](Lua-Widgets.md#error-recovery-and-reloading); fix the file and the
+  widget recovers without a restart.
 
 ## Wallpaper not changing
 
 - `[wallpaper] enabled = true`, `folder` exists and has more than one image,
-  `interval_sec` > 0.
-- A single image is static by design.
-- Another wallpaper daemon may be painting over mbar's background layer.
+  and `interval_sec` > 0; a single image is static by design.
+- Another wallpaper daemon may be painting over mbar's background layer; see
+  [Wallpaper](Wallpaper.md) for the options and per-monitor overrides.
 
 ## Autohide behaviour
 
-- `autohide = true` on the bar (or `[general] autohide`); a 3 px reveal sliver
-  stays at the edge so the pointer can reach the bar.
-- `hide_delay_ms` controls the delay before hiding.
+`autohide` and `hide_delay_ms` (bar or `[general]`), the reveal sliver and the
+`position`/`width` interaction for vertical bars are covered in
+[Configuration](Configuration.md#input-and-autohide).
 
 ## Debug logging
 
@@ -68,16 +66,8 @@ MBAR_DEBUG=1 mbar -c ~/.config/mbar/config.toml 2>&1 | tee mbar.log
 ```
 
 Prints Wayland protocol activity, tray item discovery/activation, configure
-events and lua module errors. Please include the log when reporting an issue.
+events and Lua module errors. Include the log when reporting an issue.
 
-For a persistent file log use `--log` (see
-[Configuration](Configuration.md#diagnostics-and-file-logging---log)):
-
-```sh
-mbar -c ~/.config/mbar/config.toml --log ~/.cache/mbar.log
-```
-
-It writes timestamped `[WARN]`, `[INFO]` and `[MEM]` lines and rotates the file
-to `<file>.1` at 2 MiB. Memory reports are logged every 30 minutes, on
-`SIGUSR1` and at shutdown; the periodic and `SIGUSR1` reports are followed by
-an `[INFO] [cache]` line with the icon-cache count and Lua heap size.
+For a persistent file log add `--log`; see
+[Configuration](Configuration.md#diagnostics-and-file-logging---log) for the
+format, rotation and memory reports.

@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.8.1
+VERSION := 0.8.2
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
@@ -31,7 +31,7 @@ SERVICES_SRC := src/notify.c src/toast.c src/tray.c src/tray_icon.c \
 UI_SRC := src/main.c src/bar.c src/bar_layout.c src/bar_autohide.c \
           src/bar_dropdown.c src/widget.c src/lua_widget.c src/lua_children.c \
           src/widgets/taglist.c src/widgets/taskbar.c src/widgets/tray.c \
-          src/widgets/clock.c src/widgets/date.c src/widgets/weather.c \
+          src/widgets/clock.c src/widgets/weather.c \
           src/widgets/sysmon.c src/widgets/notifications.c \
           src/widgets/caffeine.c src/widgets/keyboard.c
 SRC := $(UI_SRC) $(CORE_SRC) $(GFX_SRC) $(WAYLAND_SRC) $(SERVICES_SRC)

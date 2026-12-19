@@ -3,28 +3,11 @@
 CPU package temperature read from hwmon sysfs. The hottest `temp*_input`
 sensor is shown; no external tools are needed.
 
-## Configuration
 
-```toml
-[bar-1]
-right = ["lua:cpu_temp"]
+## Options
 
-[widget.lua.cpu_temp]
-label = "T"                                    # default prefix
-# path = "/sys/class/hwmon/hwmon0/temp1_input" # explicit sensor file
-padding = 10
-fg = "#d4d4d4"
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `label` | `"T"` | prefix before the temperature |
-| `path` | (auto) | explicit sysfs file to read instead of scanning hwmon |
-| `padding` | `10` | horizontal padding (host option) |
-| `fg` | `"#d4d4d4"` | text colour (host option) |
-
-`icon_size`, `spacing`, `show_icon` and `hover_bg` are not used by this
-module.
+All options, defaults and shared host options are listed in
+[Widget-Options](Widget-Options.md#cpu_temp).
 
 ## Display
 
@@ -52,13 +35,3 @@ None; polling every 2000 ms.
 
 - Linux `hwmon` sysfs (`/sys/class/hwmon/...`).
 - `ls` (used for the automatic sensor scan; the drop-down always scans hwmon).
-
-## Example
-
-```toml
-[bar-1]
-right = ["lua:cpu_temp"]
-
-[widget.lua.cpu_temp]
-label = "CPU"
-```

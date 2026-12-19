@@ -440,11 +440,14 @@ static void app_on_tick(void *ud, int timer_id) {
 }
 
 static void app_schedule_tick(App *a, long long now) {
-    long long target = now + 250;
+    /* Only fall back to a 4 Hz poll when a D-Bus connection lacks reactor glue. */
+    long long target = 0;
+    if ((a->notify && !a->notify_glue) || (tray_active() && !a->tray_glue))
+        target = now + 250;
 #define CONSIDER(d)                                                            \
     do {                                                                       \
         long long d_ = (d);                                                    \
-        if (d_ > 0 && d_ < target) target = d_;                                \
+        if (d_ > 0 && (!target || d_ < target)) target = d_;                   \
     } while (0)
     if (a->polling) {
         CONSIDER(a->next_refresh);
@@ -458,6 +461,14 @@ static void app_schedule_tick(App *a, long long now) {
     if (log_enabled()) CONSIDER(a->next_mem_log);
 #undef CONSIDER
 
+    if (target == 0) {
+        if (a->tick_timer) {
+            reactor_cancel_timer(a->reactor, a->tick_timer);
+            a->tick_timer = 0;
+            a->tick_deadline = 0;
+        }
+        return;
+    }
     if (a->tick_timer && a->tick_deadline == target) return;
     if (a->tick_timer) {
         reactor_cancel_timer(a->reactor, a->tick_timer);
@@ -555,9 +566,9 @@ static void app_after(void *ud) {
 static void app_wl_cb(void *ud, int fd, EventMask events) {
     App *a = ud;
     (void)fd;
-    /* An event arrived: the read registration was consumed by libwayland. */
-    a->wl_ready = false;
     if (events & EV_READ) {
+        /* An event arrived: the read registration was consumed by libwayland. */
+        a->wl_ready = false;
         if (!wayland_read_events(a->wl)) {
             log_warn("mbar: compositor connection lost (read)\n");
             wayland_log_error(a->wl);
@@ -566,6 +577,10 @@ static void app_wl_cb(void *ud, int fd, EventMask events) {
         return;
     }
     if (events & (EV_HUP | EV_ERR)) {
+        if (a->wl_ready) {
+            wayland_cancel_read(a->wl);
+            a->wl_ready = false;
+        }
         log_warn("mbar: compositor connection lost (hup)\n");
         wayland_log_error(a->wl);
         reactor_stop(a->reactor);

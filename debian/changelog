@@ -1,3 +1,28 @@
+mbar (0.8.2-1) unstable; urgency=medium
+
+  * Vertical bars: bar `position = "left" | "right"` with optional `width`
+    (8..512 px); content, input mapping, damage, autohide and drop-down
+    placement follow the orientation.
+  * Taglist workspace previews (`preview`, `preview_delay_ms`,
+    `preview-autohide-delay`, `preview_width`): workspace mini map with window
+    rectangles/icons, tiled/floating/focused distinction and minimized strip.
+  * Taskbar/tray: hover preview prioritises the window under the cursor,
+    `preview-autohide-delay`, restore-minimized action; tray menus anchor to the
+    clicked icon, skip hidden dbusmenu rows and resolve path-form SNI addresses.
+  * Notifications: correct `image-data`/`icon_data` decoding (RGBA, stride,
+    premultiplied alpha), replacement keeps the notification id, popup expiry
+    uses `popup_until`; icon caches freed on replace/remove.
+  * Lua and services: watch/async children run in their own process group and
+    are killed on teardown; redraw only on visible text/icon/colour changes;
+    `tick_ms = 0` disables polling; weather reads curl over a non-blocking pipe;
+    cpu_temp reads sysfs directly; Reactor/Wayland/D-Bus lifecycle and leak
+    fixes.
+  * Docs and wiki de-duplicated: Widget-Options is the single option reference;
+    Home/Lua module pages no longer repeat tables, examples or changelog.
+  * Tests: C 320, core 100, bytebuf 100, Lua 203, all passing; sanitizer clean.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Sat, 19 Dec 2026 16:00:00 +0000
+
 mbar (0.8.1-1) unstable; urgency=medium
 
   * CI portability fixes for Ubuntu 24.04 (Pango 1.52, GCC 13):

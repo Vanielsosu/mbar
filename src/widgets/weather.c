@@ -1,15 +1,17 @@
 /* weather.c — current weather via wttr.in (curl child process). */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include "render.h"
 #include "widget_int.h"
+
+#define WF_BUF_SIZE 65536
 
 typedef struct {
     char url[256];
@@ -19,38 +21,58 @@ typedef struct {
     char fg[32];
     bool fetching;
     pid_t pid;
+    int fd;
+    char *buf;
+    size_t len;
     long long start;
     long long next_fetch;
     bool have;
     char text[96];
-    char file[256];
 } WeatherData;
+
+static void wf_abort(WeatherData *d, long long now_ms) {
+    if (d->fd >= 0) { close(d->fd); d->fd = -1; }
+    if (d->pid > 0) { kill(d->pid, SIGKILL); d->pid = -1; }
+    free(d->buf);
+    d->buf = NULL;
+    d->len = 0;
+    d->fetching = false;
+    d->next_fetch = now_ms + (long long)d->interval * 1000;
+}
 
 static void wf_fetch(WeatherData *d) {
     if (d->fetching) return;
-    snprintf(d->file, sizeof(d->file), "/tmp/mbar-weather-%d.json",
-             (int)getpid());
-    unlink(d->file);
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) < 0) return;
+    char *buf = malloc(WF_BUF_SIZE);
+    if (!buf) { close(pfd[0]); close(pfd[1]); return; }
     pid_t pid = fork();
-    if (pid < 0) return;
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); free(buf); return; }
     if (pid == 0) {
-        execlp("curl", "curl", "-sf", "--max-time", "8", "-o", d->file,
-               d->url, (char *)NULL);
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
+        close(pfd[0]);
+        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
+        close(pfd[1]);
+        execlp("curl", "curl", "-sf", "--max-time", "8", d->url, (char *)NULL);
         _exit(127);
     }
-    d->fetching = true;
+    close(pfd[1]);
+    int flags = fcntl(pfd[0], F_GETFL, 0);
+    if (flags >= 0) fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
+    d->fd = pfd[0];
     d->pid = pid;
+    d->buf = buf;
+    d->len = 0;
+    d->fetching = true;
     d->start = render_now_ms();
 }
 
 static void wf_parse(WeatherData *d) {
-    FILE *f = fopen(d->file, "r");
-    if (!f) return;
-    static char buf[65536];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    unlink(d->file);
-    buf[n] = '\0';
+    if (!d->buf || d->len == 0) return;
+    d->buf[d->len] = '\0';
+    const char *buf = d->buf;
 
     int temp = 0;
     const char *p = strstr(buf, "\"temp_C\":");
@@ -79,34 +101,39 @@ static void wf_parse(WeatherData *d) {
                  d->unit[0] ? d->unit : "C", desc);
         d->have = true;
     }
-    d->next_fetch = render_now_ms() + (long long)d->interval * 1000;
 }
 
 static void wf_tick(Widget *w, long long now_ms) {
     WeatherData *d = w->data;
-    w->next_tick = now_ms + 1000;
     if (d->fetching) {
-        int status = 0;
-        pid_t r = waitpid(d->pid, &status, WNOHANG);
-        if (r == d->pid) {
-            d->fetching = false;
-            if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
-                wf_parse(d);
-                bar_redraw(w->bar);
+        bool eof = false;
+        while (d->len < WF_BUF_SIZE - 1) {
+            ssize_t n = read(d->fd, d->buf + d->len, WF_BUF_SIZE - 1 - d->len);
+            if (n > 0) {
+                d->len += (size_t)n;
+            } else if (n == 0) {
+                eof = true;
+                break;
+            } else if (errno == EINTR) {
+                continue;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
             } else {
-                unlink(d->file);
-                d->next_fetch = now_ms + (long long)d->interval * 1000;
+                eof = true;
+                break;
             }
+        }
+        if (eof || d->len == WF_BUF_SIZE - 1) {
+            wf_parse(d);
+            wf_abort(d, now_ms);
+            if (d->have) bar_redraw(w->bar);
         } else if (now_ms - d->start > 12000) {
-            kill(d->pid, SIGKILL);
-            waitpid(d->pid, NULL, 0);
-            unlink(d->file);
-            d->fetching = false;
-            d->next_fetch = now_ms + (long long)d->interval * 1000;
+            wf_abort(d, now_ms);
         }
     } else if (now_ms >= d->next_fetch) {
         wf_fetch(d);
     }
+    w->next_tick = d->fetching ? now_ms + 250 : d->next_fetch;
 }
 
 static int wf_measure(Widget *w, int h) {
@@ -139,7 +166,7 @@ static void wf_init(Widget *w) {
 
 static void wf_destroy(Widget *w) {
     WeatherData *d = w->data;
-    if (d->fetching) { kill(d->pid, SIGKILL); waitpid(d->pid, NULL, 0); }
+    if (d) wf_abort(d, 0);
     free(d);
 }
 
@@ -150,6 +177,7 @@ Widget *weather_widget_create(Bar *bar, const Config *cfg) {
     snprintf(w->name, sizeof(w->name), "weather");
     w->bar = bar;
     w->data = d;
+    d->fd = -1;
     snprintf(d->url, sizeof(d->url), "%s",
              widget_opt_str(cfg, "weather", "url", "https://wttr.in/?format=j1"));
     d->interval = widget_opt_int(cfg, "weather", "interval", 900);

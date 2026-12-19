@@ -430,19 +430,24 @@ int reactor_run(Reactor *r)
 
     while (r->running) {
         if (r->prepare_fn && r->prepare_fn(r->prepare_ud) == 0) break;
-        if (!r->running) break;
+        if (!r->running) {
+            if (r->cancel_fn) r->cancel_fn(r->cancel_ud);
+            break;
+        }
 
         /* Nothing to wait on and nothing to wake us: don't block forever. */
         if (r->nwatches == 0 && r->heap_len == 0 && !r->extra_fill &&
-            !r->extra_handle)
+            !r->extra_handle) {
+            if (r->cancel_fn) r->cancel_fn(r->cancel_ud);
             break;
+        }
 
-        if (arm_timerfd(r) != 0) return -1;
+        if (arm_timerfd(r) != 0) goto err;
 
         size_t watch_count = r->nwatches;
         size_t base = watch_count + 1;
-        if (base < watch_count || base > (size_t)INT_MAX - 64) return -1;
-        if (ensure_pfds(r, base + 64) != 0) return -1;
+        if (base < watch_count || base > (size_t)INT_MAX - 64) goto err;
+        if (ensure_pfds(r, base + 64) != 0) goto err;
 
         for (size_t i = 0; i < watch_count; i++) {
             r->pfds[i].fd = r->watches[i].fd;
@@ -460,8 +465,8 @@ int reactor_run(Reactor *r)
                 size_t max = (size_t)r->pfds_cap - (size_t)extra_start;
                 if (max == 0) {
                     size_t want = (size_t)r->pfds_cap * 2;
-                    if (want <= (size_t)r->pfds_cap) return -1;
-                    if (ensure_pfds(r, want) != 0) return -1;
+                    if (want <= (size_t)r->pfds_cap) goto err;
+                    if (ensure_pfds(r, want) != 0) goto err;
                     continue;
                 }
                 int n = r->extra_fill(r->extra_ud, r->pfds, extra_start,
@@ -471,8 +476,8 @@ int reactor_run(Reactor *r)
                 if ((size_t)n == max) {
                     /* The hook filled every slot; it may have more. */
                     size_t want = (size_t)r->pfds_cap * 2;
-                    if (want <= (size_t)r->pfds_cap) return -1;
-                    if (ensure_pfds(r, want) != 0) return -1;
+                    if (want <= (size_t)r->pfds_cap) goto err;
+                    if (ensure_pfds(r, want) != 0) goto err;
                     continue;
                 }
                 extra_count = n;
@@ -488,7 +493,7 @@ int reactor_run(Reactor *r)
                 if (r->cancel_fn) r->cancel_fn(r->cancel_ud);
                 continue;
             }
-            return -1;
+            goto err;
         }
 
         /* Dispatch watches.  Look each fd up in the *current* watch array
@@ -524,4 +529,8 @@ int reactor_run(Reactor *r)
     }
 
     return 0;
+
+err:
+    if (r->cancel_fn) r->cancel_fn(r->cancel_ud);
+    return -1;
 }

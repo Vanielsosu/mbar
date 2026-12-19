@@ -4,26 +4,11 @@ Drop-down-only example widget: shows a short text label and opens an
 informational keybinding cheatsheet when clicked. Use it as a template for
 menus that do not act on clicks themselves.
 
-## Configuration
 
-```toml
-[bar-1]
-right = ["lua:quickmenu"]
+## Options
 
-[widget.lua.quickmenu]
-label = "menu"
-padding = 10
-fg = "#d4d4d4"
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `label` | `"menu"` | bar text |
-| `padding` | `10` | horizontal padding (host option) |
-| `fg` | `"#d4d4d4"` | text colour (host option) |
-
-No icon, click or scroll handling; `icon_size`, `spacing`, `show_icon` and
-`hover_bg` are accepted by the host but unused.
+All options, defaults and shared host options are listed in
+[Widget-Options](Widget-Options.md#quickmenu).
 
 ## Display
 
@@ -55,13 +40,3 @@ None.
 ## Requirements
 
 - None.
-
-## Example
-
-```toml
-[bar-1]
-right = ["clock", "lua:quickmenu"]
-
-[widget.lua.quickmenu]
-label = "keys"
-```

@@ -4,34 +4,11 @@ Default microphone (input source) volume, mute and source picker built on
 `pactl` (PulseAudio or PipeWire's pulse compatibility layer). Monitor sources
 (`*.monitor`) are skipped.
 
-## Configuration
 
-```toml
-[bar-1]
-right = ["clock", "lua:audio_mic"]
+## Options
 
-[widget.lua.audio_mic]
-show_icon = true
-icon = "mic"              # default unmuted icon name
-icon_mute = "mic_mute"    # muted icon name
-label = "no pactl"        # shown when pactl is missing or fails
-icon_size = 16
-spacing = 4
-padding = 10
-fg = "#d4d4d4"
-```
-
-| Option | Default | Description |
-|---|---|---|
-| `show_icon` | `false` | draw the `mic` / `mic_mute` icon before the text |
-| `icon` | `"mic"` | unmuted icon name (from `icons-path` or the bundled set) |
-| `icon_mute` | `"mic_mute"` | icon name while muted; falls back to `icon` |
-| `label` | `"no pactl"` | text shown when `pactl` output is unavailable |
-| `padding` | `10` | horizontal padding (host option) |
-| `fg` | `"#d4d4d4"` | text colour (host option) |
-| `icon_size` | `16` | icon edge, clamped 8..64 (host option) |
-| `spacing` | `4` | gap between icon and text (host option) |
-| `hover_bg` | `"#ffffff1a"` | drop-down row hover fill (host option) |
+All options, defaults and shared host options are listed in
+[Widget-Options](Widget-Options.md#audio_mic).
 
 ## Display
 
@@ -67,14 +44,3 @@ triggers a host refresh that re-reads the source state immediately. The
 
 - `pactl` (PulseAudio, or PipeWire with `pipewire-pulse`).
 - A default input source that resolves `@DEFAULT_SOURCE@`.
-
-## Example
-
-```toml
-[bar-1]
-right = ["clock", "lua:audio_mic"]
-
-[widget.lua.audio_mic]
-show_icon = true
-icon_size = 14
-```

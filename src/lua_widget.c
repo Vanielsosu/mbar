@@ -455,9 +455,23 @@ static void push_opts(lua_State *ls, const LuaWidgetData *d) {
 static void refresh_icon(LuaWidgetData *d);
 static void lw_retry(LuaWidgetData *d, struct Widget *w, long long now_ms);
 
-/* Call M.text(opts); cache the result in d->text. */
-void refresh_text(LuaWidgetData *d) {
-    if (d->broken) { d->text[0] = '\0'; return; }
+/* Call M.text(opts); cache the result in d->text. Returns true when any
+ * rendered field (text, icon, fg/bg style, broken) changed. */
+bool refresh_text(LuaWidgetData *d) {
+    char prev_text[sizeof(d->text)];
+    char prev_icon[sizeof(d->icon)];
+    char prev_fg[sizeof(d->fg_style)];
+    char prev_bg[sizeof(d->bg_style)];
+    bool prev_broken = d->broken;
+    snprintf(prev_text, sizeof(prev_text), "%s", d->text);
+    snprintf(prev_icon, sizeof(prev_icon), "%s", d->icon);
+    snprintf(prev_fg, sizeof(prev_fg), "%s", d->fg_style);
+    snprintf(prev_bg, sizeof(prev_bg), "%s", d->bg_style);
+
+    if (d->broken) {
+        d->text[0] = '\0';
+        return prev_text[0] != '\0';
+    }
     d->fg_style[0] = '\0';
     d->bg_style[0] = '\0';
     lua_State *ls = g_host.L;
@@ -467,7 +481,7 @@ void refresh_text(LuaWidgetData *d) {
         lua_pop(ls, 2);
         lw_fail(d, "text", "missing or not a function");
         d->text[0] = '\0';
-        return;
+        return true;
     }
     push_opts(ls, d);
     int rc = lua_pcall(ls, 1, 1, 0);
@@ -476,7 +490,7 @@ void refresh_text(LuaWidgetData *d) {
         lua_pop(ls, 2);
         lw_fail(d, "text", err);
         d->text[0] = '\0';
-        return;
+        return true;
     }
     bool got_text = false;
     if (lua_isstring(ls, -1)) {
@@ -519,6 +533,11 @@ void refresh_text(LuaWidgetData *d) {
     }
     lua_pop(ls, 2); /* result + module table */
     refresh_icon(d);
+    return prev_broken != d->broken ||
+           strcmp(prev_text, d->text) != 0 ||
+           strcmp(prev_icon, d->icon) != 0 ||
+           strcmp(prev_fg, d->fg_style) != 0 ||
+           strcmp(prev_bg, d->bg_style) != 0;
 }
 
 /* Call M.icon(opts); cache the icon file name in d->icon. */
@@ -685,7 +704,11 @@ static void refresh_dropdown(LuaWidgetData *d) {
                 d->dd_h = h;
                 d->has_dd = true;
             }
-        } else if (w > 0 && h > 0 && d->dd_nitems > 0) {
+        } else if (w > 0 && d->dd_nitems > 0) {
+            if (h <= 0) {
+                h = d->dd_nitems * 22 + 12;
+                if (h < 40) h = 40;
+            }
             d->dd_w = w;
             d->dd_h = h;
             d->has_dd = true;
@@ -821,8 +844,8 @@ static void lw_tick(struct Widget *w, long long now_ms) {
         lw_retry(d, w, now_ms);
         return;
     }
-    refresh_text(d);
-    w->next_tick = d->broken ? d->retry_at : now_ms + d->tick_ms;
+    if (refresh_text(d) && w->bar) bar_redraw(w->bar);
+    w->next_tick = d->broken ? d->retry_at : (d->tick_ms > 0 ? now_ms + d->tick_ms : 0);
 }
 
 static void lw_dd_size(struct Widget *w, int *width, int *height) {
@@ -871,7 +894,7 @@ static void lw_dd_draw(struct Widget *w, cairo_t *cr, int width, int height) {
         draw_rounded_rect(cr, 0, 0, width, height, 10);
         cairo_fill(cr);
     }
-    PangoLayout *layout = bar_layout(w->bar);
+    PangoLayout *layout = bar_dd_layout(w->bar);
     pango_layout_set_font_description(layout, bar_font(w->bar));
 
     if (!d->dd_interactive) {
@@ -1115,8 +1138,9 @@ static void lw_call_init_and_tick(LuaWidgetData *d) {
         int rc = lua_pcall(ls, 0, 1, 0);
         if (rc == LUA_OK && lua_isnumber(ls, -1)) {
             int t = (int)lua_tointeger(ls, -1);
-            if (t < 100) t = 100;
-            if (t > 60000) t = 60000;
+            if (t <= 0) t = 0;
+            else if (t < 100) t = 100;
+            else if (t > 60000) t = 60000;
             d->tick_ms = t;
         }
         lua_pop(ls, 1);
@@ -1136,6 +1160,7 @@ static void lw_retry(LuaWidgetData *d, struct Widget *w, long long now_ms) {
         d->env_ref = LUA_NOREF;
     }
     lua_children_stop(d);
+    lw_sub_unref_all(d);
     dd_unref_items(d);
     d->has_dd = false;
     d->dd_known = false;

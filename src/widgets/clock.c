@@ -18,6 +18,7 @@ typedef struct {
     int first_day; /* 0 sunday, 1 monday */
     char fg[32];
     int view_y, view_m;
+    bool daily;    /* true for date widget: tick at midnight */
 } ClockData;
 
 static void clock_text(ClockData *d, char *buf, size_t len) {
@@ -29,14 +30,24 @@ static void clock_text(ClockData *d, char *buf, size_t len) {
     strftime(buf, len, d->format, &tm);
 }
 
-static void next_minute(Widget *w) {
-    /* Align to the wall-clock minute boundary (render_wall_ms()), then convert
-     * the remaining delay back into the monotonic clock domain used by the
-     * bar scheduler (widget next_tick deadlines are compared against
-     * render_now_ms()). */
+static void schedule_next_tick(Widget *w, ClockData *d) {
+    /* Align to wall-clock boundary (render_wall_ms()), then convert the
+     * remaining delay into the monotonic clock domain used by bar_tick(). */
     long long wall = render_wall_ms();
     long long now = render_now_ms();
-    long long until = 60000 - (wall % 60000) + 50;
+    long long until;
+    if (d->daily) {
+        time_t t = (time_t)(wall / 1000);
+        struct tm tm;
+        localtime_r(&t, &tm);
+        tm.tm_hour = 0; tm.tm_min = 0; tm.tm_sec = 0;
+        tm.tm_mday++;
+        tm.tm_isdst = -1;
+        time_t next = mktime(&tm);
+        until = (next > t) ? (long long)(next - t) * 1000 + 50 : 60000;
+    } else {
+        until = 60000 - (wall % 60000) + 50;
+    }
     w->next_tick = now + until;
 }
 
@@ -70,7 +81,7 @@ static bool cl_click(Widget *w, uint32_t button, int x, int y) {
 
 static void cl_tick(Widget *w, long long now_ms) {
     (void)now_ms;
-    next_minute(w);
+    schedule_next_tick(w, w->data);
     bar_redraw(w->bar);
 }
 
@@ -154,7 +165,6 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
                 draw_rounded_rect(cr, dx + 2, dy, cell_w - 4, cell_h - 4, 6);
                 cairo_fill(cr);
             }
-            draw_text(cr, layout, "", dx, dy, cell_w, cell_h, "#201b14", true);
         }
         char buf[16];
         snprintf(buf, sizeof(buf), "%d", day);
@@ -183,19 +193,21 @@ static bool cl_dd_click(Widget *w, uint32_t button, int x, int y) {
 
 static void cl_destroy(Widget *w) { free(w->data); }
 
-Widget *clock_widget_create(Bar *bar, const Config *cfg) {
+static Widget *clock_create_kind(Bar *bar, const Config *cfg, const char *name,
+                                 const char *default_fmt, bool daily) {
     Widget *w = calloc(1, sizeof(*w));
     ClockData *d = calloc(1, sizeof(*d));
     if (!w || !d) { free(w); free(d); return NULL; }
-    snprintf(w->name, sizeof(w->name), "clock");
+    snprintf(w->name, sizeof(w->name), "%s", name);
     w->bar = bar;
     w->data = d;
+    d->daily = daily;
     snprintf(d->format, sizeof(d->format), "%s",
-             widget_opt_str(cfg, "clock", "format", "%H:%M"));
-    d->padding = widget_opt_int(cfg, "clock", "padding", 10);
-    d->first_day = widget_opt_bool(cfg, "clock", "monday_first", false) ? 1 : 0;
+             widget_opt_str(cfg, name, "format", default_fmt));
+    d->padding = widget_opt_int(cfg, name, "padding", 10);
+    d->first_day = widget_opt_bool(cfg, name, "monday_first", false) ? 1 : 0;
     snprintf(d->fg, sizeof(d->fg), "%s",
-             widget_opt_str(cfg, "clock", "fg", "#d4d4d4"));
+             widget_opt_str(cfg, name, "fg", "#d4d4d4"));
 
     time_t t = (time_t)(render_wall_ms() / 1000);
     struct tm tm;
@@ -203,7 +215,7 @@ Widget *clock_widget_create(Bar *bar, const Config *cfg) {
     d->view_y = tm.tm_year;
     d->view_m = tm.tm_mon;
 
-    next_minute(w);
+    schedule_next_tick(w, d);
     static const struct WidgetOps ops = {
         .measure = cl_measure,
         .draw = cl_draw,
@@ -216,4 +228,12 @@ Widget *clock_widget_create(Bar *bar, const Config *cfg) {
     };
     w->ops = &ops;
     return w;
+}
+
+Widget *clock_widget_create(Bar *bar, const Config *cfg) {
+    return clock_create_kind(bar, cfg, "clock", "%H:%M", false);
+}
+
+Widget *date_widget_create(Bar *bar, const Config *cfg) {
+    return clock_create_kind(bar, cfg, "date", "%a %d %b", true);
 }

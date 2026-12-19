@@ -61,6 +61,7 @@ struct Bar {
         bool open;
         bool configured; /* a buffer may only be attached after first configure */
         long long close_at;
+        int autohide_delay_ms;
         int px, py;      /* last pointer position in drop-down-local coords */
         bool ptr_inside; /* pointer is currently over the drop-down surface */
     } dd;

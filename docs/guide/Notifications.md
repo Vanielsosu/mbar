@@ -36,16 +36,9 @@ are never shown. The rest of the bar is unaffected.
 
 ## Notification centre widget
 
-Add `notifications` to a bar section:
-
-```toml
-[bar-1]
-right = ["clock", "notifications"]
-
-[widget.notifications]
-padding = 6
-icon_size = 16
-```
+Add `notifications` to a bar section (for example
+`right = ["clock", "notifications"]`); its padding and icon size are listed in
+[Widget-Options](Widget-Options.md#notifications).
 
 - Left click opens the drop-down; second click closes it.
 - Rows show the notification icon (28×28 px; raw `image-data` avatars are
@@ -61,7 +54,7 @@ Implemented methods: `Notify`, `CloseNotification`, `GetCapabilities`,
 `GetServerInformation`. Signals: `NotificationClosed`, `ActionInvoked` are
 handled where applicable; `body`/`body-markup`/`icon-static` capabilities are
 advertised. Notification icons (`image-data` hints and app icons) are decoded
-when gdk-pixbuf can read them.
+with gdk-pixbuf; [Toasts](Toasts.md) describes how they are drawn in popups.
 
 The server name is `mbar`; disabling `[notifications]` releases the name so a
 real daemon can start afterwards.

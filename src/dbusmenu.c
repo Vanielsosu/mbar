@@ -27,12 +27,13 @@ static void set_label(char *dst, size_t len, const char *src) {
     dst[o] = '\0';
 }
 
-static void parse_props(DBusMessageIter *props, DbmRow *row) {
-    if (dbus_message_iter_get_arg_type(props) != DBUS_TYPE_ARRAY) return;
+static bool parse_props(DBusMessageIter *props, DbmRow *row) {
+    bool visible = true;
+    if (dbus_message_iter_get_arg_type(props) != DBUS_TYPE_ARRAY) return visible;
     DBusMessageIter it;
     dbus_message_iter_recurse(props, &it);
     while (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_DICT_ENTRY) {
-        DBusMessageIter de, var, v;
+        DBusMessageIter de, var;
         dbus_message_iter_recurse(&it, &de);
         const char *key = NULL;
         if (dbus_message_iter_get_arg_type(&de) == DBUS_TYPE_STRING)
@@ -63,7 +64,7 @@ static void parse_props(DBusMessageIter *props, DbmRow *row) {
                    dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_BOOLEAN) {
             dbus_bool_t b = 1;
             dbus_message_iter_get_basic(&var, &b);
-            if (!b) row->enabled = false; /* mark hidden: filtered below */
+            if (!b) visible = false;
         } else if (key && !strcmp(key, "type") &&
                    dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_STRING) {
             const char *s = NULL;
@@ -75,22 +76,21 @@ static void parse_props(DBusMessageIter *props, DbmRow *row) {
             dbus_message_iter_get_basic(&var, &s);
             if (s && !strcmp(s, "submenu")) row->submenu = true;
         }
-        (void)v;
         dbus_message_iter_next(&it);
     }
+    return visible;
 }
 
-/* Parse one layout struct: (i a{sv} av). Returns the item id, fills row. */
-static int parse_layout_struct(DBusMessageIter *st, DbmRow *row) {
+/* Parse one layout struct: (i a{sv} av). Returns visibility, fills row. */
+static bool parse_layout_struct(DBusMessageIter *st, DbmRow *row) {
     dbus_int32_t id = 0;
     if (dbus_message_iter_get_arg_type(st) == DBUS_TYPE_INT32) {
         dbus_message_iter_get_basic(st, &id);
         row->id = id;
     }
-    if (!dbus_message_iter_next(st)) return id;
-    parse_props(st, row);
+    if (!dbus_message_iter_next(st)) return true;
+    return parse_props(st, row);
     /* children array is not descended here: callers fetch one level at a time */
-    return id;
 }
 
 /* Iterate a variant-wrapped array of layout structs and append visible rows. */
@@ -108,9 +108,9 @@ static int parse_children(DBusMessageIter *children, DbmRow *out, int max,
             DbmRow row;
             memset(&row, 0, sizeof(row));
             row.enabled = true;
-            parse_layout_struct(&st, &row);
-            /* A row with no label and no separator is an invisible filler. */
-            if (row.separator || row.label[0]) {
+            bool visible = parse_layout_struct(&st, &row);
+            /* Skip explicitly hidden items and invisible fillers. */
+            if (visible && (row.separator || row.label[0])) {
                 if (count < max) out[count++] = row;
             }
         }

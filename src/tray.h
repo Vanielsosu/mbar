@@ -28,6 +28,8 @@ void tray_set_callback(void (*cb)(void *ud), void *ud);
 void tray_set_icon_size(int size);
 
 int tray_item_count(void);
+uint64_t tray_item_id(int idx);
+int tray_item_index_by_id(uint64_t id);
 const char *tray_item_title(int idx);
 cairo_surface_t *tray_item_icon(int idx, int size);
 void tray_item_activate(int idx);

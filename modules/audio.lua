@@ -31,6 +31,10 @@ local function run(cmd)
     return (out:gsub("[\r\n]+$", ""))
 end
 
+local function shq(s)
+    return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
 -- First "NN%" token in pactl volume output, or nil.
 local function first_percent(s)
     if not s then return nil end
@@ -163,7 +167,7 @@ function M.dropdown(opts)
             label = label,
             callback = function()
                 -- Sink names from pactl are shell-safe, but quote anyway.
-                run("pactl set-default-sink '" .. name .. "' 2>/dev/null")
+                run("pactl set-default-sink " .. shq(name) .. " 2>/dev/null")
             end,
         }
     end

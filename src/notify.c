@@ -78,8 +78,10 @@ static void emit_closed(Notify *n, int id, uint32_t reason) {
     DBusMessage *sig = dbus_message_new_signal("/org/freedesktop/Notifications",
             "org.freedesktop.Notifications", "NotificationClosed");
     if (!sig) return;
-    dbus_message_append_args(sig, DBUS_TYPE_UINT32, &id,
-                             DBUS_TYPE_UINT32, &reason, DBUS_TYPE_INVALID);
+    dbus_uint32_t uid = (dbus_uint32_t)id;
+    dbus_uint32_t ureason = (dbus_uint32_t)reason;
+    dbus_message_append_args(sig, DBUS_TYPE_UINT32, &uid,
+                             DBUS_TYPE_UINT32, &ureason, DBUS_TYPE_INVALID);
     dbus_connection_send(n->conn, sig, NULL);
     dbus_message_unref(sig);
 }
@@ -174,9 +176,9 @@ static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
                    type == DBUS_TYPE_STRUCT) {
             DBusMessageIter st;
             dbus_message_iter_recurse(&var, &st);
-            int w = 0, h = 0, stride = 0;
+            dbus_int32_t w = 0, h = 0, stride = 0;
             dbus_bool_t has_alpha = 0;
-            int bits = 0, channels = 0;
+            dbus_int32_t bits = 0, channels = 0;
             int idx = 0;
             while (dbus_message_iter_get_arg_type(&st) != DBUS_TYPE_INVALID) {
                 int t = dbus_message_iter_get_arg_type(&st);
@@ -186,7 +188,8 @@ static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
                 else if (idx == 3 && t == DBUS_TYPE_BOOLEAN) dbus_message_iter_get_basic(&st, &has_alpha);
                 else if (idx == 4 && t == DBUS_TYPE_INT32) dbus_message_iter_get_basic(&st, &bits);
                 else if (idx == 5 && t == DBUS_TYPE_INT32) dbus_message_iter_get_basic(&st, &channels);
-                else if (idx == 6 && t == DBUS_TYPE_ARRAY) {
+                else if (idx == 6 && t == DBUS_TYPE_ARRAY &&
+                         dbus_message_iter_get_element_type(&st) == DBUS_TYPE_BYTE) {
                     DBusMessageIter bytes;
                     dbus_message_iter_recurse(&st, &bytes);
                     int len = 0;
@@ -194,7 +197,7 @@ static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
                     dbus_message_iter_get_fixed_array(&bytes, &data, &len);
                     int ch = (channels == 3 || channels == 4) ? channels : (has_alpha ? 4 : 3);
                     if (w > 0 && h > 0 && w <= 4096 && h <= 4096 &&
-                        (bits == 0 || bits == 8) && data) {
+                        (bits == 0 || bits == 8) && data && len > 0) {
                         int min_row = w * ch;
                         int rs = (stride >= min_row) ? stride : min_row;
                         size_t need = (size_t)(h - 1) * (size_t)rs + (size_t)min_row;
@@ -313,9 +316,11 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
 
         dbus_uint32_t id = (dbus_uint32_t)nt.id;
         DBusMessage *reply = dbus_message_new_method_return(msg);
-        dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
-        dbus_connection_send(n->conn, reply, NULL);
-        dbus_message_unref(reply);
+        if (reply) {
+            dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
+            dbus_connection_send(n->conn, reply, NULL);
+            dbus_message_unref(reply);
+        }
         notify_changed(n);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -333,39 +338,45 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
             }
         }
         DBusMessage *reply = dbus_message_new_method_return(msg);
-        dbus_connection_send(n->conn, reply, NULL);
-        dbus_message_unref(reply);
+        if (reply) {
+            dbus_connection_send(n->conn, reply, NULL);
+            dbus_message_unref(reply);
+        }
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
     if (dbus_message_is_method_call(msg, "org.freedesktop.Notifications",
                                     "GetCapabilities")) {
         DBusMessage *reply = dbus_message_new_method_return(msg);
-        DBusMessageIter it, arr;
-        dbus_message_iter_init_append(reply, &it);
-        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &arr);
-        const char *caps[] = {"body", "body-markup", "icon-static", "persistence"};
-        for (int i = 0; i < 4; i++)
-            dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &caps[i]);
-        dbus_message_iter_close_container(&it, &arr);
-        dbus_connection_send(n->conn, reply, NULL);
-        dbus_message_unref(reply);
+        if (reply) {
+            DBusMessageIter it, arr;
+            dbus_message_iter_init_append(reply, &it);
+            dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &arr);
+            const char *caps[] = {"body", "body-markup", "icon-static", "persistence"};
+            for (int i = 0; i < 4; i++)
+                dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &caps[i]);
+            dbus_message_iter_close_container(&it, &arr);
+            dbus_connection_send(n->conn, reply, NULL);
+            dbus_message_unref(reply);
+        }
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
     if (dbus_message_is_method_call(msg, "org.freedesktop.Notifications",
                                     "GetServerInformation")) {
         DBusMessage *reply = dbus_message_new_method_return(msg);
-        const char *name = "mbar";
-        const char *vendor = "mangowm";
-        const char *version = MBAR_VERSION;
-        const char *spec = "1.2";
-        dbus_message_append_args(reply, DBUS_TYPE_STRING, &name,
-                                 DBUS_TYPE_STRING, &vendor,
-                                 DBUS_TYPE_STRING, &version,
-                                 DBUS_TYPE_STRING, &spec, DBUS_TYPE_INVALID);
-        dbus_connection_send(n->conn, reply, NULL);
-        dbus_message_unref(reply);
+        if (reply) {
+            const char *name = "mbar";
+            const char *vendor = "mangowm";
+            const char *version = MBAR_VERSION;
+            const char *spec = "1.2";
+            dbus_message_append_args(reply, DBUS_TYPE_STRING, &name,
+                                     DBUS_TYPE_STRING, &vendor,
+                                     DBUS_TYPE_STRING, &version,
+                                     DBUS_TYPE_STRING, &spec, DBUS_TYPE_INVALID);
+            dbus_connection_send(n->conn, reply, NULL);
+            dbus_message_unref(reply);
+        }
         return DBUS_HANDLER_RESULT_HANDLED;
     }
     return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;

@@ -57,6 +57,7 @@ struct Bar {
         cairo_t *cr;
         PangoLayout *layout;
         Widget *owner;
+        int anchor_x;
         int w, h;
         bool open;
         bool configured; /* a buffer may only be attached after first configure */
@@ -68,6 +69,15 @@ struct Bar {
 
     /* auto-hide state machine (bar_autohide.c) */
     BarAutohide ah;
+
+    /* unused-space context menu + Quick settings submenu (bar.c) */
+    Widget menu_widget;
+    struct {
+        bool settings_view;
+        int hover_idx;
+    } menu;
+    BarPanelOps panel_ops;
+    void *panel_ops_ud;
 };
 
 /* bar.c internals shared with bar_dropdown.c */

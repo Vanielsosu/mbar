@@ -25,7 +25,11 @@ Other distributions, building and autostart: [Installation](Installation.md).
   borders and theme-aware colour palettes.
 - **Built-in widgets** — tag list (with workspace previews), taskbar (window
   previews and restore/minimise actions), clock/date, weather, system monitor,
-  keyboard layout, caffeine, tray, notifications and custom Lua widgets.
+  keyboard layout (click/scroll cycling and a layout drop-down), caffeine, tray,
+  notifications and custom Lua widgets.
+- **Panel menu** — right-click unused bar space for reload, quick settings
+  (autohide, theme, wallpaper, edit config) and your own commands from
+  `[quick_menu]`.
 - **Compositor integration** — event-driven tag/client/keyboard streams and a
   single Reactor event loop; selective redraw with partial-damage commits.
 - **Desktop services** — a StatusNotifierItem tray host with app menus, a
@@ -45,7 +49,7 @@ Other distributions, building and autostart: [Installation](Installation.md).
 | Page | Contents |
 |---|---|
 | [Installation](Installation.md) | dependencies, building, packaging, autostart |
-| [Configuration](Configuration.md) | config location, `[general]`, `[bar-N]`, colours, reload, logging |
+| [Configuration](Configuration.md) | config location, example config, `[general]`, `[bar-N]`, panel menu, colours, reload, logging |
 | [Widgets](Widgets.md) | behaviour and interactions of every built-in widget |
 | [Widgets and options](Widget-Options.md) | every option of the built-in and bundled Lua widgets: defaults and ranges |
 | [Lua Widgets](Lua-Widgets.md) | module contract, `panel`/`mbar` API, drop-downs, state bus |

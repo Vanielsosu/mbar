@@ -211,7 +211,7 @@ local function refresh(opts)
                     chosen, chosen_status = name, "Playing"
                 end
             elseif status == "Paused" and not paused_fallback then
-                paused_fallback, chosen_status = name, "Paused"
+                paused_fallback = name
             end
         end
         if not chosen and paused_fallback then
@@ -301,7 +301,8 @@ end
 
 -- UTF-8-safe truncate with an ellipsis when cut.
 local function truncate_ellipsis(s, max)
-    if not s or #s <= max then return s end
+    max = tonumber(max)
+    if not s or not max or max <= 0 or #s <= max then return s end
     return truncate(s, max - 1) .. "…"
 end
 
@@ -316,9 +317,18 @@ function M.text(opts)
     return truncate_ellipsis(s, opts.max_chars or 28)
 end
 
+local function opt_bool(v, default)
+    if v == nil then return default end
+    if type(v) == "boolean" then return v end
+    local s = tostring(v):lower()
+    if s == "true" or s == "1" or s == "yes" or s == "on" then return true end
+    if s == "false" or s == "0" or s == "no" or s == "off" then return false end
+    return default
+end
+
 function M.icon(opts)
     opts = opts or {}
-    if not opts.show_icon then return nil end
+    if not opt_bool(opts.show_icon, false) then return nil end
     local st = refresh(opts)
     if st.status == "Playing" then
         return opts.icon_play or opts.icon or "play"

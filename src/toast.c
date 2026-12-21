@@ -57,7 +57,10 @@ static void slot_render(Toast *t, TSlot *slot) {
     if (!buf || !data) return; /* both buffers busy: retry on a later pass */
     cairo_surface_t *surf = cairo_image_surface_create_for_data(
         data, CAIRO_FORMAT_ARGB32, w, h, stride);
-    if (!surf) return;
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return;
+    }
     cairo_t *cr = cairo_create(surf);
     PangoLayout *layout = pango_cairo_create_layout(cr);
     PangoFontDescription *font =
@@ -247,12 +250,16 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
         if (iw > 0 && ih > 0) {
             cairo_surface_t *copy = cairo_image_surface_create(
                 CAIRO_FORMAT_ARGB32, iw, ih);
-            cairo_t *cr = cairo_create(copy);
-            cairo_set_source_surface(cr, src, 0, 0);
-            cairo_paint(cr);
-            cairo_destroy(cr);
-            slot->icon = copy;
-            slot->icon_round = (nt->icon_data != NULL);
+            if (cairo_surface_status(copy) == CAIRO_STATUS_SUCCESS) {
+                cairo_t *cr = cairo_create(copy);
+                cairo_set_source_surface(cr, src, 0, 0);
+                cairo_paint(cr);
+                cairo_destroy(cr);
+                slot->icon = copy;
+                slot->icon_round = (nt->icon_data != NULL);
+            } else {
+                cairo_surface_destroy(copy);
+            }
         }
     }
 

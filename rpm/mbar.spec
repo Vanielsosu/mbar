@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.8.2
+Version:        0.8.3
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -9,6 +9,7 @@ Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  gcc
 BuildRequires:  make
 BuildRequires:  pkgconfig(wayland-client)
+BuildRequires:  pkgconfig(wayland-cursor)
 BuildRequires:  pkgconfig(cairo)
 BuildRequires:  pkgconfig(pangocairo)
 BuildRequires:  pkgconfig(gdk-pixbuf-2.0)
@@ -47,6 +48,14 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Mon Dec 21 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.3-1
+- Panel menu and quick settings: right-click unused bar space for Reload config, Quick settings (autohide, theme, wallpaper, edit config, reload config & Lua) and `[quick_menu] items` commands.
+- Keyboard layout picker: `[widget.keyboard] layouts` / `mango_config`, auto-read from MangoWM `xkb_rules_layout`; click/scroll cycling and layout drop-down.
+- Cursor shapes via `wp_cursor_shape_v1` with `wl_cursor` fallback; global removal and teardown cleanup.
+- Minimal example `config/config.toml` (taglist, taskbar, date, clock, tray, notifications/toasts); docs/wiki updated for panel menu and keyboard picker.
+- Hardening and fixes across StateBus, D-Bus glue, tray/SNI validation, notifications, icon cache, clock/weather/sysmon parsing, Lua coercion/cleanup, nmcli fields, audio quoting and capture temp files.
+- Tests: C 648, core 100, bytebuf 100, Lua 213, all passing; sanitizer clean.
+
 * Sat Dec 19 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.2-1
 - Vertical bars (`position = left|right`, optional `width` 8..512) with rotated content, input mapping, damage, autohide and drop-down placement.
 - Taglist workspace previews (`preview`, `preview_delay_ms`, `preview-autohide-delay`, `preview_width`): minimap with window rects/icons, tiled/floating/focused state and minimized strip.

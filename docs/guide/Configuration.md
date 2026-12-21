@@ -11,7 +11,15 @@ The file has three kinds of sections:
 - `[bar-N]` — one panel; `N` is any positive integer, with no fixed bar count
   (the same bar is instantiated on every matching output)
 - `[widget.<type>]` — options for a widget type; `[lua]`, `[wallpaper]`,
-  `[notifications]`, `[toast]` configure those subsystems
+  `[notifications]`, `[toast]`, `[quick_menu]` configure those subsystems
+
+## Example config
+
+A minimal example lives at [config/config.toml](../../config/config.toml) and
+is installed as `/usr/share/mbar/config.toml`. Copy it to
+`~/.config/mbar/config.toml` and edit: it shows a top bar with tag list,
+taskbar, date, clock and tray, plus notification popups (toasts). Every option,
+default and accepted value is documented in [Widget-Options](Widget-Options.md).
 
 ## Diagnostics and file logging (`--log`)
 
@@ -19,7 +27,7 @@ The file has three kinds of sections:
 `FILE`:
 
 ```text
-2026-12-16 02:40:23 [INFO] [startup] mbar 0.8.2 starting (log opened)
+2026-12-16 02:40:23 [INFO] [startup] mbar 0.8.3 starting (log opened)
 2026-12-16 02:40:23 [WARN] mbar: warning: IPC watch 'watch all-clients' unavailable, falling back to polling
 2026-12-16 03:10:23 [MEM] periodic: rss=18240 kB data=9024 kB
 2026-12-16 03:10:23 [INFO] [cache] icons=42 lua=310 kB
@@ -54,8 +62,10 @@ kill -HUP "$(pidof mbar)"
   (`mbar: reload: ... (keeping current config)`) and the running config stays.
 - Reloading is **diff-based**: `config_diff` compares old and new config and
   only touches subsystems whose bits changed (bars, general, theme, Lua, toast,
-  wallpaper, notifications). Bars and Lua are always rebuilt; current compositor
-  state is re-applied afterwards.
+  wallpaper, notifications, quick menu). Bars and Lua are always rebuilt;
+  current compositor state is re-applied afterwards. The same reload is
+  available from the bar's context menu as "Reload config" and, in Quick
+  settings, "Reload config & Lua".
 - `[notifications]` enable/disable is handled at runtime: disabling tears the
   server down, enabling starts it, and while notifications stay enabled the
   history and server survive the reload.
@@ -247,6 +257,40 @@ position = "bottom"
 height = 24
 left = ["taglist"]
 right = ["clock"]
+```
+
+## Panel menu (`[quick_menu]`)
+
+Right-click unused bar space (no widget under the pointer) to open the panel
+menu. It always offers:
+
+- **Reload config** — reload the config file and Lua modules (same as `SIGHUP`).
+- **Quick settings** — a submenu with **Autohide** (toggle live; turning it off
+  re-applies the exclusive zone), **Theme** (cycles `none` → `auto` → `gtk` →
+  `qt`), **Wallpaper** (toggle the wallpaper engine), **Edit config** (opens the
+  config file in `$VISUAL`/`$EDITOR`; terminal editors are launched in foot,
+  kitty, alacritty, wezterm, gnome-terminal or xterm, otherwise `xdg-open` is
+  used), **Reload config & Lua**, and **‹ Back** returns to the main menu.
+- Your own entries from `[quick_menu] items`, each `"Label = command"` (split on
+  the first `=`) or `"---"` for a separator. Divider bars are inserted before
+  the first command; leading, trailing and consecutive separators collapse.
+
+Commands run detached through `/bin/sh -c` with stdin/stdout/stderr on
+`/dev/null`; invalid entries (no `=`, empty label or command) are skipped.
+Changes to `items` are picked up by `SIGHUP`/reload (`CONFIG_DIFF_QUICK_MENU`).
+
+| Key | Default | Description |
+|---|---|---|
+| `items` | `[]` | list of `"Label = command"` strings; `"---"` adds a separator |
+
+```toml
+[quick_menu]
+items = [
+    "Terminal = foot",
+    "Files = thunar",
+    "---",
+    "Screenshot = grim",
+]
 ```
 
 ## Widget options

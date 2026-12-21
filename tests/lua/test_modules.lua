@@ -1246,6 +1246,100 @@ do
 end
 
 -- --------------------------------------------------------------------
+-- Regression tests for code-review fixes.
+-- --------------------------------------------------------------------
+do
+    -- 1. audio / audio_mic shell-quote sink/source names containing single quotes.
+    local audio = dofile(root .. "modules/audio.lua")
+    set_canned("pactl list short sinks", "1\tbad'sink\tPipeWire\ts32le\tRUNNING\n")
+    set_canned("get-default-sink", "bad'sink\n")
+    set_canned("get-sink-volume", "Volume: front-left: 50%\n")
+    set_canned("get-sink-mute", "Mute: no\n")
+    exec_calls = {}
+    local add = audio.dropdown({})
+    local clicked_sink = false
+    if type(add) == "table" and type(add.items) == "table" then
+        for _, row in ipairs(add.items) do
+            if type(row) == "table" and row.label and row.label:find("bad'sink", 1, true) then
+                row.callback()
+                clicked_sink = true
+            end
+        end
+    end
+    local got_quoted = false
+    for _, cmd in ipairs(exec_calls) do
+        if cmd:find("'bad'\\''sink'", 1, true) then got_quoted = true end
+    end
+    check(clicked_sink and got_quoted,
+          "regression/audio: sink name with single quote is shell-escaped")
+
+    local mic = dofile(root .. "modules/audio_mic.lua")
+    set_canned("pactl list short sources", "2\tbad'src\tPipeWire\ts32le\tRUNNING\n")
+    set_canned("get-default-source", "bad'src\n")
+    set_canned("get-source-volume", "Volume: front-left: 60%\n")
+    set_canned("get-source-mute", "Mute: no\n")
+    exec_calls = {}
+    local mdd = mic.dropdown({})
+    local clicked_src = false
+    if type(mdd) == "table" and type(mdd.items) == "table" then
+        for _, row in ipairs(mdd.items) do
+            if type(row) == "table" and row.label and row.label:find("bad'src", 1, true) then
+                row.callback()
+                clicked_src = true
+            end
+        end
+    end
+    local got_src_quoted = false
+    for _, cmd in ipairs(exec_calls) do
+        if cmd:find("'bad'\\''src'", 1, true) then got_src_quoted = true end
+    end
+    check(clicked_src and got_src_quoted,
+          "regression/audio_mic: source name with single quote is shell-escaped")
+
+    -- 2. String opts coercion in launcher, power, and mpris.
+    local launcher = dofile(root .. "modules/launcher.lua")
+    local lok, ltxt = pcall(launcher.text, { label = "applications", max_chars = "4" })
+    check(lok and ltxt == "appl",
+          "regression/launcher: string max_chars works (got: %s)", tostring(ltxt))
+    check(launcher.icon({ show_icon = "false" }) == nil,
+          "regression/launcher: show_icon='false' hides icon")
+
+    local power = dofile(root .. "modules/power.lua")
+    local pok, ptxt = pcall(power.text, { label = "battery", max_chars = "3", show_battery = "false" })
+    check(pok and ptxt == "bat",
+          "regression/power: string max_chars/show_battery='false' work (got: %s)", tostring(ptxt))
+    check(power.icon({ show_icon = "false" }) == nil,
+          "regression/power: show_icon='false' hides icon")
+
+    -- 3. mpris string max_chars + Paused player after Playing player does not clobber status.
+    local mpris = dofile(root .. "modules/mpris.lua")
+    set_canned("gdbus call", "")
+    set_canned("playerctl -l", "alpha\nbeta\n")
+    set_canned("playerctl -p 'alpha' status", "Playing\n")
+    set_canned("playerctl -p 'beta' status", "Paused\n")
+    set_canned("playerctl -p 'alpha' metadata", "A Long Song Title|Artist Name\n")
+    local mok, mtxt = pcall(mpris.text, { max_chars = "12" })
+    check(mok and type(mtxt) == "string" and #mtxt > 0,
+          "regression/mpris: string max_chars works (got: %s)", tostring(mtxt))
+    local micon = mpris.icon({ show_icon = true })
+    check(micon == "play",
+          "regression/mpris: trailing Paused player does not overwrite Playing status (got: %s)",
+          tostring(micon))
+    check(mpris.icon({ show_icon = "false" }) == nil,
+          "regression/mpris: show_icon='false' hides icon")
+
+    -- 4. network.lua preserves literal backslashes from nmcli -t.
+    local net = dofile(root .. "modules/network.lua")
+    set_canned("device status", "wlan0:wifi:connected:Home\\\\WiFi\n")
+    set_canned("device wifi list", "*:Home\\\\WiFi:80:WPA2\n")
+    set_canned("connection show --active", "Home\\\\WiFi:802-11-wireless:wlan0\n")
+    local nok, ntxt = pcall(net.text, {})
+    check(nok and ntxt:find("Home\\WiFi", 1, true) ~= nil,
+          "regression/network: literal backslash in SSID preserved (got: %s)",
+          tostring(ntxt))
+end
+
+-- --------------------------------------------------------------------
 
 print(string.format("RESULT: %d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

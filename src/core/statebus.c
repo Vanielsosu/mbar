@@ -2,6 +2,7 @@
 
 #include "statebus.h"
 
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -86,7 +87,12 @@ void statebus_publish(StateBus *bus, uint32_t topics) {
     memcpy(snap, bus->subs, (size_t)n * sizeof(*snap));
     for (int i = 0; i < n; i++) {
         uint32_t hit = snap[i].topics & topics;
-        if (hit) snap[i].cb(snap[i].ud, hit);
+        if (!hit) continue;
+        bool alive = false;
+        for (int j = 0; j < bus->count; j++) {
+            if (bus->subs[j].id == snap[i].id) { alive = true; break; }
+        }
+        if (alive) snap[i].cb(snap[i].ud, hit);
     }
     if (snap != stack_snap) free(snap);
 }

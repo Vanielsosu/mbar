@@ -160,6 +160,10 @@ static cairo_surface_t *pixbuf_to_surface(GdkPixbuf *pb) {
 static cairo_surface_t *scale_surface(cairo_surface_t *tmp, int sw, int sh,
                                       int tw, int th, int mode) {
     if (!tmp) return NULL;
+    if (sw <= 0 || sh <= 0 || tw <= 0 || th <= 0) {
+        cairo_surface_destroy(tmp);
+        return NULL;
+    }
     if (sw == tw && sh == th && mode != RENDER_MODE_FIT) return tmp;
     cairo_surface_t *out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
     if (cairo_surface_status(out) != CAIRO_STATUS_SUCCESS) {

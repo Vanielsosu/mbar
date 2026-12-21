@@ -90,9 +90,18 @@ static bool lw_spawn_pipe(const char *cmd, bool new_pgroup,
         sigemptyset(&empty);
         sigprocmask(SIG_SETMASK, &empty, NULL);
         if (new_pgroup) setpgid(0, 0);
+        int devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (devnull >= 0) {
+            if (devnull != STDIN_FILENO) {
+                dup2(devnull, STDIN_FILENO);
+                close(devnull);
+            }
+        }
         close(pfd[0]);
-        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
-        close(pfd[1]);
+        if (pfd[1] != STDOUT_FILENO) {
+            if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
+            close(pfd[1]);
+        }
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);
     }
@@ -151,6 +160,7 @@ int l_panel_watch(lua_State *ls) {
         lua_pushnil(ls);
         return 1;
     }
+    lua_pushvalue(ls, 2);
     w->ref = luaL_ref(ls, LUA_REGISTRYINDEX);
     if (!lw_watch_spawn(w)) {
         luaL_unref(ls, LUA_REGISTRYINDEX, w->ref);
@@ -210,6 +220,7 @@ int l_panel_exec_async(lua_State *ls) {
         lua_pushnil(ls);
         return 1;
     }
+    lua_pushvalue(ls, 2);
     e->ref = luaL_ref(ls, LUA_REGISTRYINDEX);
 
     if (!lw_spawn_pipe(e->cmd, false, &e->fd, &e->pid, "exec_async")) {
@@ -294,11 +305,8 @@ static void lw_watch_drain(LuaWidgetData *d, int wi) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) { dead = true; break; }
         break;                                      /* would block: done */
     }
-    if (dead) {
-        lw_watch_mark_dead(&d->watches[wi]);
-    } else if (any) {
-        lw_watch_refresh(d);
-    }
+    if (dead) lw_watch_mark_dead(&d->watches[wi]);
+    if (any) lw_watch_refresh(d);
 }
 
 /* ------------------------------------------------------------------ */
@@ -406,7 +414,7 @@ void lua_children_stop(LuaWidgetData *d) {
     for (int i = 0; i < d->nwatches; i++) {
         LuaWatch *w = &d->watches[i];
         if (w->fd >= 0) close(w->fd);
-        if (w->pid > 0) kill(w->pid, SIGTERM);
+        if (w->pid > 0) kill(-w->pid, SIGTERM);
         if (w->ref != LUA_NOREF && lua_host()->L)
             luaL_unref(lua_host()->L, LUA_REGISTRYINDEX, w->ref);
         free(w->cmd);

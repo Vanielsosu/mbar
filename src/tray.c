@@ -100,6 +100,19 @@ static void add_item_match_rule(const char *service) {
 }
 
 static void add_item(const char *service, const char *path) {
+    if (!path || !path[0]) path = "/StatusNotifierItem";
+    if (!service || !service[0] ||
+        strlen(service) >= sizeof(T.items[0].service) ||
+        !dbus_validate_bus_name(service, NULL)) {
+        tray_dbg("rejecting invalid SNI service name");
+        return;
+    }
+    if (strlen(path) >= sizeof(T.items[0].path) ||
+        !dbus_validate_path(path, NULL)) {
+        tray_dbg("rejecting invalid SNI object path");
+        return;
+    }
+    if (find_item_by_service(service) >= 0) return;
     if (T.count >= T.cap) {
         int nc = T.cap ? T.cap * 2 : 16;
         TrayItem *ni = realloc(T.items, (size_t)nc * sizeof(*ni));
@@ -107,10 +120,10 @@ static void add_item(const char *service, const char *path) {
         T.items = ni;
         T.cap = nc;
     }
-    if (find_item_by_service(service) >= 0) return;
     TrayItem *it = &T.items[T.count++];
     memset(it, 0, sizeof(*it));
-    if (!path || !path[0]) path = "/StatusNotifierItem";
+    it->id = ++T.next_id;
+    if (it->id == 0) it->id = ++T.next_id;
     snprintf(it->service, sizeof(it->service), "%s", service);
     snprintf(it->path, sizeof(it->path), "%s", path);
     it->path_form = (strcmp(path, "/StatusNotifierItem") != 0);
@@ -151,6 +164,21 @@ static void reply_empty(DBusMessage *msg) {
     if (reply) {
         dbus_connection_send(T.conn, reply, NULL);
         dbus_message_unref(reply);
+    }
+}
+
+static void add_sni_entry(const char *entry) {
+    if (!entry || !entry[0] || entry[0] == '/') return;
+    const char *slash = strchr(entry, '/');
+    if (slash) {
+        char svc[256];
+        size_t slen = (size_t)(slash - entry);
+        if (slen == 0 || slen >= sizeof(svc)) return;
+        memcpy(svc, entry, slen);
+        svc[slen] = '\0';
+        add_item(svc, slash);
+    } else {
+        add_item(entry, "/StatusNotifierItem");
     }
 }
 
@@ -203,25 +231,17 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
          * dbus_message_get_sender() returns the *unique* name (:1.x), so the
          * watcher is recognised by interface + path (the match rule already
          * limits delivery to the well-known watcher). */
-        if (T.observer && member &&
-            !strcmp(dbus_message_get_interface(msg), "org.kde.StatusNotifierWatcher") &&
-            !strcmp(dbus_message_get_path(msg), "/StatusNotifierWatcher")) {
+        const char *iface = dbus_message_get_interface(msg);
+        const char *objpath = dbus_message_get_path(msg);
+        if (T.observer && member && iface && objpath &&
+            !strcmp(iface, "org.kde.StatusNotifierWatcher") &&
+            !strcmp(objpath, "/StatusNotifierWatcher")) {
             if (!strcmp(member, "StatusNotifierItemRegistered")) {
                 const char *arg = NULL;
                 dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &arg,
                                       DBUS_TYPE_INVALID);
                 if (arg && arg[0] && arg[0] != '/') {
-                    const char *slash = strchr(arg, '/');
-                    if (slash) {
-                        char svc[256];
-                        size_t slen = (size_t)(slash - arg);
-                        if (slen >= sizeof(svc)) slen = sizeof(svc) - 1;
-                        memcpy(svc, arg, slen);
-                        svc[slen] = '\0';
-                        add_item(svc, slash);
-                    } else {
-                        add_item(arg, "/StatusNotifierItem");
-                    }
+                    add_sni_entry(arg);
                     tray_changed();
                 }
                 return DBUS_HANDLER_RESULT_HANDLED;
@@ -231,6 +251,14 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
                 dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &arg,
                                       DBUS_TYPE_INVALID);
                 if (arg && arg[0]) {
+                    char svc[256];
+                    const char *slash = strchr(arg, '/');
+                    if (slash && (size_t)(slash - arg) < sizeof(svc)) {
+                        size_t slen = (size_t)(slash - arg);
+                        memcpy(svc, arg, slen);
+                        svc[slen] = '\0';
+                        arg = svc;
+                    }
                     for (int i = 0; i < T.count; i++) {
                         if (!strcmp(T.items[i].service, arg)) {
                             remove_item_at(i);
@@ -250,13 +278,21 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
         dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &arg,
                               DBUS_TYPE_INVALID);
         const char *sender = dbus_message_get_sender(msg);
-        char service[160];
+        char service[256];
         const char *path = "/StatusNotifierItem";
         if (arg && arg[0] == '/') {
             snprintf(service, sizeof(service), "%s", sender ? sender : "");
             path = arg;
         } else if (arg && arg[0]) {
-            snprintf(service, sizeof(service), "%s", arg);
+            const char *slash = strchr(arg, '/');
+            if (slash && (size_t)(slash - arg) < sizeof(service)) {
+                size_t slen = (size_t)(slash - arg);
+                memcpy(service, arg, slen);
+                service[slen] = '\0';
+                path = slash;
+            } else {
+                snprintf(service, sizeof(service), "%s", arg);
+            }
         } else {
             snprintf(service, sizeof(service), "%s", sender ? sender : "");
         }
@@ -413,6 +449,7 @@ static void retry_pending_meta(void) {
                 if (fetch_item_meta(it, tray_icon_want())) {
                     it->meta_pending = false;
                     it->meta_retry_at = 0;
+                    tray_changed();
                 } else {
                     it->meta_retry_at = now + TRAY_META_RETRY_MS;
                 }
@@ -424,7 +461,7 @@ static void retry_pending_meta(void) {
             remove_item_at(i);
             continue; /* index shifted; do not advance */
         }
-        resolve_item(it);
+        if (resolve_item(it)) tray_changed();
         i++;
     }
 }
@@ -552,7 +589,7 @@ static void observer_init(void) {
                     }
                     continue;
                 }
-                add_item(entry, "/StatusNotifierItem");
+                add_sni_entry(entry);
             }
         }
     }
@@ -592,16 +629,16 @@ static bool become_host(void) {
         dbus_error_free(&derr);
         return false;
     }
+    dbus_error_free(&derr);
     static DBusObjectPathVTable vtable = { NULL, tray_filter, NULL, NULL, NULL, NULL };
     dbus_connection_register_object_path(T.conn, "/StatusNotifierWatcher",
                                          &vtable, NULL);
     dbus_bus_add_match(T.conn,
-        "type='signal',interface='org.kde.StatusNotifierItem'", &derr);
+        "type='signal',interface='org.kde.StatusNotifierItem'", NULL);
     dbus_bus_add_match(T.conn,
-        "type='signal',interface='org.kde.StatusNotifierWatcher'", &derr);
+        "type='signal',interface='org.kde.StatusNotifierWatcher'", NULL);
     add_owner_match();
     dbus_connection_flush(T.conn);
-    dbus_error_free(&derr);
     T.observer = false;
     T.want_host = false;
     tray_dbg("host: claimed StatusNotifierWatcher");
@@ -713,6 +750,22 @@ void tray_set_callback(void (*cb)(void *ud), void *ud) {
 /* Resolved-item indexing: the public API only ever sees items whose object
  * path and metadata are confirmed, so unresolved "?" phantoms never draw. */
 int tray_item_count(void) { return resolved_count(); }
+
+uint64_t tray_item_id(int idx) {
+    int i = resolved_index(idx);
+    return i < 0 ? 0 : T.items[i].id;
+}
+
+int tray_item_index_by_id(uint64_t id) {
+    if (id == 0) return -1;
+    int seen = 0;
+    for (int i = 0; i < T.count; i++) {
+        if (!T.items[i].resolved) continue;
+        if (T.items[i].id == id) return seen;
+        seen++;
+    }
+    return -1;
+}
 
 const char *tray_item_title(int idx) {
     int i = resolved_index(idx);

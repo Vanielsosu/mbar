@@ -8,37 +8,33 @@ StatusNotifierItem tray host, a built-in notification server with popup toasts,
 a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 (cairo / pango / gdk-pixbuf / dbus).
 
-## What's new in 0.8.2
+## What's new in 0.8.3
 
-- **Vertical bars** — set `position = "left"` or `"right"` on a bar, with an
-  optional `width` (8..512 px). Content, input mapping, damage, autohide and
-  drop-down placement all follow the bar's orientation; `height` remains the
-  bar thickness when `width` is unset.
-- **Workspace previews in the tag list** — `preview = "hover"` (or `true`,
-  `"1"`, `"yes"`, `"hover-open"`) shows a mini map of each tag's workspace:
-  monitor outline, window rectangles and icons, tiled/floating/focused
-  distinction, and a minimized strip. Click a window to focus it. Tune the
-  delay, width and auto-hide delay with the new `preview*` options.
-- **Taskbar and tray** — hover previews switch immediately to the window under
-  the cursor, `preview-autohide-delay` controls how long they linger, and
-  minimized windows can be restored from the preview or with the middle click.
-  Tray menus anchor to the clicked icon, skip hidden `dbusmenu` rows and resolve
-  path-form SNI addresses (Steam).
-- **Notifications** — `image-data` / `icon_data` icons decode correctly
-  (RGBA, stride and premultiplied alpha), a replacement notification keeps its
-  id, and a short `expire_timeout` is no longer cut further by history expiry.
-  Icon caches are freed on replace/remove.
-- **Lua and system reliability** — watch and async children run in their own
-  process group and are terminated with the widget; widgets redraw only when
-  their text, icon or colours actually change; `tick_ms = 0` disables periodic
-  polling. The weather widget reads `curl` over a non-blocking pipe (no temp
-  files), `cpu_temp` reads sysfs directly, and Reactor/Wayland/D-Bus lifecycle
-  and leak fixes cover toasts, tray watchers, wallpapers and icon caches.
-- **Documentation** — the wiki no longer repeats option tables or changelog
-  history: [Widget-Options](docs/guide/Widget-Options.md) is the single option
-  reference, and every page links to the authoritative section for a topic.
-- **Tests** — the new geometry is covered by C unit tests, including vertical
-  layout/hit-testing, autohide margins, drop-down placement and preview maps.
+- **Panel menu and quick settings** — right-click unused bar space to open a
+  menu with **Reload config**, a **Quick settings** submenu (autohide, colour
+  theme, wallpaper, edit config, reload config & Lua), and your own entries
+  from `[quick_menu] items` (`"Label = command"` or `"---"` for a separator).
+  Commands run detached through `/bin/sh -c`.
+- **Keyboard layout picker** — the keyboard widget now cycles layouts on left
+  click or mouse wheel and opens a drop-down layout list on middle/right click.
+  `[widget.keyboard] layouts` sets an explicit list; when empty the list is
+  read from MangoWM's `xkb_rules_layout` / `xkb_rules_variant` in
+  `mango_config` (auto-detected in `$XDG_CONFIG_HOME/mango/config.conf`).
+- **Cursor shapes** — `wp_cursor_shape_v1` is used when the compositor offers
+  it, with the existing `wl_cursor` themes as fallback.
+- **Minimal example config** — the shipped [config/config.toml](config/config.toml)
+  is now a short, copyable example: a top bar with tag list, taskbar, date,
+  clock and tray, plus notification toasts. Every option stays documented in
+  [Widget-Options](docs/guide/Widget-Options.md). Documentation and wiki pages
+  were updated for the panel menu and keyboard layout picker.
+- **Hardening and fixes** — state-bus unsubscribe-during-publish, deferred
+  D-Bus glue teardown, tray item-id and SNI path/name validation, notification
+  `image-data` checks, icon negative-cache eviction, input parsing guards in
+  clock/weather/sysmon, Lua option coercion and watch/async cleanup, NetworkManager
+  fields, audio module shell quoting and capture temp-file handling.
+- **Tests** — C 648, core 100, bytebuf 100, Lua 213, all passing; sanitizer
+  clean. New tests cover the quick-menu parser/diff, keyboard layout parsing
+  and matching, and the example config.
 
 Older release notes: [GitHub Releases](https://github.com/Vanielsosu/mbar/releases).
 
@@ -53,8 +49,8 @@ makepkg -si
 ```
 
 Prebuilt packages on the [releases page](https://github.com/Vanielsosu/mbar/releases):
-`mbar-0.8.2-1-x86_64.pkg.tar.zst`, `mbar_0.8.2_amd64.deb` and
-`mbar-0.8.2-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
+`mbar-0.8.3-1-x86_64.pkg.tar.zst`, `mbar_0.8.3_amd64.deb` and
+`mbar-0.8.3-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
 
 Debian / Ubuntu, Fedora, dependencies, package builds and autostart are covered
 in [Installation](docs/guide/Installation.md).
@@ -65,10 +61,11 @@ in [Installation](docs/guide/Installation.md).
 mbar -c ~/.config/mbar/config.toml
 ```
 
-Start it from MangoWM's `exec-once` list. A documented example config is
-installed at `/usr/share/mbar/config.toml`; see
-[Configuration](docs/guide/Configuration.md) for options, `--log` diagnostics
-and `SIGHUP` live reload.
+Start it from MangoWM's `exec-once` list. A minimal example config is
+installed at `/usr/share/mbar/config.toml` (source: [config/config.toml](config/config.toml));
+every option is in [Widget-Options](docs/guide/Widget-Options.md). See
+[Configuration](docs/guide/Configuration.md) for sections, the panel menu,
+`--log` diagnostics and `SIGHUP` live reload.
 
 ## Documentation
 
@@ -79,7 +76,7 @@ and extraction notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Page | Contents |
 |---|---|
 | [Installation](docs/guide/Installation.md) | dependencies, building, packaging, autostart |
-| [Configuration](docs/guide/Configuration.md) | config file, `[general]`, `[bar-N]`, colours, reload, logging |
+| [Configuration](docs/guide/Configuration.md) | config file, example config, `[general]`, `[bar-N]`, panel menu, colours, reload, logging |
 | [Widgets](docs/guide/Widgets.md) | behaviour and interactions of every built-in widget |
 | [Widgets and options](docs/guide/Widget-Options.md) | every option of the built-in and bundled Lua widgets |
 | [Lua Widgets](docs/guide/Lua-Widgets.md) | module contract, `panel`/`mbar` API, drop-downs, state bus |

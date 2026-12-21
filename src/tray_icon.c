@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cairo/cairo.h>
@@ -97,7 +98,8 @@ static void detect_item_caps(TrayItem *it) {
                                  "org.kde.StatusNotifierItem", "Menu",
                                  TRAY_PROP_TIMEOUT_MS);
     if (menu) {
-        if (menu[0] == '/') {
+        if (strlen(menu) < sizeof(it->menu_path) &&
+            dbus_validate_path(menu, NULL)) {
             snprintf(it->menu_path, sizeof(it->menu_path), "%s", menu);
             it->has_dbusmenu = true;
         }
@@ -441,13 +443,17 @@ cairo_surface_t *tray_item_icon_at(TrayItem *it, int size) {
     if (it->icon_name[0]) {
         it->icon = icon_lookup(it->icon_name, size);
         /* Themed lookup failed: try <IconThemePath>/<IconName>.{png,svg}. */
-        if (!it->icon && it->icon_theme_path[0]) {
+        if (!it->icon && it->icon_theme_path[0] &&
+            strstr(it->icon_name, "..") == NULL &&
+            strchr(it->icon_name, '/') == NULL) {
             char path[512];
             const char *exts[] = { "png", "svg" };
             for (int e = 0; e < 2 && !it->icon; e++) {
-                snprintf(path, sizeof(path), "%s/%s.%s",
-                         it->icon_theme_path, it->icon_name, exts[e]);
-                if (access(path, R_OK) == 0) {
+                int pn = snprintf(path, sizeof(path), "%s/%s.%s",
+                                  it->icon_theme_path, it->icon_name, exts[e]);
+                if (pn < 0 || (size_t)pn >= sizeof(path)) continue;
+                struct stat st;
+                if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
                     it->icon = render_image_load(path, size, size,
                                                  RENDER_MODE_FIT);
                     if (it->icon) it->icon_owned = true;

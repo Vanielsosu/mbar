@@ -52,8 +52,16 @@ static void dd_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     if (bar->dd.cs) cairo_surface_destroy(bar->dd.cs);
     if (bar->dd.cr) cairo_destroy(bar->dd.cr);
     if (bar->dd.layout) g_object_unref(bar->dd.layout);
-    bar->dd.configured = true;
     bar->dd.cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(bar->dd.cs) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(bar->dd.cs);
+        bar->dd.cs = NULL;
+        bar->dd.cr = NULL;
+        bar->dd.layout = NULL;
+        bar->dd.configured = false;
+        return;
+    }
+    bar->dd.configured = true;
     bar->dd.cr = cairo_create(bar->dd.cs);
     cairo_font_options_t *fo = cairo_font_options_create();
     cairo_font_options_set_hint_style(fo, CAIRO_HINT_STYLE_NONE);
@@ -124,7 +132,8 @@ static void dd_key(WlSurface *s, uint32_t key, uint32_t state, void *ud) {
 }
 
 void bar_dd_draw(Bar *bar) {
-    if (!bar || !bar->dd.open || !bar->dd.cr || !bar->dd.owner) return;
+    if (!bar || !bar->dd.open || !bar->dd.cr || !bar->dd.cs || !bar->dd.owner) return;
+    if (cairo_surface_status(bar->dd.cs) != CAIRO_STATUS_SUCCESS) return;
     /* Attaching a buffer to a layer surface that has not been configured yet is
      * a protocol violation: the compositor may drop the whole client.  The
      * surface is created asynchronously, so skip the first paint and let
@@ -148,6 +157,7 @@ void bar_dd_draw(Bar *bar) {
     if (!buf || !pixels) return;
     unsigned char *src = cairo_image_surface_get_data(bar->dd.cs);
     int src_stride = cairo_image_surface_get_stride(bar->dd.cs);
+    if (!src || src_stride <= 0) return;
     if (stride == src_stride && stride == bar->dd.w * 4) {
         memcpy(pixels, src, (size_t)bar->dd.h * (size_t)stride);
     } else {
@@ -168,20 +178,6 @@ static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
                                             bar->width, bar->height,
                                             anchor_x, w, h);
     if (p.w <= 0 || p.h <= 0) return;
-
-    bar->dd.owner = owner;
-    bar->dd.w = p.w;
-    bar->dd.h = p.h;
-    bar->dd.open = true;
-    bar->dd.close_at = 0;
-    bar->dd.autohide_delay_ms = 300;
-    bar->dd.px = -1;
-    bar->dd.py = -1;
-    bar->dd.ptr_inside = false;
-    /* An open drop-down keeps an autohide bar visible: cancel any pending
-     * hide timer. bar_tick()/bar_should_autohide() suppress hiding while the
-     * drop-down stays open. */
-    bar_autohide_cancel(&bar->ah);
 
     if (!bar->dd.surface) {
         bar->dd.configured = false; /* wait for dd_configure() before drawing */
@@ -210,6 +206,7 @@ static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
             .ud = bar,
         };
         bar->dd.surface = wayland_surface_create(bar->wl, &sc, &cb);
+        if (!bar->dd.surface) return;
     } else {
         /* Reusing the surface for a different owner/anchor: set_size() commits a
          * null buffer (unmapping the layer surface), so wait for the following
@@ -219,6 +216,20 @@ static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
         wayland_surface_set_margin(bar->dd.surface, p.margin_x, p.margin_y);
         wayland_surface_set_size(bar->dd.surface, p.w, p.h);
     }
+    bar->dd.owner = owner;
+    bar->dd.anchor_x = anchor_x;
+    bar->dd.w = p.w;
+    bar->dd.h = p.h;
+    bar->dd.open = true;
+    bar->dd.close_at = 0;
+    bar->dd.autohide_delay_ms = 300;
+    bar->dd.px = -1;
+    bar->dd.py = -1;
+    bar->dd.ptr_inside = false;
+    /* An open drop-down keeps an autohide bar visible: cancel any pending
+     * hide timer. bar_tick()/bar_should_autohide() suppress hiding while the
+     * drop-down stays open. */
+    bar_autohide_cancel(&bar->ah);
 }
 
 void bar_dropdown_open_at(Bar *bar, Widget *owner, int anchor_x) {
@@ -239,17 +250,19 @@ void bar_dropdown_toggle(Bar *bar, Widget *owner) {
 
 void bar_dropdown_close(Bar *bar) {
     if (!bar || !bar->dd.open) return;
-    if (bar->dd.owner && bar->dd.owner->ops->dropdown_motion)
-        bar->dd.owner->ops->dropdown_motion(bar->dd.owner, -1, -1);
-    if (bar->dd.owner && bar->dd.owner->ops->dropdown_close)
-        bar->dd.owner->ops->dropdown_close(bar->dd.owner);
+    Widget *owner = bar->dd.owner;
     bar->dd.open = false;
     bar->dd.owner = NULL;
+    bar->dd.anchor_x = 0;
     bar->dd.close_at = 0;
     bar->dd.configured = false;
     bar->dd.px = -1;
     bar->dd.py = -1;
     bar->dd.ptr_inside = false;
+    if (owner && owner->ops->dropdown_motion)
+        owner->ops->dropdown_motion(owner, -1, -1);
+    if (owner && owner->ops->dropdown_close)
+        owner->ops->dropdown_close(owner);
     if (bar->dd.surface) wayland_surface_destroy(bar->dd.surface);
     bar->dd.surface = NULL;
     /* The cached cairo target belongs to the destroyed surface; leaving it

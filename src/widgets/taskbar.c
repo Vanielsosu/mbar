@@ -211,8 +211,10 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
             }
         }
         if (d->show != 1) {
-            draw_text(cr, layout, client_title(c), tx, by, bw - (tx - bx) -
-                      d->padding, rect_h, fg, false);
+            int max_tw = bw - (tx - bx) - d->padding;
+            if (max_tw > 0)
+                draw_text(cr, layout, client_title(c), tx, by, max_tw,
+                          rect_h, fg, false);
         }
         bx += bw + d->spacing;
         btn_idx++;

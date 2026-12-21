@@ -57,22 +57,37 @@ local function truncate(s, max)
     return head
 end
 
+local function opt_num(v, default)
+    local n = tonumber(v)
+    return n ~= nil and n or default
+end
+
+local function opt_bool(v, default)
+    if v == nil then return default end
+    if type(v) == "boolean" then return v end
+    local s = tostring(v):lower()
+    if s == "true" or s == "1" or s == "yes" or s == "on" then return true end
+    if s == "false" or s == "0" or s == "no" or s == "off" then return false end
+    return default
+end
+
 function M.text(opts)
     opts = opts or {}
-    if opts.show_battery then
+    local max_chars = opt_num(opts.max_chars, 16)
+    if opt_bool(opts.show_battery, false) then
         local n = battery_capacity()
         if n then
             local s = tostring(n) .. "%"
             if opts.label then s = opts.label .. " " .. s end
-            return truncate(s, opts.max_chars or 16)
+            return truncate(s, max_chars)
         end
     end
-    return truncate(opts.label or "power", opts.max_chars or 16)
+    return truncate(opts.label or "power", max_chars)
 end
 
 function M.icon(opts)
     opts = opts or {}
-    if not opts.show_icon then return nil end
+    if not opt_bool(opts.show_icon, false) then return nil end
     return opts.icon or "power"
 end
 

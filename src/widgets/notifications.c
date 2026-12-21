@@ -190,16 +190,16 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
               "#d4d4d4", false);
     draw_text(cr, layout, "Clear all", width - 108, 6, 96, 30, "#83e0f2", false);
 
-    int count = n ? notify_count(n) : 0;
-    if (count == 0) {
+    int total = n ? notify_count(n) : 0;
+    if (total == 0) {
         draw_text(cr, layout, "No notifications", 12, DD_HEADER, width - 24, 30,
                   "#808080", true);
         return;
     }
-    if (count > DD_MAX_ITEMS) count = DD_MAX_ITEMS;
+    int count = total > DD_MAX_ITEMS ? DD_MAX_ITEMS : total;
     int y = DD_HEADER;
     for (int k = 0; k < count; k++) {
-        const Notification *nt = notify_get(n, count - 1 - k);
+        const Notification *nt = notify_get(n, total - 1 - k);
         if (!nt) continue;
         if (k == d->hover_idx && width > 16 &&
             parse_color("#ffffff1a", &r, &g, &b, &a)) {
@@ -265,10 +265,10 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     }
     int k = nw_dd_row_at(w, y);
     if (k < 0) return true;
-    int count = notify_count(n);
-    if (count > DD_MAX_ITEMS) count = DD_MAX_ITEMS;
+    int total = notify_count(n);
+    int count = total > DD_MAX_ITEMS ? DD_MAX_ITEMS : total;
     if (k >= count) return true;
-    const Notification *nt = notify_get(n, count - 1 - k);
+    const Notification *nt = notify_get(n, total - 1 - k);
     if (nt) notify_dismiss(n, nt->id);
     d->hover_idx = -1;
     bar_redraw(w->bar);

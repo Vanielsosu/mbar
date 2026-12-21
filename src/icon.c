@@ -27,6 +27,7 @@
 #include "render.h"
 
 #define MAX_ICONS 256
+#define MAX_NEG_ICONS 64 /* negative cache ring buffer (keeps real icons) */
 #define MAX_DESKTOP 64   /* cached app_id -> icon name entries */
 #define MAX_STEAM 256    /* cached title/app_id -> steam appid entries */
 #define MAX_THEMES 8
@@ -38,8 +39,18 @@ typedef struct {
     bool mono;           /* monochrome icon: tint with the bar fg colour */
 } IconEntry;
 
+typedef struct {
+    char key[256];
+    int size;
+} NegIconEntry;
+
 static IconEntry cache[MAX_ICONS];
 static int ncache;
+static int cache_evict;
+
+static NegIconEntry neg_cache[MAX_NEG_ICONS];
+static int nneg;
+static int neg_evict;
 
 static struct {
     char key[512];   /* lower-case app id or title */
@@ -362,15 +373,68 @@ static cairo_surface_t *load_uncached(const char *name, int size) {
     return NULL;
 }
 
+static bool cache_find(const char *key, int size, cairo_surface_t **out,
+                       bool *mono_out) {
+    for (int i = 0; i < ncache; i++) {
+        if (cache[i].size == size && strcmp(cache[i].key, key) == 0) {
+            if (out) *out = cache[i].surface;
+            if (mono_out) *mono_out = cache[i].mono;
+            return true;
+        }
+    }
+    for (int i = 0; i < nneg; i++) {
+        if (neg_cache[i].size == size && strcmp(neg_cache[i].key, key) == 0) {
+            if (out) *out = NULL;
+            if (mono_out) *mono_out = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void neg_cache_put(const char *key, int size) {
+    for (int i = 0; i < nneg; i++) {
+        if (neg_cache[i].size == size && strcmp(neg_cache[i].key, key) == 0)
+            return;
+    }
+    int slot;
+    if (nneg < MAX_NEG_ICONS) {
+        slot = nneg++;
+    } else {
+        slot = neg_evict;
+        neg_evict = (neg_evict + 1) % MAX_NEG_ICONS;
+    }
+    snprintf(neg_cache[slot].key, sizeof(neg_cache[slot].key), "%s", key);
+    neg_cache[slot].size = size;
+}
+
 static cairo_surface_t *cache_put_ex(const char *key, int size,
                                      cairo_surface_t *sur, bool mono) {
-    if (ncache < MAX_ICONS) {
-        snprintf(cache[ncache].key, sizeof(cache[ncache].key), "%s", key);
-        cache[ncache].size = size;
-        cache[ncache].surface = sur;
-        cache[ncache].mono = mono;
-        ncache++;
+    if (!sur) {
+        neg_cache_put(key, size);
+        return NULL;
     }
+    for (int i = 0; i < ncache; i++) {
+        if (cache[i].size == size && strcmp(cache[i].key, key) == 0) {
+            if (cache[i].surface && cache[i].surface != sur)
+                cairo_surface_destroy(cache[i].surface);
+            cache[i].surface = sur;
+            cache[i].mono = mono;
+            return sur;
+        }
+    }
+    int slot;
+    if (ncache < MAX_ICONS) {
+        slot = ncache++;
+    } else {
+        slot = cache_evict;
+        cache_evict = (cache_evict + 1) % MAX_ICONS;
+        if (cache[slot].surface) cairo_surface_destroy(cache[slot].surface);
+    }
+    snprintf(cache[slot].key, sizeof(cache[slot].key), "%s", key);
+    cache[slot].size = size;
+    cache[slot].surface = sur;
+    cache[slot].mono = mono;
     return sur;
 }
 
@@ -384,9 +448,8 @@ cairo_surface_t *icon_lookup(const char *name, int size) {
     char key[192];
     snprintf(key, sizeof(key), "%s", name);
 
-    for (int i = 0; i < ncache; i++)
-        if (cache[i].size == size && strcmp(cache[i].key, key) == 0)
-            return cache[i].surface;
+    cairo_surface_t *hit = NULL;
+    if (cache_find(key, size, &hit, NULL)) return hit;
 
     return cache_put(key, size, load_uncached(key, size));
 }
@@ -558,9 +621,8 @@ cairo_surface_t *icon_named(const char *name, int size) {
     if (!name || !*name || size <= 0) return NULL;
     char key[256];
     named_key(key, sizeof(key), name);
-    for (int i = 0; i < ncache; i++)
-        if (cache[i].size == size && strcmp(cache[i].key, key) == 0)
-            return cache[i].surface;
+    cairo_surface_t *hit = NULL;
+    if (cache_find(key, size, &hit, NULL)) return hit;
     cairo_surface_t *sur = load_named_uncached(name, size);
     return cache_put_ex(key, size, sur, surface_is_mono(sur));
 }
@@ -569,9 +631,8 @@ bool icon_named_is_mono(const char *name, int size) {
     if (!icon_named(name, size)) return false;
     char key[256];
     named_key(key, sizeof(key), name);
-    for (int i = 0; i < ncache; i++)
-        if (cache[i].size == size && strcmp(cache[i].key, key) == 0)
-            return cache[i].mono;
+    bool mono = false;
+    if (cache_find(key, size, NULL, &mono)) return mono;
     return false;
 }
 
@@ -897,9 +958,8 @@ cairo_surface_t *icon_lookup_app(const char *appid, const char *title,
     bool use_appid = (appid && appid[0]);
     char key[256];
     snprintf(key, sizeof(key), "app:%s", use_appid ? appid : (title ? title : ""));
-    for (int i = 0; i < ncache; i++)
-        if (cache[i].size == size && strcmp(cache[i].key, key) == 0)
-            return cache[i].surface;
+    cairo_surface_t *hit = NULL;
+    if (cache_find(key, size, &hit, NULL)) return hit;
 
     cairo_surface_t *sur = NULL;
 
@@ -931,5 +991,5 @@ cairo_surface_t *icon_lookup_app(const char *appid, const char *title,
         sur = icon_named(fallback_icon, size);
     if (!sur) sur = icon_lookup("application-x-executable", size);
 
-    return cache_put(key, size, sur);
+    return cache_put(key, size, sur ? cairo_surface_reference(sur) : NULL);
 }

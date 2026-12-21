@@ -144,6 +144,8 @@ There are no tray preview options.
 | `fg` | colour | `#ffffff` | icon and text colour |
 | `bg` | colour | `""` | background fill; empty or fully transparent = no background |
 | `interval_ms` | int | `500` | fallback poll interval in ms (clamped >= 100); only used while the `watch keyboardlayout` stream is unavailable |
+| `layouts` | string | `""` | comma-separated layout list for click/scroll cycling and the drop-down (e.g. `"us,ru"` or `"English (US),Russian"`); empty = read the last `xkb_rules_layout` / `xkb_rules_variant` pair from MangoWM's config (up to 16 entries) |
+| `mango_config` | string | `$XDG_CONFIG_HOME/mango/config.conf` (else `~/.config/mango/config.conf`) | MangoWM config path to read `xkb_rules_layout` from; `~` expands to `$HOME` |
 
 ### caffeine
 

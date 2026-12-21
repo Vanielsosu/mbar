@@ -34,7 +34,8 @@
 #define TRAY_MAX_RESOLVE_ATTEMPTS 5
 
 typedef struct {
-    char service[160];
+    uint64_t id;             /* monotonic ID for stable menu ownership */
+    char service[256];       /* D-Bus max name length is 255 + NUL */
     char path[256];          /* registered/given object path */
     bool path_form;          /* registered at a custom (non-default) path */
     bool resolved;           /* metadata + activation path confirmed */
@@ -55,7 +56,7 @@ typedef struct {
     bool has_activate;      /* org.kde.StatusNotifierItem.Activate exists */
     bool has_context_menu;  /* org.kde.StatusNotifierItem.ContextMenu exists */
     bool has_dbusmenu;      /* Menu property -> com.canonical.dbusmenu works */
-    char menu_path[200];    /* dbusmenu object path from the Menu property */
+    char menu_path[256];    /* dbusmenu object path from the Menu property */
 } TrayItem;
 
 typedef struct {
@@ -63,6 +64,7 @@ typedef struct {
     bool active;
     bool observer; /* true when another process owns the watcher name */
     bool in_filter; /* true while dispatching inside tray_filter() */
+    uint64_t next_id;
     TrayItem *items; /* dynamic array (no fixed item cap) */
     int count;
     int cap;

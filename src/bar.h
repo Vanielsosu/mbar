@@ -29,8 +29,20 @@ typedef struct {
     long long now_ms;
 } BarState;
 
+/* Host actions exposed to a bar's unused-space context menu and Quick
+ * settings submenu. All callbacks are optional and run on the main loop. */
+typedef struct {
+    void (*reload)(void *ud);
+    const char *(*theme)(void *ud);
+    void (*set_theme)(void *ud, const char *theme);
+    bool (*wallpaper_enabled)(void *ud);
+    void (*set_wallpaper_enabled)(void *ud, bool enabled);
+    const char *(*config_path)(void *ud);
+} BarPanelOps;
+
 Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
                 CompositorBackend *backend, Wl *wl, StateBus *bus);
+void bar_set_panel_ops(Bar *bar, const BarPanelOps *ops, void *ud);
 void bar_destroy(Bar *bar);
 
 /* Apply a shared compositor state snapshot (from watch streams); marks the bar

@@ -23,6 +23,7 @@
 #include "log.h"
 #include "render.h"
 #include "widget.h"
+#include "widgets/keyboard.h"
 
 static int n_pass = 0;
 static int n_fail = 0;
@@ -1389,9 +1390,19 @@ static void test_preview_config_opts(void) {
     bool ok = config_load(&ca, "config/config.toml", err, sizeof(err));
     CHECK(ok, "preview opts: default config.toml loads (%s)", err);
     if (ok) {
-        int delay = config_widget_int(&ca.cfg, "taskbar", "preview-autohide-delay", -1);
-        CHECK(delay == 300,
-              "preview opts: taskbar preview-autohide-delay parsed (got %d)", delay);
+        CHECK(ca.cfg.nbar == 1 && strcmp(ca.cfg.bars[0].position, "top") == 0,
+              "example config: one top bar");
+        CHECK(ca.cfg.bars[0].nleft == 1 &&
+              strcmp(ca.cfg.bars[0].left[0], "taglist") == 0 &&
+              ca.cfg.bars[0].ncenter == 1 &&
+              strcmp(ca.cfg.bars[0].center[0], "taskbar") == 0 &&
+              ca.cfg.bars[0].nright == 3 &&
+              strcmp(ca.cfg.bars[0].right[0], "date") == 0 &&
+              strcmp(ca.cfg.bars[0].right[1], "clock") == 0 &&
+              strcmp(ca.cfg.bars[0].right[2], "tray") == 0,
+              "example config: taglist, taskbar, date, clock and tray");
+        CHECK(ca.cfg.notifications.enabled && ca.cfg.toast.enabled,
+              "example config: notifications and toasts enabled");
     }
     config_arena_destroy(&ca);
 
@@ -1585,6 +1596,181 @@ static void test_bar_vertical_position(void) {
     bar_layout_free(&vlay);
 }
 
+typedef struct {
+    StateBus *bus;
+    int victim_id;
+    int calls;
+} CrossUnsubCtx;
+
+static void cross_unsub_cb(void *ud, uint32_t topics) {
+    (void)topics;
+    CrossUnsubCtx *c = ud;
+    c->calls++;
+    if (c->victim_id > 0) {
+        statebus_unsubscribe(c->bus, c->victim_id);
+        c->victim_id = 0;
+    }
+}
+
+static void test_review_regressions(void) {
+    /* Cross-subscriber unsubscribe during statebus_publish(). */
+    StateBus *bus = statebus_new();
+    CHECK(bus != NULL, "regression/statebus: new succeeds");
+    CrossUnsubCtx victim = { .bus = bus, .victim_id = 0, .calls = 0 };
+    CrossUnsubCtx killer = { .bus = bus, .victim_id = 0, .calls = 0 };
+    int id_k = statebus_subscribe(bus, STATEBUS_TOPIC_TRAY, cross_unsub_cb, &killer);
+    int id_v = statebus_subscribe(bus, STATEBUS_TOPIC_TRAY, cross_unsub_cb, &victim);
+    killer.victim_id = id_v;
+    CHECK(id_k > 0 && id_v > 0, "regression/statebus: subscribed pair");
+    statebus_publish(bus, STATEBUS_TOPIC_TRAY);
+    CHECK(killer.calls == 1 && victim.calls == 0,
+          "regression/statebus: unsubscribed sibling is not called");
+    statebus_destroy(bus);
+
+    /* config_load() NULL path and non-numeric [bar-N] suffix. */
+    ConfigArena ca;
+    config_arena_init(&ca);
+    char err[128] = "";
+    CHECK(!config_load(&ca, NULL, err, sizeof(err)),
+          "regression/config: NULL path rejected cleanly");
+    const char *bad_bar_path = "/tmp/mbar_test_bad_bar.toml";
+    FILE *bf = fopen(bad_bar_path, "w");
+    if (bf) {
+        fputs("[bar-1foo]\nheight = 32\n", bf);
+        fclose(bf);
+        CHECK(!config_load(&ca, bad_bar_path, err, sizeof(err)),
+              "regression/config: [bar-1foo] rejected");
+        unlink(bad_bar_path);
+    }
+    config_arena_destroy(&ca);
+
+    /* Negative icon lookups must not displace real icons from cache[]. */
+    int before = icon_cache_count();
+    for (int i = 0; i < 300; i++) {
+        char missing[64];
+        snprintf(missing, sizeof(missing), "mbar-definitely-missing-%d", i);
+        CHECK(icon_lookup(missing, 16) == NULL,
+              "regression/icon: missing icon returns NULL");
+    }
+    CHECK(icon_cache_count() == before,
+          "regression/icon: negative lookups do not inflate real icon cache");
+}
+
+/* ------------------------------------------------------------------ */
+/* [quick_menu] config + item parsing                                 */
+/* ------------------------------------------------------------------ */
+
+static void test_quick_menu_config(void) {
+    char label[128], cmd[512];
+
+    CHECK(quick_menu_parse_item("Terminal = foot", label, sizeof(label),
+                                cmd, sizeof(cmd)) == QUICK_MENU_ITEM_CMD &&
+          strcmp(label, "Terminal") == 0 && strcmp(cmd, "foot") == 0,
+          "quick_menu: parses 'Label = command'");
+    CHECK(quick_menu_parse_item("Env = FOO=1 bar --flag", label, sizeof(label),
+                                cmd, sizeof(cmd)) == QUICK_MENU_ITEM_CMD &&
+          strcmp(label, "Env") == 0 && strcmp(cmd, "FOO=1 bar --flag") == 0,
+          "quick_menu: splits on first '='");
+    CHECK(quick_menu_parse_item("  ---  ", label, sizeof(label),
+                                cmd, sizeof(cmd)) == QUICK_MENU_ITEM_SEP,
+          "quick_menu: parses separator '---'");
+    CHECK(quick_menu_parse_item("NoEquals", label, sizeof(label),
+                                cmd, sizeof(cmd)) == QUICK_MENU_ITEM_INVALID,
+          "quick_menu: rejects item without '='");
+    CHECK(quick_menu_parse_item(" = onlycmd", label, sizeof(label),
+                                cmd, sizeof(cmd)) == QUICK_MENU_ITEM_INVALID,
+          "quick_menu: rejects missing label");
+    CHECK(quick_menu_parse_item("onlylabel = ", label, sizeof(label),
+                                cmd, sizeof(cmd)) == QUICK_MENU_ITEM_INVALID,
+          "quick_menu: rejects missing command");
+    CHECK(quick_menu_parse_item(NULL, label, sizeof(label),
+                                cmd, sizeof(cmd)) == QUICK_MENU_ITEM_INVALID,
+          "quick_menu: rejects NULL");
+
+    const char *p1 = "/tmp/mbar_test_qm1.toml";
+    const char *p2 = "/tmp/mbar_test_qm2.toml";
+    FILE *f1 = fopen(p1, "w");
+    FILE *f2 = fopen(p2, "w");
+    CHECK(f1 != NULL && f2 != NULL, "quick_menu: temp config files created");
+    if (f1 && f2) {
+        fputs("[bar-1]\nheight = 32\n[quick_menu]\n"
+              "items = [\"Term = foot\", \"---\", \"Env = A=1 b\"]\n", f1);
+        fclose(f1);
+        fputs("[bar-1]\nheight = 32\n[quick_menu]\n"
+              "items = [\"Term = kitty\", \"---\", \"Env = A=1 b\"]\n", f2);
+        fclose(f2);
+
+        ConfigArena c1, c2;
+        char err[MAX_ERROR] = "";
+        config_arena_init(&c1);
+        config_arena_init(&c2);
+        bool ok1 = config_load(&c1, p1, err, sizeof(err));
+        bool ok2 = config_load(&c2, p2, err, sizeof(err));
+        CHECK(ok1 && ok2, "quick_menu: configs load (%s)", err);
+        if (ok1 && ok2) {
+            CHECK(c1.cfg.quick_menu.nitems == 3 &&
+                  strcmp(c1.cfg.quick_menu.items[0], "Term = foot") == 0 &&
+                  strcmp(c1.cfg.quick_menu.items[1], "---") == 0 &&
+                  strcmp(c1.cfg.quick_menu.items[2], "Env = A=1 b") == 0,
+                  "quick_menu: parsed items array preserved");
+            CHECK(config_diff(&c1.cfg, &c2.cfg) == CONFIG_DIFF_QUICK_MENU,
+                  "quick_menu: config_diff reports CONFIG_DIFF_QUICK_MENU");
+        }
+        config_arena_destroy(&c1);
+        config_arena_destroy(&c2);
+    } else {
+        if (f1) fclose(f1);
+        if (f2) fclose(f2);
+    }
+    unlink(p1);
+    unlink(p2);
+}
+
+/* ------------------------------------------------------------------ */
+/* Keyboard layout list parsing & matching (src/widgets/keyboard.h)   */
+/* ------------------------------------------------------------------ */
+
+static void test_keyboard_layouts(void) {
+    KeyboardLayoutEntry list[KEYBOARD_MAX_LAYOUTS];
+
+    int n = kb_parse_layout_list(" us , ru ", NULL, list, KEYBOARD_MAX_LAYOUTS);
+    CHECK(n == 2 && strcmp(list[0].label, "us") == 0 &&
+          strcmp(list[1].label, "ru") == 0,
+          "keyboard: kb_parse_layout_list trims CSV entries");
+
+    CHECK(kb_match_layout_index("English (US)", list, n) == 0,
+          "keyboard: 'English (US)' matches 'us'");
+    CHECK(kb_match_layout_index("Russian", list, n) == 1,
+          "keyboard: 'Russian' matches 'ru' (not substring 'us')");
+    CHECK(kb_match_layout_index("Japanese", list, n) == -1,
+          "keyboard: unknown layout returns -1");
+
+    const char *mango_cfg =
+        "# input settings\n"
+        "xkb_rules_layout = us, de # initial\n"
+        "xkb_rules_layout = \"us, us, ru\" # override\n"
+        "xkb_rules_variant = ,dvorak,\n";
+    n = kb_parse_mango_config(mango_cfg, list, KEYBOARD_MAX_LAYOUTS);
+    CHECK(n == 3 &&
+          strcmp(list[0].label, "us") == 0 &&
+          strcmp(list[1].label, "us (dvorak)") == 0 &&
+          strcmp(list[2].label, "ru") == 0,
+          "keyboard: kb_parse_mango_config parses last layout/variant pair");
+    CHECK(kb_match_layout_index("English (US, dvorak)", list, n) == 1,
+          "keyboard: matches variant entry before plain base layout");
+    CHECK(kb_match_layout_index("English (US)", list, n) == 0,
+          "keyboard: plain 'English (US)' prefers entry without variant");
+
+    n = kb_parse_layout_list("English (US),Russian", NULL, list,
+                             KEYBOARD_MAX_LAYOUTS);
+    CHECK(n == 2 && kb_match_layout_index("Russian", list, n) == 1,
+          "keyboard: exact label match for full-name overrides");
+
+    CHECK(kb_parse_mango_config("# no layout here\nfoo = bar\n",
+                                list, KEYBOARD_MAX_LAYOUTS) == 0,
+          "keyboard: missing xkb_rules_layout returns 0");
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(void) {
@@ -1610,6 +1796,9 @@ int main(void) {
     test_render_icon_fit();
     test_icon_lookup_sizes();
     test_log();
+    test_review_regressions();
+    test_quick_menu_config();
+    test_keyboard_layouts();
 
     printf("RESULT: %d passed, %d failed\n", n_pass, n_fail);
     return n_fail == 0 ? 0 : 1;

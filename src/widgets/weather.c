@@ -40,14 +40,19 @@ static void wf_abort(WeatherData *d, long long now_ms) {
     d->next_fetch = now_ms + (long long)d->interval * 1000;
 }
 
+static void wf_fail_backoff(WeatherData *d) {
+    long long backoff = d->interval > 0 ? (long long)d->interval * 1000 : 60000;
+    d->next_fetch = render_now_ms() + backoff;
+}
+
 static void wf_fetch(WeatherData *d) {
     if (d->fetching) return;
     int pfd[2];
-    if (pipe2(pfd, O_CLOEXEC) < 0) return;
+    if (pipe2(pfd, O_CLOEXEC) < 0) { wf_fail_backoff(d); return; }
     char *buf = malloc(WF_BUF_SIZE);
-    if (!buf) { close(pfd[0]); close(pfd[1]); return; }
+    if (!buf) { close(pfd[0]); close(pfd[1]); wf_fail_backoff(d); return; }
     pid_t pid = fork();
-    if (pid < 0) { close(pfd[0]); close(pfd[1]); free(buf); return; }
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); free(buf); wf_fail_backoff(d); return; }
     if (pid == 0) {
         sigset_t empty;
         sigemptyset(&empty);
@@ -55,7 +60,7 @@ static void wf_fetch(WeatherData *d) {
         close(pfd[0]);
         if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
         close(pfd[1]);
-        execlp("curl", "curl", "-sf", "--max-time", "8", d->url, (char *)NULL);
+        execlp("curl", "curl", "-sf", "--max-time", "8", "--", d->url, (char *)NULL);
         _exit(127);
     }
     close(pfd[1]);
@@ -75,18 +80,30 @@ static void wf_parse(WeatherData *d) {
     const char *buf = d->buf;
 
     int temp = 0;
+    bool have_temp = false;
     const char *p = strstr(buf, "\"temp_C\":");
     if (!p) p = strstr(buf, "\"temp_F\":");
     if (p) {
         p = strchr(p, ':');
-        if (p) temp = atoi(p + 1);
+        if (p) {
+            p++;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (*p == '"') p++;
+            char *end = NULL;
+            long v = strtol(p, &end, 10);
+            if (end != p) {
+                temp = (int)v;
+                have_temp = true;
+            }
+        }
     }
     char desc[48] = "";
     p = strstr(buf, "\"weatherDesc\":");
     if (p) {
         p = strstr(p, "\"value\":");
         if (p) {
-            p = strchr(p, '"');
+            p = strchr(p, ':');
+            if (p) p = strchr(p + 1, '"');
             if (p) {
                 p++;
                 size_t i = 0;
@@ -96,7 +113,7 @@ static void wf_parse(WeatherData *d) {
             }
         }
     }
-    if (desc[0] || temp) {
+    if (desc[0] || have_temp) {
         snprintf(d->text, sizeof(d->text), "%d°%s %s", temp,
                  d->unit[0] ? d->unit : "C", desc);
         d->have = true;

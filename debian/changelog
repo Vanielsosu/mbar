@@ -1,3 +1,29 @@
+mbar (0.8.3-1) unstable; urgency=medium
+
+  * Panel menu and quick settings: right-click unused bar space for Reload
+    config, a Quick settings submenu (Autohide, Theme, Wallpaper, Edit config,
+    Reload config & Lua) and custom entries from `[quick_menu] items`
+    ("Label = command" or "---"); commands run detached via /bin/sh -c.
+  * Keyboard layout picker: `[widget.keyboard] layouts` (CSV) and `mango_config`
+    (default $XDG_CONFIG_HOME/mango/config.conf); when `layouts` is empty the
+    list is read from MangoWM's last `xkb_rules_layout`/`xkb_rules_variant`
+    pair. Left click or scroll cycles layouts (switch_keyboard_layout,<i>);
+    middle/right click opens a layout drop-down.
+  * Cursor shapes: wp_cursor_shape_v1 support with wl_cursor fallback; global
+    removal destroys the cursor-shape and idle-inhibit managers.
+  * Minimal example config: `config/config.toml` is now a short top bar with
+    taglist, taskbar, date, clock and tray plus notification toasts; option
+    reference stays in docs/guide/Widget-Options.md. Panel menu, quick_menu and
+    keyboard picker documented in Configuration, Widgets and Widget-Options.
+  * Hardening and fixes: StateBus unsubscribe-during-publish, deferred D-Bus
+    glue teardown, tray item-id and SNI path/name validation, notification
+    image-data checks, icon negative-cache eviction, clock/weather/sysmon parsing
+    guards, Lua option coercion and watch/async cleanup, NetworkManager nmcli
+    fields, audio module shell quoting, capture temp-file handling.
+  * Tests: C 648, core 100, bytebuf 100, Lua 213, all passing; sanitizer clean.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Mon, 21 Dec 2026 18:20:00 +0000
+
 mbar (0.8.2-1) unstable; urgency=medium
 
   * Vertical bars: bar `position = "left" | "right"` with optional `width`

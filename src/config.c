@@ -101,7 +101,7 @@ static void parse_string_array(Arena *a, const char *raw, char ***arr, int *n, i
     while (*raw) {
         while (*raw && (isspace((unsigned char)*raw) || *raw == ',')) raw++;
         if (*raw == ']' || !*raw) break;
-        char item[128] = {0};
+        char item[512] = {0};
         unquote(raw, item, sizeof(item));
         side_append(a, arr, n, cap, item);
         /* advance past the item */
@@ -223,10 +223,12 @@ static WidgetTypeCfg *widget_slot(Arena *a, Config *cfg, const char *name) {
         cfg->widgets = nw;
         cfg->widget_types_cap = nc;
     }
+    char *dup = arena_strdup(a, name);
+    if (!dup) return NULL;
     WidgetTypeCfg *w = &cfg->widgets[cfg->nwidget_types++];
     memset(w, 0, sizeof(*w));
-    w->name = arena_strdup(a, name);
-    return w->name ? w : NULL;
+    w->name = dup;
+    return w;
 }
 
 static WallpaperMonitorCfg *wallpaper_mon_slot(Arena *a, Config *cfg, const char *name) {
@@ -389,6 +391,53 @@ static void lua_set(Config *cfg, const char *section, const char *key, const cha
     else warn_ignored(section, key);
 }
 
+static void quick_menu_set(Arena *a, Config *cfg, const char *key, const char *val) {
+    if (strcmp(key, "items") == 0)
+        parse_string_array(a, val, &cfg->quick_menu.items,
+                           &cfg->quick_menu.nitems, &cfg->quick_menu.items_cap);
+    else
+        warn_ignored("quick_menu", key);
+}
+
+int quick_menu_parse_item(const char *raw, char *label, size_t label_len,
+                          char *cmd, size_t cmd_len) {
+    if (label && label_len > 0) label[0] = '\0';
+    if (cmd && cmd_len > 0) cmd[0] = '\0';
+    if (!raw) return QUICK_MENU_ITEM_INVALID;
+
+    const char *s = raw;
+    while (*s && isspace((unsigned char)*s)) s++;
+    const char *end = s + strlen(s);
+    while (end > s && isspace((unsigned char)end[-1])) end--;
+    if (s == end) return QUICK_MENU_ITEM_INVALID;
+
+    if ((size_t)(end - s) == 3 && memcmp(s, "---", 3) == 0)
+        return QUICK_MENU_ITEM_SEP;
+
+    const char *eq = memchr(s, '=', (size_t)(end - s));
+    if (!eq) return QUICK_MENU_ITEM_INVALID;
+
+    const char *l_end = eq;
+    while (l_end > s && isspace((unsigned char)l_end[-1])) l_end--;
+    const char *c_start = eq + 1;
+    while (c_start < end && isspace((unsigned char)*c_start)) c_start++;
+    if (s == l_end || c_start == end) return QUICK_MENU_ITEM_INVALID;
+
+    if (label && label_len > 0) {
+        size_t n = (size_t)(l_end - s);
+        if (n >= label_len) n = label_len - 1;
+        memcpy(label, s, n);
+        label[n] = '\0';
+    }
+    if (cmd && cmd_len > 0) {
+        size_t n = (size_t)(end - c_start);
+        if (n >= cmd_len) n = cmd_len - 1;
+        memcpy(cmd, c_start, n);
+        cmd[n] = '\0';
+    }
+    return QUICK_MENU_ITEM_CMD;
+}
+
 /* ------------------------------------------------------------------ */
 /* Arena lifecycle                                                     */
 /* ------------------------------------------------------------------ */
@@ -418,7 +467,10 @@ static void config_arena_reset(ConfigArena *ca) {
 /* ------------------------------------------------------------------ */
 
 bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
-    if (!ca) return false;
+    if (!ca || !path) {
+        if (err && errlen > 0) snprintf(err, errlen, "invalid config path");
+        return false;
+    }
     config_arena_reset(ca);
     Arena *a = &ca->arena;
     Config *cfg = &ca->cfg;
@@ -426,7 +478,8 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
 
     FILE *f = fopen(path, "r");
     if (!f) {
-        snprintf(err, errlen, "cannot open config file: %s", path);
+        if (err && errlen > 0)
+            snprintf(err, errlen, "cannot open config file: %s", path);
         return false;
     }
 
@@ -485,24 +538,33 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
         if (strcmp(sec, "general") == 0) {
             general_set(cfg, key, val);
         } else if (strncmp(sec, "bar-", 4) == 0) {
-            int idx = atoi(sec + 4);
-            if (idx < 1 || idx > 64) {
-                snprintf(err, errlen, "line %d: invalid bar section [%s]", lineno, sec);
+            char *end = NULL;
+            long idx = strtol(sec + 4, &end, 10);
+            if (end == sec + 4 || *end != '\0' || idx < 1 || idx > 64) {
+                if (err && errlen > 0)
+                    snprintf(err, errlen, "line %d: invalid bar section [%s]", lineno, sec);
                 ok = false;
                 break;
             }
-            BarCfg *b = bar_slot(a, cfg, idx - 1);
+            BarCfg *b = bar_slot(a, cfg, (int)idx - 1);
             if (!b) {
-                snprintf(err, errlen, "line %d: out of memory", lineno);
+                if (err && errlen > 0)
+                    snprintf(err, errlen, "line %d: out of memory", lineno);
                 ok = false;
                 break;
             }
             if (b->height == 0 && b->position[0] == '\0')
-                bar_defaults(b, idx - 1);
+                bar_defaults(b, (int)idx - 1);
             bar_set(a, b, sec, key, val);
         } else if (strncmp(sec, "widget.", 7) == 0) {
             WidgetTypeCfg *w = widget_slot(a, cfg, sec + 7);
-            if (w) widget_put(a, w, key, val);
+            if (!w) {
+                if (err && errlen > 0)
+                    snprintf(err, errlen, "line %d: out of memory", lineno);
+                ok = false;
+                break;
+            }
+            widget_put(a, w, key, val);
         } else if (strcmp(sec, "wallpaper") == 0) {
             wallpaper_set(&cfg->wallpaper, sec, key, val);
         } else if (strncmp(sec, "wallpaper.", 10) == 0) {
@@ -514,6 +576,8 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
             toast_set(cfg, key, val);
         } else if (strcmp(sec, "lua") == 0) {
             lua_set(cfg, sec, key, val);
+        } else if (strcmp(sec, "quick_menu") == 0) {
+            quick_menu_set(a, cfg, key, val);
         } else {
             /* accept and ignore old 0.1 sections */
             warn_ignored(sec, key);
@@ -821,6 +885,9 @@ unsigned config_diff(const Config *oldcfg, const Config *newcfg) {
         d |= CONFIG_DIFF_WALLPAPER;
     if (notifications_diff(&oldcfg->notifications, &newcfg->notifications))
         d |= CONFIG_DIFF_NOTIFICATIONS;
+    if (list_diff(oldcfg->quick_menu.items, oldcfg->quick_menu.nitems,
+                  newcfg->quick_menu.items, newcfg->quick_menu.nitems))
+        d |= CONFIG_DIFF_QUICK_MENU;
     return d;
 }
 

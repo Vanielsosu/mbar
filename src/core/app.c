@@ -88,6 +88,8 @@ typedef struct App {
     bool reload_requested;
     bool mem_requested;
     bool running;
+    char theme_choice[16];
+    bool wallpaper_override;
 } App;
 
 /* ------------------------------------------------------------------ */
@@ -243,8 +245,69 @@ static void app_ipc_watch_cb(void *ud, int fd, EventMask events) {
 /* Bars                                                                */
 /* ------------------------------------------------------------------ */
 
+static void app_panel_reload(void *ud) {
+    App *a = ud;
+    if (!a) return;
+    /* Defer until app_after() so destroy_bars() never runs inside dd_button(). */
+    a->reload_requested = true;
+}
+
+static const char *app_panel_theme(void *ud) {
+    App *a = ud;
+    if (!a) return "none";
+    return a->theme_choice[0] ? a->theme_choice : theme_source();
+}
+
+static void app_panel_set_theme(void *ud, const char *theme) {
+    App *a = ud;
+    if (!a || !theme || !theme[0]) return;
+    if (strcmp(theme, "none") != 0 && strcmp(theme, "auto") != 0 &&
+        strcmp(theme, "gtk") != 0 && strcmp(theme, "qt") != 0)
+        return;
+    snprintf(a->theme_choice, sizeof(a->theme_choice), "%s", theme);
+    theme_load(a->theme_choice);
+    for (int i = 0; i < a->nbars; i++) bar_redraw(a->bars[i]);
+    app_publish(a, STATEBUS_TOPIC_THEME);
+}
+
+static bool app_panel_wallpaper_enabled(void *ud) {
+    App *a = ud;
+    return a && wallpaper_active(a->wallpaper);
+}
+
+static void app_panel_set_wallpaper_enabled(void *ud, bool enabled) {
+    App *a = ud;
+    if (!a) return;
+    a->wallpaper_override = true;
+    wallpaper_destroy(a->wallpaper);
+    a->wallpaper = NULL;
+    if (enabled) {
+        Config tmp = *app_cfg(a);
+        tmp.wallpaper.enabled = true;
+        char err[256];
+        a->wallpaper = wallpaper_init(&tmp, a->wl, err, sizeof(err));
+        if (!a->wallpaper)
+            log_warn("mbar: wallpaper: %s\n", err);
+    }
+}
+
+static const char *app_panel_config_path(void *ud) {
+    App *a = ud;
+    return a ? app_cfg_path(a) : "";
+}
+
+static const BarPanelOps g_panel_ops = {
+    .reload = app_panel_reload,
+    .theme = app_panel_theme,
+    .set_theme = app_panel_set_theme,
+    .wallpaper_enabled = app_panel_wallpaper_enabled,
+    .set_wallpaper_enabled = app_panel_set_wallpaper_enabled,
+    .config_path = app_panel_config_path,
+};
+
 static void app_add_bar(App *a, Bar *bar) {
     if (!bar) return;
+    bar_set_panel_ops(bar, &g_panel_ops, a);
     if (a->nbars >= a->bars_cap) {
         int nc = a->bars_cap ? a->bars_cap * 2 : 8;
         Bar **nb = realloc(a->bars, (size_t)nc * sizeof(*nb));
@@ -382,6 +445,8 @@ static void app_reload(App *a) {
     const Config *cfg = app_cfg(a);
 
     icon_set_path(cfg->icons_path);
+    snprintf(a->theme_choice, sizeof(a->theme_choice), "%s",
+             cfg->theme[0] ? cfg->theme : "none");
     theme_load(cfg->theme);
     create_bars(a);
     if (a->keyboard_layout[0])
@@ -399,7 +464,10 @@ static void app_reload(App *a) {
      * notification history and tray items survive an unrelated reload. */
     if (diff & CONFIG_DIFF_NOTIFICATIONS) app_notifications_sync(a);
     app_toast_sync(a);
-    if (diff & CONFIG_DIFF_WALLPAPER) app_wallpaper_reload(a);
+    if ((diff & CONFIG_DIFF_WALLPAPER) || a->wallpaper_override) {
+        a->wallpaper_override = false;
+        app_wallpaper_reload(a);
+    }
 
     log_info("[reload] configuration and Lua modules reloaded (SIGHUP)");
     if (!log_enabled())
@@ -672,6 +740,8 @@ int app_run(ConfigArena *config, const char *config_path) {
     a.config = *config;
     memset(config, 0, sizeof(*config));
     a.config_path = config_path;
+    snprintf(a.theme_choice, sizeof(a.theme_choice), "%s",
+             app_cfg(&a)->theme[0] ? app_cfg(&a)->theme : "none");
     a.sigfd = -1;
     a.running = true;
 
@@ -684,22 +754,30 @@ int app_run(ConfigArena *config, const char *config_path) {
 
     /* Signals are consumed through a signalfd on the same poll loop as all
      * other I/O. Block them here; fork()ed Lua children reset their mask. */
-    sigset_t mask;
+    sigset_t mask, old_mask;
     sigemptyset(&mask);
     sigaddset(&mask, SIGINT);
     sigaddset(&mask, SIGTERM);
     sigaddset(&mask, SIGUSR1);
     sigaddset(&mask, SIGHUP);
-    if (sigprocmask(SIG_BLOCK, &mask, NULL) != 0)
+    bool masked = (sigprocmask(SIG_BLOCK, &mask, &old_mask) == 0);
+    if (!masked)
         log_warn("mbar: warning: sigprocmask: %s\n", strerror(errno));
     signal(SIGCHLD, SIG_IGN);
     a.sigfd = signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC);
+    bool sig_ok = false;
     if (a.sigfd >= 0) {
-        if (!reactor_add_fd(a.reactor, a.sigfd, EV_READ, app_signal_cb, &a))
+        sig_ok = reactor_add_fd(a.reactor, a.sigfd, EV_READ, app_signal_cb, &a);
+        if (!sig_ok) {
             log_warn("mbar: warning: cannot poll signal fd\n");
+            close(a.sigfd);
+            a.sigfd = -1;
+        }
     } else {
         log_warn("mbar: warning: signalfd: %s\n", strerror(errno));
     }
+    if (!sig_ok && masked)
+        sigprocmask(SIG_SETMASK, &old_mask, NULL);
 
     if (log_enabled())
         log_info("[startup] mbar %s starting (log opened)", MBAR_VERSION);

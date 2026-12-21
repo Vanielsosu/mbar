@@ -27,7 +27,8 @@ static void clock_text(ClockData *d, char *buf, size_t len) {
     time_t t = (time_t)(render_wall_ms() / 1000);
     struct tm tm;
     localtime_r(&t, &tm);
-    strftime(buf, len, d->format, &tm);
+    if (strftime(buf, len, d->format, &tm) == 0 && len > 0)
+        buf[0] = '\0';
 }
 
 static void schedule_next_tick(Widget *w, ClockData *d) {
@@ -122,7 +123,7 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     vm.tm_year = d->view_y;
     vm.tm_mon = d->view_m;
     vm.tm_mday = 1;
-    strftime(hdr, sizeof(hdr), "%B %Y", &vm);
+    if (strftime(hdr, sizeof(hdr), "%B %Y", &vm) == 0) hdr[0] = '\0';
     if (parse_color("#83e0f2", &r, &g, &b, &a)) {
         cairo_set_source_rgba(cr, r, g, b, a);
     }
@@ -173,7 +174,7 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     }
 
     char nowbuf[32];
-    strftime(nowbuf, sizeof(nowbuf), "%H:%M:%S", &tm);
+    if (strftime(nowbuf, sizeof(nowbuf), "%H:%M:%S", &tm) == 0) nowbuf[0] = '\0';
     draw_text(cr, layout, nowbuf, 10, height - 30, width - 20, 26, "#a0a0a0", true);
     (void)cfg;
 }

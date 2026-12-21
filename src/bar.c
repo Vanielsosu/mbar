@@ -7,11 +7,15 @@
 #include "bar.h"
 #include "bar_internal.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <linux/input.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <wayland-client-protocol.h>
 
 #include <cairo/cairo.h>
@@ -49,6 +53,430 @@ bool bar_configured(Bar *bar) { return bar && bar->configured; }
 bool bar_dropdown_is_open(Bar *bar) { return bar && bar->dd.open; }
 
 bool bar_widget_hovered(Bar *bar, Widget *w) { return bar && w && bar->hover == w; }
+
+void bar_set_panel_ops(Bar *bar, const BarPanelOps *ops, void *ud) {
+    if (!bar) return;
+    if (ops) bar->panel_ops = *ops;
+    else memset(&bar->panel_ops, 0, sizeof(bar->panel_ops));
+    bar->panel_ops_ud = ops ? ud : NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Unused-space context menu + Quick settings submenu                  */
+/* ------------------------------------------------------------------ */
+
+#define MENU_PAD_Y 8
+#define MENU_ROW_H 30
+#define MENU_SEP_H 9
+#define MENU_MIN_W 220
+#define MENU_MAX_W 360
+
+enum {
+    MENU_ROW_SEP = 0,
+    MENU_ROW_RELOAD,
+    MENU_ROW_OPEN_SETTINGS,
+    MENU_ROW_BACK,
+    MENU_ROW_AUTOHIDE,
+    MENU_ROW_THEME,
+    MENU_ROW_WALLPAPER,
+    MENU_ROW_EDIT_CONFIG,
+    MENU_ROW_QUICK_CMD,
+};
+
+typedef struct {
+    int kind;
+    char label[128];
+    char value[32];
+    char cmd[512];
+} MenuRow;
+
+static void menu_spawn_exec(const char *cmd, const char *arg1) {
+    if (!cmd || !cmd[0]) return;
+    pid_t pid = fork();
+    if (pid < 0) {
+        log_warn("mbar: fork failed for '%s': %s\n", cmd, strerror(errno));
+        return;
+    }
+    if (pid == 0) {
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
+        signal(SIGCHLD, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
+        signal(SIGUSR1, SIG_DFL);
+        setsid();
+        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        if (arg1)
+            execl("/bin/sh", "sh", "-c", cmd, "sh", arg1, (char *)NULL);
+        else
+            execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+}
+
+static void menu_open_config(const char *path) {
+    if (!path || !path[0]) return;
+    static const char *const script =
+        "ed=\"${VISUAL:-$EDITOR}\"\n"
+        "if [ -n \"$ed\" ]; then\n"
+        "  bin=${ed%% *}\n"
+        "  case \"$(basename \"$bin\")\" in\n"
+        "    vi|vim|nvim|nano|emacs|hx|helix|micro|joe)\n"
+        "      for term in foot kitty alacritty wezterm gnome-terminal xterm; do\n"
+        "        if command -v \"$term\" >/dev/null 2>&1; then\n"
+        "          exec \"$term\" -e $ed \"$1\"\n"
+        "        fi\n"
+        "      done\n"
+        "      ;;\n"
+        "    *)\n"
+        "      exec $ed \"$1\"\n"
+        "      ;;\n"
+        "  esac\n"
+        "fi\n"
+        "if command -v xdg-open >/dev/null 2>&1; then\n"
+        "  exec xdg-open \"$1\"\n"
+        "fi\n";
+    menu_spawn_exec(script, path);
+}
+
+static bool menu_push_row(MenuRow **rows, int *n, int *cap, const MenuRow *row) {
+    if (*n >= *cap) {
+        int nc = *cap ? *cap * 2 : 12;
+        MenuRow *nr = realloc(*rows, (size_t)nc * sizeof(*nr));
+        if (!nr) return false;
+        *rows = nr;
+        *cap = nc;
+    }
+    (*rows)[(*n)++] = *row;
+    return true;
+}
+
+static int menu_build_rows(Bar *bar, MenuRow **out) {
+    *out = NULL;
+    if (!bar) return 0;
+    MenuRow *rows = NULL;
+    int n = 0, cap = 0;
+    MenuRow r;
+
+    if (bar->menu.settings_view) {
+        const char *theme = bar->panel_ops.theme
+                                ? bar->panel_ops.theme(bar->panel_ops_ud)
+                                : "none";
+        bool wp_on = bar->panel_ops.wallpaper_enabled &&
+                     bar->panel_ops.wallpaper_enabled(bar->panel_ops_ud);
+
+        memset(&r, 0, sizeof(r));
+        r.kind = MENU_ROW_BACK;
+        snprintf(r.label, sizeof(r.label), "\xe2\x80\xb9 Back");
+        menu_push_row(&rows, &n, &cap, &r);
+
+        memset(&r, 0, sizeof(r));
+        r.kind = MENU_ROW_SEP;
+        menu_push_row(&rows, &n, &cap, &r);
+
+        memset(&r, 0, sizeof(r));
+        r.kind = MENU_ROW_AUTOHIDE;
+        snprintf(r.label, sizeof(r.label), "Autohide");
+        snprintf(r.value, sizeof(r.value), "%s", bar->ah.enabled ? "ON" : "OFF");
+        menu_push_row(&rows, &n, &cap, &r);
+
+        memset(&r, 0, sizeof(r));
+        r.kind = MENU_ROW_THEME;
+        snprintf(r.label, sizeof(r.label), "Theme");
+        snprintf(r.value, sizeof(r.value), "%s", theme && theme[0] ? theme : "none");
+        menu_push_row(&rows, &n, &cap, &r);
+
+        memset(&r, 0, sizeof(r));
+        r.kind = MENU_ROW_WALLPAPER;
+        snprintf(r.label, sizeof(r.label), "Wallpaper");
+        snprintf(r.value, sizeof(r.value), "%s", wp_on ? "ON" : "OFF");
+        menu_push_row(&rows, &n, &cap, &r);
+
+        memset(&r, 0, sizeof(r));
+        r.kind = MENU_ROW_SEP;
+        menu_push_row(&rows, &n, &cap, &r);
+
+        memset(&r, 0, sizeof(r));
+        r.kind = MENU_ROW_EDIT_CONFIG;
+        snprintf(r.label, sizeof(r.label), "Edit config");
+        menu_push_row(&rows, &n, &cap, &r);
+
+        memset(&r, 0, sizeof(r));
+        r.kind = MENU_ROW_RELOAD;
+        snprintf(r.label, sizeof(r.label), "Reload config & Lua");
+        menu_push_row(&rows, &n, &cap, &r);
+
+        *out = rows;
+        return n;
+    }
+
+    memset(&r, 0, sizeof(r));
+    r.kind = MENU_ROW_RELOAD;
+    snprintf(r.label, sizeof(r.label), "Reload config");
+    menu_push_row(&rows, &n, &cap, &r);
+
+    memset(&r, 0, sizeof(r));
+    r.kind = MENU_ROW_OPEN_SETTINGS;
+    snprintf(r.label, sizeof(r.label), "Quick settings");
+    snprintf(r.value, sizeof(r.value), "\xe2\x96\xb8");
+    menu_push_row(&rows, &n, &cap, &r);
+
+    /* Insert a divider before the first valid quick_menu command and collapse
+     * leading, trailing, or consecutive separators. */
+    bool pending_sep = true;
+    const QuickMenuCfg *qm = bar->cfg ? &bar->cfg->quick_menu : NULL;
+    if (qm) {
+        for (int i = 0; i < qm->nitems; i++) {
+            char label[128], cmd[512];
+            int kind = quick_menu_parse_item(qm->items[i], label, sizeof(label),
+                                             cmd, sizeof(cmd));
+            if (kind == QUICK_MENU_ITEM_SEP) {
+                pending_sep = true;
+                continue;
+            }
+            if (kind != QUICK_MENU_ITEM_CMD) continue;
+            if (pending_sep) {
+                memset(&r, 0, sizeof(r));
+                r.kind = MENU_ROW_SEP;
+                menu_push_row(&rows, &n, &cap, &r);
+                pending_sep = false;
+            }
+            memset(&r, 0, sizeof(r));
+            r.kind = MENU_ROW_QUICK_CMD;
+            snprintf(r.label, sizeof(r.label), "%s", label);
+            snprintf(r.cmd, sizeof(r.cmd), "%s", cmd);
+            menu_push_row(&rows, &n, &cap, &r);
+        }
+    }
+
+    *out = rows;
+    return n;
+}
+
+static int menu_measure_text(Bar *bar, const char *text) {
+    PangoLayout *layout = bar_dd_layout(bar);
+    if (!layout) layout = bar_layout(bar);
+    if (!layout || !text || !text[0]) return 0;
+    pango_layout_set_font_description(layout, bar_font(bar));
+    pango_layout_set_width(layout, -1);
+    pango_layout_set_text(layout, text, -1);
+    int tw = 0;
+    pango_layout_get_pixel_size(layout, &tw, NULL);
+    return tw;
+}
+
+static int menu_row_at(const MenuRow *rows, int n, int y) {
+    if (!rows || y < MENU_PAD_Y) return -1;
+    int cy = MENU_PAD_Y;
+    for (int i = 0; i < n; i++) {
+        int rh = rows[i].kind == MENU_ROW_SEP ? MENU_SEP_H : MENU_ROW_H;
+        if (y >= cy && y < cy + rh)
+            return rows[i].kind == MENU_ROW_SEP ? -1 : i;
+        cy += rh;
+    }
+    return -1;
+}
+
+static void menu_dd_size(Widget *w, int *width, int *height) {
+    Bar *bar = w->bar;
+    MenuRow *rows = NULL;
+    int n = menu_build_rows(bar, &rows);
+    int max_w = 0;
+    int h = MENU_PAD_Y * 2;
+    for (int i = 0; i < n; i++) {
+        if (rows[i].kind == MENU_ROW_SEP) {
+            h += MENU_SEP_H;
+            continue;
+        }
+        h += MENU_ROW_H;
+        int rw = menu_measure_text(bar, rows[i].label);
+        if (rows[i].value[0])
+            rw += 24 + menu_measure_text(bar, rows[i].value);
+        if (rw > max_w) max_w = rw;
+    }
+    free(rows);
+    int dw = max_w + 28;
+    if (dw < MENU_MIN_W) dw = MENU_MIN_W;
+    if (dw > MENU_MAX_W) dw = MENU_MAX_W;
+    *width = dw;
+    *height = h;
+}
+
+static void menu_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
+    Bar *bar = w->bar;
+    PangoLayout *layout = bar_dd_layout(bar);
+    double r, g, b, a;
+
+    if (parse_color("#201b14f2", &r, &g, &b, &a)) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, 0, 0, width, height, 10);
+        cairo_fill(cr);
+    }
+    if (parse_color("#ffffff18", &r, &g, &b, &a)) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        cairo_set_line_width(cr, 1.0);
+        draw_rounded_rect(cr, 0.5, 0.5, width - 1.0, height - 1.0, 10);
+        cairo_stroke(cr);
+    }
+
+    pango_layout_set_font_description(layout, bar_font(bar));
+    MenuRow *rows = NULL;
+    int n = menu_build_rows(bar, &rows);
+    int y = MENU_PAD_Y;
+    for (int i = 0; i < n; i++) {
+        if (rows[i].kind == MENU_ROW_SEP) {
+            if (parse_color("#333333ff", &r, &g, &b, &a)) {
+                cairo_set_source_rgba(cr, r, g, b, a);
+                cairo_rectangle(cr, 12, y + MENU_SEP_H / 2, width - 24, 1);
+                cairo_fill(cr);
+            }
+            y += MENU_SEP_H;
+            continue;
+        }
+        if (i == bar->menu.hover_idx && width > 12 &&
+            parse_color("#ffffff1a", &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, 6, y + 1, width - 12, MENU_ROW_H - 2, 6);
+            cairo_fill(cr);
+        }
+        int val_w = 0;
+        if (rows[i].value[0]) {
+            val_w = menu_measure_text(bar, rows[i].value);
+            const char *vcol = "#a0a0a0";
+            if (strcmp(rows[i].value, "ON") == 0) vcol = "#83e0f2";
+            else if (strcmp(rows[i].value, "OFF") == 0) vcol = "#808080";
+            else if (rows[i].kind == MENU_ROW_THEME)
+                vcol = strcmp(rows[i].value, "none") == 0 ? "#808080" : "#83e0f2";
+            draw_text(cr, layout, rows[i].value, width - 14 - val_w, y,
+                      val_w + 4, MENU_ROW_H, vcol, false);
+        }
+        int label_w = width - 28 - (val_w > 0 ? val_w + 16 : 0);
+        if (label_w < 16) label_w = 16;
+        const char *lcol = rows[i].kind == MENU_ROW_BACK ? "#a0a0a0" : "#d4d4d4";
+        draw_text(cr, layout, rows[i].label, 14, y, label_w, MENU_ROW_H,
+                  lcol, false);
+        y += MENU_ROW_H;
+    }
+    free(rows);
+}
+
+static const char *menu_next_theme(const char *cur) {
+    if (!cur || strcmp(cur, "none") == 0) return "auto";
+    if (strcmp(cur, "auto") == 0) return "gtk";
+    if (strcmp(cur, "gtk") == 0) return "qt";
+    return "none";
+}
+
+static bool menu_dd_click(Widget *w, uint32_t button, int x, int y) {
+    (void)x;
+    if (button != BTN_LEFT) return false;
+    Bar *bar = w->bar;
+    MenuRow *rows = NULL;
+    int n = menu_build_rows(bar, &rows);
+    int idx = menu_row_at(rows, n, y);
+    if (idx < 0 || idx >= n) {
+        free(rows);
+        return false;
+    }
+    MenuRow chosen = rows[idx];
+    free(rows);
+
+    switch (chosen.kind) {
+    case MENU_ROW_OPEN_SETTINGS:
+        bar->menu.settings_view = true;
+        bar->menu.hover_idx = -1;
+        bar_dropdown_open_at(bar, &bar->menu_widget, bar->dd.anchor_x);
+        return true;
+    case MENU_ROW_BACK:
+        bar->menu.settings_view = false;
+        bar->menu.hover_idx = -1;
+        bar_dropdown_open_at(bar, &bar->menu_widget, bar->dd.anchor_x);
+        return true;
+    case MENU_ROW_AUTOHIDE:
+        bar->ah.enabled = !bar->ah.enabled;
+        if (!bar->ah.enabled) {
+            bar_autohide_show(&bar->ah);
+            int thick = bar_cfg_thickness(&bar->bcfg);
+            wayland_surface_set_margin(bar->surface, 0, 0);
+            wayland_surface_set_exclusive(bar->surface,
+                    bar->bcfg.exclusive ? thick : 0);
+            bar_redraw(bar);
+        }
+        bar_dd_draw(bar);
+        return true;
+    case MENU_ROW_THEME:
+        if (bar->panel_ops.set_theme) {
+            const char *cur = bar->panel_ops.theme
+                                  ? bar->panel_ops.theme(bar->panel_ops_ud)
+                                  : "none";
+            bar->panel_ops.set_theme(bar->panel_ops_ud, menu_next_theme(cur));
+        }
+        bar_dd_draw(bar);
+        return true;
+    case MENU_ROW_WALLPAPER:
+        if (bar->panel_ops.set_wallpaper_enabled) {
+            bool cur = bar->panel_ops.wallpaper_enabled &&
+                       bar->panel_ops.wallpaper_enabled(bar->panel_ops_ud);
+            bar->panel_ops.set_wallpaper_enabled(bar->panel_ops_ud, !cur);
+        }
+        bar_dd_draw(bar);
+        return true;
+    case MENU_ROW_EDIT_CONFIG: {
+        const char *path = bar->panel_ops.config_path
+                               ? bar->panel_ops.config_path(bar->panel_ops_ud)
+                               : "";
+        bar_dropdown_close(bar);
+        menu_open_config(path);
+        return true;
+    }
+    case MENU_ROW_RELOAD:
+        bar_dropdown_close(bar);
+        if (bar->panel_ops.reload)
+            bar->panel_ops.reload(bar->panel_ops_ud);
+        return true;
+    case MENU_ROW_QUICK_CMD:
+        bar_dropdown_close(bar);
+        menu_spawn_exec(chosen.cmd, NULL);
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void menu_dd_motion(Widget *w, int x, int y) {
+    Bar *bar = w->bar;
+    if (x < 0 || y < 0) {
+        bar->menu.hover_idx = -1;
+        return;
+    }
+    MenuRow *rows = NULL;
+    int n = menu_build_rows(bar, &rows);
+    bar->menu.hover_idx = menu_row_at(rows, n, y);
+    free(rows);
+}
+
+static void menu_dd_close(Widget *w) {
+    Bar *bar = w->bar;
+    if (!bar) return;
+    bar->menu.settings_view = false;
+    bar->menu.hover_idx = -1;
+}
+
+static const struct WidgetOps g_menu_ops = {
+    .dropdown_size = menu_dd_size,
+    .dropdown_draw = menu_dd_draw,
+    .dropdown_click = menu_dd_click,
+    .dropdown_motion = menu_dd_motion,
+    .dropdown_close = menu_dd_close,
+};
 
 /* Widget under a bar-local coordinate, or NULL when in a gap. */
 static Widget *widget_at(Bar *bar, int x) {
@@ -294,6 +722,8 @@ bool bar_draw_topics(Bar *bar) {
 }
 
 static bool bar_blit_damage(Bar *bar, int x, int y, int w, int h) {
+    if (!bar->cs || cairo_surface_status(bar->cs) != CAIRO_STATUS_SUCCESS)
+        return false;
     void *pixels = NULL;
     int32_t stride = 0;
     struct wl_buffer *buf = wayland_surface_acquire(bar->surface,
@@ -301,6 +731,7 @@ static bool bar_blit_damage(Bar *bar, int x, int y, int w, int h) {
     if (!buf || !pixels) return false;
     unsigned char *src = cairo_image_surface_get_data(bar->cs);
     int src_stride = cairo_image_surface_get_stride(bar->cs);
+    if (!src || src_stride <= 0) return false;
     if (stride == src_stride && stride == bar->width * 4) {
         memcpy(pixels, src, (size_t)bar->height * (size_t)stride);
     } else {
@@ -360,6 +791,13 @@ static void bar_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     bar->width = w;
     bar->height = h;
     bar->cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(bar->cs) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(bar->cs);
+        bar->cs = NULL;
+        bar->cr = NULL;
+        bar->configured = false;
+        return;
+    }
     bar->cr = cairo_create(bar->cs);
     if (!bar->layout) bar->layout = pango_cairo_create_layout(bar->cr);
     cairo_font_options_t *fo = cairo_font_options_create();
@@ -406,6 +844,17 @@ static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
             if (w->ops->click) w->ops->click(w, button, lx - w->x, ly);
             return;
         }
+    }
+    if (button == BTN_RIGHT) {
+        if (bar->dd.open && bar->dd.owner == &bar->menu_widget) {
+            bar_dropdown_close(bar);
+            return;
+        }
+        if (bar->dd.open) bar_dropdown_close(bar);
+        bar->menu.settings_view = false;
+        bar->menu.hover_idx = -1;
+        bar_dropdown_open_at(bar, &bar->menu_widget, lx);
+        return;
     }
     if (bar->dd.open) bar_dropdown_close(bar);
 }
@@ -517,6 +966,10 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
     snprintf(bar->output_name, sizeof(bar->output_name), "%s", output);
     snprintf(bar->monitor_name, sizeof(bar->monitor_name), "%s", output);
     bar->state.monitor_name = bar->monitor_name;
+    snprintf(bar->menu_widget.name, sizeof(bar->menu_widget.name), "panel-menu");
+    bar->menu_widget.bar = bar;
+    bar->menu_widget.ops = &g_menu_ops;
+    bar->menu.hover_idx = -1;
     bar_autohide_init(&bar->ah,
                       bcfg->autohide_set ? bcfg->autohide : cfg->autohide);
     bar->dirty = true;

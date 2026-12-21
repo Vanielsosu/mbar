@@ -1475,3 +1475,83 @@ unchanged.
   `Development` updated to 0.8.2. Release artifacts: source tarball, `.deb`,
   `.rpm`, Arch package and `SHA256SUMS`, built by the tag-triggered workflow on
   `v0.8.2`.
+
+### 12.19 0.8.3 — panel menu, keyboard layout picker, cursor shapes and minimal example config
+
+Feature and hardening release. All WIP changes from the 0.8.3 cycle are
+included; tests were extended to **C 648**, core 100, bytebuf 100 and
+**Lua 213**, all passing.
+
+- **Panel menu and `[quick_menu]`**: right-clicking unused bar space opens a
+  drop-down panel menu rendered through the existing drop-down engine
+  (`panel-menu` widget): "Reload config", "Quick settings" (submenu: Back,
+  Autohide ON/OFF, Theme `none|auto|gtk|qt` cycle, Wallpaper ON/OFF, Edit
+  config, Reload config & Lua) and user commands from `[quick_menu] items`.
+  Quick settings toggle runtime state live: disabling autohide shows the bar
+  and re-applies the exclusive zone, theme/wallpaper changes go through the
+  `BarPanelOps` callbacks (`theme`, `set_theme`, `wallpaper_enabled`,
+  `set_wallpaper_enabled`, `config_path`, `reload`), "Edit config" launches
+  `$VISUAL`/`$EDITOR` (terminal editors in foot/kitty/alacritty/wezterm/
+  gnome-terminal/xterm, else `xdg-open`) and "Reload config & Lua" triggers the
+  standard reload. `quick_menu_parse_item` trims `"Label = command"` on the
+  first `=` or recognizes `"---"`; invalid entries are skipped, leading/
+  trailing/consecutive separators collapse, and a divider is inserted before
+  the first command. Commands are spawned detached (`setsid`, `/bin/sh -c`,
+  stdio on `/dev/null`). `[quick_menu]` only accepts `items`; changes are
+  tracked by `CONFIG_DIFF_QUICK_MENU`. `src/config.h` documents the section.
+- **Keyboard layout picker**: `[widget.keyboard]` gains `layouts` (CSV override,
+  e.g. `"us,ru"` or full names) and `mango_config` (path override with `~`
+  expansion). When `layouts` is empty the list is read from MangoWM's config:
+  last `xkb_rules_layout` / `xkb_rules_variant` pair in
+  `$XDG_CONFIG_HOME/mango/config.conf` or `~/.config/mango/config.conf`
+  (`kb_parse_mango_config`), parsed into entries by `kb_parse_layout_list`
+  (up to `KEYBOARD_MAX_LAYOUTS` = 16, trimmed CSV, variants appended to labels).
+  Left click or mouse wheel cycles layouts using `switch_keyboard_layout,<i>`
+  (falling back to `switch_keyboard_layout` when fewer than 2 layouts exist);
+  middle/right click opens a layout drop-down (active entry marked, click
+  selects; without a list it shows the info row and "Next layout" fallback).
+  Layout matching prefers exact base match over substring (`Russian` no longer
+  matches `us`) and matches variant entries before plain base labels.
+- **Cursor shapes**: new `protocols/cursor-shape-v1.xml` plus generated
+  `src/cursor-shape-v1-protocol.c/.h` (MIT, bundled like the other protocol
+  files; Makefile links `-lwayland-cursor`). `wayland.c` binds
+  `wp_cursor_shape_manager_v1`, creates a per-pointer
+  `wp_cursor_shape_device_v1` and sets `WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT`
+  (the default arrow; `wayland.c:254-261`), with the old `wl_cursor` theme
+  fallback when the compositor does not advertise cursor-shape. Global removal
+  destroys the manager/device and the idle-inhibit manager
+  (`registry_global_remove`, `wayland.c:203-225`); teardown destroys both.
+- **Minimal example config**: `config/config.toml` is now a short copyable
+  example with date, clock, taglist, tray, taskbar and notifications/toasts
+  only (`[bar-1]` top with `left=["taglist"]`, `center=["taskbar"]`,
+  `right=["date","clock","tray"]`; `[notifications] enabled=true`;
+  `[toast] enabled=true`), with a commented `[quick_menu]` sample and optional
+  widget hints. `tests/test_unit.c` (`test_preview_config_opts`) now validates
+  this example config (one top bar, expected widget lists, notifications and
+  toasts enabled) instead of expecting preview options in the default file.
+  `Configuration.md` gains an "Example config" section, a "Panel menu
+  (`[quick_menu]`)" section and quick-menu note in the reload section;
+  `Widgets.md` documents keyboard picker interactions; `Widget-Options.md`
+  adds `layouts` and `mango_config`; `Installation.md` mentions wayland-cursor
+  and 0.8.3 packages; `README.md`, `docs/guide/README.md`, `Development.md`
+  and the `.wiki` mirrors were updated.
+- **Hardening and fixes**: StateBus unsubscribe-during-publish safety; deferred
+  D-Bus glue destroy; tray item-id tracking and SNI path/name validation;
+  notification `image-data` validation; icon negative-cache eviction; input
+  parsing guards in clock, weather and sysmon; Lua option coercion and
+  watch/async child cleanup; NetworkManager `nmcli` field fix; shell quoting in
+  the audio modules; capture temp-file handling.
+- **Tests**: `tests/test_unit.c` adds quick-menu parser/config/diff tests,
+  keyboard layout parsing/matching tests and example-config checks;
+  `tests/lua/test_modules.lua` adds module tests. `make test` passes C 648,
+  core 100, bytebuf 100, Lua 213; `make SANITIZE=1 test` is clean.
+- **Live check**: bar started under Xvfb/Wayland harness with horizontal and
+  vertical (`position = "left"`/`"right"`) configs; `mbar -p` validates both the
+  example config and the release configs.
+- **Version/package metadata**: `Makefile`, `src/version.h`,
+  `config/config.toml`, `PKGBUILD` (including the reproducible tarball
+  checksum), `packaging/nfpm.yaml`, `rpm/mbar.spec` (version + changelog),
+  `debian/changelog`, `README`, `Installation`, `Development`, guide/wiki
+  pages and SPEC updated to 0.8.3. Release artifacts: source tarball, `.deb`,
+  `.rpm`, Arch package and `SHA256SUMS`, built by the tag-triggered workflow on
+  `v0.8.3`.

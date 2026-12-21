@@ -4,7 +4,7 @@
 name: mbar
 arch: amd64
 platform: linux
-version: 0.8.2
+version: 0.8.3
 section: utils
 priority: optional
 maintainer: mbar contributors <vanielsosu@users.noreply.github.com>
@@ -31,6 +31,7 @@ overrides:
       - network-manager
     depends:
       - libwayland-client0
+      - libwayland-cursor0
       - libcairo2
       - libpango-1.0-0
       - libpangocairo-1.0-0

@@ -47,22 +47,24 @@ static void read_cpu(SysmonData *d) {
                        &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]);
         if (n < 4) continue;
         unsigned long long idle = v[3] + (n > 4 ? v[4] : 0);
-        unsigned long long total = idle;
+        unsigned long long total = 0;
         for (int i = 0; i < 7 && i < n; i++) total += v[i];
         if (line[3] == ' ') {
-            if (d->prev_total) {
+            if (d->prev_total && total >= d->prev_total && idle >= d->prev_idle) {
                 unsigned long long dt = total - d->prev_total;
                 unsigned long long di = idle - d->prev_idle;
-                if (dt) d->cpu_pct = (int)((dt - di) * 100 / dt);
+                if (dt && di <= dt) d->cpu_pct = (int)((dt - di) * 100 / dt);
             }
             d->prev_total = total;
             d->prev_idle = idle;
         } else {
             if (core < MAX_CPU) {
-                if (d->prev_core_total[core]) {
+                if (d->prev_core_total[core] &&
+                    total >= d->prev_core_total[core] &&
+                    idle >= d->prev_core_idle[core]) {
                     unsigned long long dt = total - d->prev_core_total[core];
                     unsigned long long di = idle - d->prev_core_idle[core];
-                    if (dt) d->core_pct[core] = (int)((dt - di) * 100 / dt);
+                    if (dt && di <= dt) d->core_pct[core] = (int)((dt - di) * 100 / dt);
                 }
                 d->prev_core_total[core] = total;
                 d->prev_core_idle[core] = idle;

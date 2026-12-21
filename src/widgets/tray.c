@@ -34,7 +34,7 @@ typedef struct {
     int icon_size;
     /* dbusmenu drop-down state */
     bool dd_open;
-    int owner;                 /* tray item index the menu belongs to */
+    uint64_t owner_id;         /* stable tray item ID the menu belongs to */
     int parent_ids[4];         /* submenu stack; parent_ids[0] is the root (0) */
     int depth;
     int nrows;
@@ -127,11 +127,13 @@ static void tw_hover_leave(Widget *w) {
 
 /* Load the dbusmenu rows for `parent_id` (0 = root) of tray item `idx`. */
 static bool load_menu(TrayWidgetData *d, int idx, int parent_id) {
+    uint64_t id = tray_item_id(idx);
+    if (id == 0) return false;
     int n = tray_menu_fetch(idx, parent_id, d->rows, DD_MAX_ROWS);
     tw_dbg("load_menu idx=%d parent=%d -> %d rows", idx, parent_id, n);
     if (n < 0) return false;
     d->nrows = n;
-    d->owner = idx;
+    d->owner_id = id;
     d->dd_hover = -1; /* rows changed: forget the old hover row */
     d->width = 200;
     /* Width follows the longest label, clamped. */
@@ -159,6 +161,7 @@ static void open_menu(Widget *w, int idx) {
 static void dd_on_close(Widget *w) {
     TrayWidgetData *d = w->data;
     d->dd_open = false;
+    d->owner_id = 0;
     d->nrows = 0;
     d->depth = 0;
     d->dd_hover = -1;
@@ -224,7 +227,8 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
         cairo_fill(cr);
     }
     /* Header: app title, plus a back arrow when inside a submenu. */
-    const char *title = d->owner >= 0 ? tray_item_title(d->owner) : "";
+    int owner_idx = tray_item_index_by_id(d->owner_id);
+    const char *title = owner_idx >= 0 ? tray_item_title(owner_idx) : "";
     if (d->depth > 0) {
         draw_text(cr, layout, "< Back", 10, 4, 70, 24, "#83e0f2", false);
         draw_text(cr, layout, title, 84, 4, width - 96, 24, "#9a9a9a", false);
@@ -271,12 +275,17 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     (void)x;
     TrayWidgetData *d = w->data;
     if (!d->dd_open) return false;
+    int owner_idx = tray_item_index_by_id(d->owner_id);
+    if (owner_idx < 0) {
+        close_menu(w);
+        return true;
+    }
     if (y < DD_HEADER) {
         /* Header: back out of a submenu, or close the menu. */
         d->dd_hover = -1;
         if (d->depth > 0) {
             d->depth--;
-            load_menu(d, d->owner, d->parent_ids[d->depth]);
+            load_menu(d, owner_idx, d->parent_ids[d->depth]);
             bar_redraw(w->bar);
         } else {
             close_menu(w);
@@ -291,13 +300,13 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
         if (d->depth + 1 < 4) {
             d->parent_ids[d->depth + 1] = row->id;
             d->depth++;
-            if (!load_menu(d, d->owner, row->id)) d->depth--;
+            if (!load_menu(d, owner_idx, row->id)) d->depth--;
             d->dd_hover = -1;
             bar_redraw(w->bar);
         }
         return true;
     }
-    tray_menu_activate(d->owner, row->id);
+    tray_menu_activate(owner_idx, row->id);
     close_menu(w);
     return true;
 }
@@ -328,7 +337,7 @@ Widget *tray_widget_create(Bar *bar, const Config *cfg) {
     /* Tell the tray backend which pixmap size to prefer when an item offers
      * several IconPixmap variants. */
     tray_set_icon_size(d->icon_size < 16 ? 16 : d->icon_size);
-    d->owner = -1;
+    d->owner_id = 0;
     d->hover_idx = -1;
     d->dd_hover = -1;
     static const struct WidgetOps ops = {

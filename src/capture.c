@@ -84,7 +84,6 @@ cairo_surface_t *capture_region(int32_t x, int32_t y, int32_t w, int32_t h,
     }
     if (fd < 0) return NULL;
     close(fd);
-    unlink(path);
 
     char geom[64];
     snprintf(geom, sizeof(geom), "%d,%d %dx%d", x, y, w, h);
@@ -101,6 +100,7 @@ cairo_surface_t *capture_region(int32_t x, int32_t y, int32_t w, int32_t h,
 
     pid_t pid = fork();
     if (pid < 0) {
+        unlink(path);
         sigaction(SIGCHLD, &old_chld, NULL);
         return NULL;
     }
@@ -119,10 +119,12 @@ cairo_surface_t *capture_region(int32_t x, int32_t y, int32_t w, int32_t h,
             if (errno == EINTR) continue;
             CAP_DBG("waitpid failed r=%d errno=%d (%s)", (int)r, errno,
                     strerror(errno));
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
             break;
         } else if (now_ms() >= deadline) {
             kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
             unlink(path);
             sigaction(SIGCHLD, &old_chld, NULL);
             return NULL;
@@ -148,8 +150,17 @@ cairo_surface_t *capture_region(int32_t x, int32_t y, int32_t w, int32_t h,
     /* Normalise to ARGB32 so callers can paint it directly. */
     int pw = cairo_image_surface_get_width(png);
     int ph = cairo_image_surface_get_height(png);
+    if (pw <= 0 || ph <= 0) {
+        cairo_surface_destroy(png);
+        return NULL;
+    }
     cairo_surface_t *out =
         cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+    if (cairo_surface_status(out) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(out);
+        cairo_surface_destroy(png);
+        return NULL;
+    }
     cairo_t *cr = cairo_create(out);
     cairo_set_source_surface(cr, png, 0, 0);
     cairo_paint(cr);

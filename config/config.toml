@@ -1,345 +1,74 @@
-# mbar 0.8.2 configuration
+# mbar 0.8.3 configuration — a minimal example.
+#
+# Copy this file to ~/.config/mbar/config.toml and edit it. This example
+# shows a top bar with tag list, taskbar, date, clock and tray, plus
+# notification popups (toasts). Every option, default and accepted value is
+# documented in docs/guide/Widget-Options.md; sections and shared bar options
+# are in docs/guide/Configuration.md.
 
 [general]
 font = "JetBrainsMono Nerd Font 12"
 font_icon = "Symbols Nerd Font 12"
 # Colour palette: "none" (mbar defaults), "auto", "gtk" or "qt".
-# The palette also maps the built-in default colours, so an empty config
-# follows the desktop theme when set to "auto".
 theme = "none"
-# Folder with named icon files (PNG/SVG) for widgets that have an `icon`
-# option. Empty = bundled icons only (/usr/share/mbar/icons, plus
-# $XDG_DATA_HOME/mbar/icons and ~/.config/mbar/icons when present).
-# icons-path = "~/.config/mbar/icons"
-refresh_interval_ms = 1000
-autohide = false            # hidden bar is fully transparent; move the pointer to the screen edge to reveal it
-hide_delay_ms = 600
 
-# One [bar-N] section per panel. Widgets are listed per side; the same widget
-# type can appear in several bars and every bar can watch a different monitor.
-# Available widgets: taglist, taskbar, tray, clock, date, weather, sysmon,
-# caffeine, notifications, keyboard, and any custom Lua widget as "lua:<name>"
-# (see [lua] below).
 [bar-1]
 output = ""                 # "" or "all" = every monitor, or a monitor name
 position = "top"            # top | bottom | left | right
-height = 32                 # bar thickness in pixels (vertical bars may also set width)
-layer = "top"
+height = 32                 # bar thickness in pixels (8..512)
 left = ["taglist"]
 center = ["taskbar"]
-right = ["clock", "date", "sysmon", "tray", "notifications"]
-# right = ["clock", "caffeine", "lua:cpu_temp"]   # example: custom Lua widgets
-# right = ["clock", "lua:network"]                # example: NetworkManager via nmcli
-background = "#201b14e6"
-padding = 8
-spacing = 6
-exclusive = true
-autohide = false
-# Hover pill drawn behind the hovered interactive widget (click/dropdown/
-# scroll). hover = false disables it; hover_bg is the pill colour and
-# hover_radius its corner radius (0..64).
-hover = true
-hover_bg = "#ffffff12"
-hover_radius = 4
-# Inset of the hover pill from the widget's left/right edges and the bar's
-# top/bottom edges (0..32).
-hover_margin_x = 0
-hover_margin_y = 0
-# Inset of the active pill backgrounds (bar-wide default, 0..32; the
-# taglist/taskbar/caffeine widgets accept a per-widget override).
-pill_margin_x = 0
-pill_margin_y = 0
-# Optional inner edge lines along the bar's top and/or bottom edge.
-# border_width is clamped to 1..8.
-border_top = false
-border_bottom = false
-border_color = "#ffffff20"
-border_width = 1
-
-# Example second bar on another monitor:
-# [bar-2]
-# output = "DP-2"
-# position = "top"
-# height = 28
-# left = ["taglist"]
-# right = ["clock"]
-
-[widget.tasklist]
-# unused, kept as a naming example; use [widget.taskbar] and friends
+right = ["date", "clock", "tray"]
+exclusive = true            # reserve space so windows do not overlap the bar
 
 [widget.taglist]
-# tags = ""                 # "" = all tags, "1,2,5" = only these, "5" = first 5
-tag_width = 26
-spacing = 2
-radius = 4
 active_bg = "#83e0f2"
-inactive_bg = "#2a2a2a"
-urgent_bg = "#e06c75"
 active_fg = "#201b14"
-inactive_fg = "#d4d4d4"
-urgent_fg = "#201b14"
-occupied_fg = "#83e0f2"
-# Optional active-tag decorations: a short rounded underline (height 1..6,
-# underline_color defaults to active_bg) and/or a 1px rounded border.
-underline = false
-underline_height = 2
-# underline_color = "#83e0f2"   # default: active_bg
-border = false
-border_color = "#ffffff30"
-# pill_margin_x = 2   # active pill inset from tag left/right (default: bar pill_margin_x)
-# pill_margin_y = 2   # active pill inset from bar top/bottom
-# Tag preview on hover: minimal workspace geometry minimap with window icons.
-# preview = false             # true / "hover" to enable tag preview on hover
-# preview_delay_ms = 350      # hover delay before tag preview opens (ms)
-# preview-autohide-delay = 300 # delay before tag preview closes after leaving (ms)
-# preview_width = 240         # preview width in pixels (140..640)
+# preview = "hover"         # show a workspace mini map when a tag is hovered
 
 [widget.taskbar]
-# Which clients to list: "monitor" (all clients on this bar's output,
-# including minimized ones and windows on other tags), "all" (same, for every
-# output), "visible" (only visible clients, every output) or
-# "visible-on-display" (only visible clients on this bar's output).
 clients = "monitor"
 show = "both"               # "both", "icon" or "text"
-# When to open the window preview menu: "click" (right click) or "hover"
-# (pointer rests on a button for preview_delay_ms, no click needed).
-preview = "click"
-preview_delay_ms = 350
-preview-autohide-delay = 300  # delay before preview closes after leaving (ms)
-max_width = 220
-padding = 6
-spacing = 4
-radius = 4
-icon_size = 16              # clamped to 8..64; icons are scaled and centred
-# icon = "app"              # fallback icon file for windows without an app icon
-bg = "#3a3a3aff"
-active_bg = "#4a4a4aff"
-fg = "#ffffff"
-active_fg = "#ffffff"
-# Optional underline along the bottom of the focused window's button.
-# underline_color defaults to active_fg when set, otherwise "#83e0f2".
-underline = false
-underline_height = 2
-# underline_color = "#83e0f2"
-# pill_margin_x = 2   # button pill inset from left/right (default: bar pill_margin_x)
-# pill_margin_y = 2   # button pill inset from bar top/bottom
-
-# Right-click a taskbar button for a live window preview with Close/Hide;
-# middle-click minimises the window. Previews need `grim` installed.
-[widget.caffeine]
-# padding = 6
-# radius = 4
-# show_text = false
-# text = "caffeine"
-# icon = "caffeine"         # icon file name (icons-path/bundled "caffeine")
-# glyph = ""                # fallback Nerd Font glyph when no icon file exists
-# icon_size = 16
-# active_fg = "#83e0f2"
-# pill_margin_x = 2   # pill inset from left/right (default: bar pill_margin_x)
-# pill_margin_y = 2   # pill inset from bar top/bottom
-
-[widget.tray]
-padding = 6
-spacing = 8
-icon_size = 16              # preferred icon edge, at least 16 px; icons are
-                            # scaled and centred, the hovered item is highlighted
-
-[widget.clock]
-format = "%H:%M"
-padding = 10
-fg = "#d4d4d4"
-monday_first = false
+# preview = "hover"         # window previews on hover (needs grim)
 
 [widget.date]
 format = "%a %d %b"
 padding = 10
-fg = "#d4d4d4"
 
-[widget.weather]
-url = "https://wttr.in/?format=j1"
-interval = 900
-unit = "C"
+[widget.clock]
+format = "%H:%M"
 padding = 10
-fg = "#d4d4d4"
 
-[widget.sysmon]
-show = "cpu,ram,gpu,vram,temp"
-dd_columns = 0              # 0 = automatic, 1..4 = fixed per-core columns
-padding = 10
-fg = "#d4d4d4"
-label_cpu = "C"
-label_ram = "M"
-label_gpu = "G"
-label_vram = "V"
-label_temp = "T"
-
-[widget.notifications]
-padding = 6
+[widget.tray]
 icon_size = 16
-# icon = "bell"             # defaults to [notifications] icon
-# fg = "#ffffff"            # icon colour when unread notifications exist
-# muted_fg = "#a0a0a0"      # icon colour when everything is read
-# badge_fg = "#e06c75"      # unread count colour
-# spacing = 3               # gap between icon and count
 
-# Keyboard layout indicator. Layout changes arrive from the compositor's
-# "watch keyboardlayout" mmsg stream; interval_ms is only the fallback poll
-# used when that stream is unavailable.
-# format = "short" (default) shows a short tag ("English (US)" -> "US",
-# "Russian" -> "Ru"); "full" shows the whole layout string unchanged.
-# [widget.keyboard]
-# format = "short"        # "short" | "full"
-# padding = 6
-# spacing = 4
-# radius = 4
-# icon_size = 16
-# fg = "#ffffff"
-# bg = ""                 # empty = transparent
-# icon = "keyboard"       # icon file name (icons-path/bundled "keyboard")
-# glyph = ""              # fallback Nerd Font keyboard glyph (U+F11C)
-# unknown = "--"          # text before the first successful query
-# show_icon = false
-# show_text = true
-# interval_ms = 500       # fallback poll interval (clamped to >= 100)
-
-# Custom Lua widgets: "lua:<name>" bar entries load <dir>/<name>.lua.
-# Any key in [widget.lua.<name>] reaches the module as opts.<key>.
-# Host options for every Lua widget: padding (10), fg ("#d4d4d4"), icon_size
-# (16, clamped 8..64), spacing (4), bg_radius (4, clamped 0..32) and
-# bg_margin_x / bg_margin_y (0, clamped 0..32) for the background pill returned
-# by M.text {text=..., fg=..., bg=...}, and hover_bg ("#ffffff1a") for
-# clickable drop-down rows. A module error shows "!<name>" and retries with
-# exponential backoff (1s..30s), reloading the module from disk; SIGHUP reloads
-# config.toml and all Lua modules in place (tray/notifications survive).
-[lua]
-# dir = "~/.config/mbar/widgets"   # default: $XDG_CONFIG_HOME/mbar/widgets
-                                   # or $HOME/.config/mbar/widgets
-# Lua modules run in a per-widget environment and can use the scriptable
-# StateBus: mbar.subscribe(topic, fn) reacts to state events, and
-# mbar.publish(topic, payload) feeds custom state to other modules. Built-in
-# topics: monitors, clients, keyboard, tray, notify, theme, config. Any other
-# topic name is a custom channel (e.g. publish workspace state from hyprctl or
-# swaymsg in one module and consume it in another). See docs/guide/Lua-Widgets.md.
-
-# Bundled examples worth trying: audio.lua and audio_mic.lua (volume/mute and
-# device selection through pactl; interactive drop-down menus; scroll ±5%;
-# updates from `pactl subscribe`), network.lua (NetworkManager status +
-# connection picker; requires nmcli; updates from `nmcli monitor`), mpris.lua
-# (MPRIS media controls through playerctl or gdbus; updates from
-# `playerctl -F status`, active-player selection), launcher.lua (rofi or
-# custom launcher with favorites), power.lua (Lock/Log out/Suspend/Reboot/
-# Shutdown and optional battery percentage), layout.lua (per-tag MangoWM
-# layout switcher: left click / wheel cycles `setlayout`, right click opens the
-# layout list; updates from `mmsg watch all-monitors`), cpu_temp.lua,
-# clock_extra.lua, pomodoro.lua, quickmenu.lua, hello.lua.
-# Modules can also show a named icon file via M.icon(opts): set show_icon
-# and optionally override the icon names. Clickable drop-down rows highlight
-# on hover; set hover_bg per widget (default "#ffffff1a") to change the row
-# fill. Example audio/network options:
-# [widget.lua.audio]
-# show_icon = true
-# icon = "volume"          # single override for every state
-# icon_mute = "mute"       # muted state (defaults: "volume" / "mute")
-# icon_size = 16
-# spacing = 4
-# Scroll up/down over the widget raises/lowers the default sink by 5% (same
-# for audio_mic with the default source). Updates arrive from `pactl subscribe`
-# via panel.watch(); the module's tick_ms poll stays as a fallback.
-# [widget.lua.audio_mic]
-# show_icon = true
-# icon = "mic"             # muted default: "mic_mute"
-# [widget.lua.layout]
-# layouts = "tile,scroller,monocle,grid,deck,dwindle,fair"
-# monitor = ""             # optional monitor name; empty = focused monitor
-# show_icon = true         # per-layout icon: icons/layout-<layout>.png (fallback layout.png)
-# icon_only = true         # show only the icon (no layout text; implies show_icon)
-# [widget.lua.network]
-# show_icon = true
-# icon_wifi = "wifi"       # defaults: "wifi" / "ethernet" / "offline"
-# icon_ethernet = "ethernet"
-# icon_offline = "offline"
-# icon = ""                # optional single override for all states
-# hover_bg = "#ffffff1a"   # drop-down row hover fill (default "#ffffff1a")
-# Example options for the bundled modules/cpu_temp.lua widget:
-# [widget.lua.cpu_temp]
-# padding = 10
-# fg = "#d4d4d4"
-# path = "/sys/class/hwmon/hwmon0/temp1_input"   # arbitrary keys reach Lua
-#
-# MPRIS media widget (playerctl preferred, gdbus fallback): bar text
-# "<title> — <artist>", play/pause icon, left click play/pause, scroll
-# next/previous, right click for Play/Pause, Next, Previous, player switching
-# and Stop.
-# [widget.lua.mpris]
-# show_icon = true
-# player = "vlc"           # optional bus-name suffix; auto-detected when empty
-# label = "Nothing playing"  # shown when nothing is playing
-# max_chars = 28
-# icon_play = "play"       # defaults: "play" / "pause"
-# icon_pause = "pause"
-#
-# Application launcher: left click runs the launcher detached; the drop-down
-# lists "All applications" plus favorites (comma-separated desktop ids; entries
-# with a space or "/" run as commands, bare names go through gtk-launch).
-# Command precedence for "All applications": cmd (full command, e.g. "fuzzel")
-# > launcher (program, e.g. "tablonch") with optional launcher_args appended
-# > default "rofi -show drun".
-# [widget.lua.launcher]
-# show_icon = true
-# icon = "launcher"
-# label = "apps"
-# title = "Launcher"
-# launcher = "tablonch"      # launcher program, used when cmd is unset
-# launcher_args = "--drun"   # optional arguments appended to launcher
-# cmd = "rofi -show drun"    # full command; takes precedence over launcher
-# favorites = "firefox, org.gnome.Nautilus"
-#
-# Power/session menu: click opens Lock, Log out, Suspend, Reboot and Shutdown;
-# show_battery adds "<n>%" from /sys/class/power_supply/BAT*/capacity.
-# [widget.lua.power]
-# show_icon = true
-# icon = "power"
-# label = "power"
-# title = "Session"
-# show_battery = false
-# cmd_lock = "loginctl lock-session"
-# cmd_logout = "loginctl terminate-session \"$XDG_SESSION_ID\""
-# cmd_suspend = "systemctl suspend"
-# cmd_reboot = "systemctl reboot"
-# cmd_shutdown = "systemctl poweroff"
-
-[wallpaper]
-enabled = true
-folder = "~/Pictures/Wallpapers"
-interval_sec = 300
-effect = "fade"             # fade | slide-left | slide-up | wipe | none
-animation_ms = 800
-order = "shuffle"           # shuffle | sequential
-mode = "fill"               # fill | fit | stretch
-
-# Per-monitor wallpaper overrides:
-# [wallpaper.DP-1]
-# folder = "~/Pictures/Wallpapers/wide"
-# effect = "slide-left"
-# interval_sec = 120
-
+# Notification server and popup toasts. New notifications appear as transient
+# popups and stay in the notification history.
 [notifications]
-# New notifications are shown as transient popups (left click dismisses, right
-# click hides the popup only) and kept in the bell drop-down history.
 enabled = true
 history = 100
 max_items = 10
-icon = "bell"               # bell icon file name for the notifications widget
 
 [toast]
-# Transient popup shown when a notification arrives (the notification is
-# kept in the bell drop-down history either way).
 enabled = true
-# top-left | top-center | top-right | bottom-left | bottom-center | bottom-right
-position = "top-right"
-# Pin popups to one monitor, e.g. "DP-1". Empty = follow the focused window.
-monitor = ""
-margin = 8
-width = 360
-# Maximum number of popups shown at once (1-8).
+position = "top-right"      # top-left | top-center | top-right | bottom-*
 max_visible = 4
+
+# Right-click unused bar space for the panel menu: "Reload config", a "Quick
+# settings" submenu (autohide, theme, wallpaper, edit config, reload) and the
+# entries below. Each item is "Label = command" or "---" for a separator.
+# [quick_menu]
+# items = [
+#     "Terminal = foot",
+#     "Files = thunar",
+#     "---",
+#     "Screenshot = grim",
+# ]
+
+# Optional widgets: add their names to a bar's left/center/right list.
+# - "keyboard": layout indicator; left click or scroll cycles layouts, middle
+#   or right click opens a layout drop-down (auto-read from MangoWM's
+#   xkb_rules_layout). Options: [widget.keyboard] layouts, mango_config.
+# - "notifications": bell with unread count and history drop-down.
+# - "weather", "sysmon", "caffeine": see docs/guide/Widget-Options.md.
+# - "lua:<name>": custom Lua widget from ~/.config/mbar/widgets/<name>.lua.

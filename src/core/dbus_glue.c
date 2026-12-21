@@ -24,6 +24,8 @@ struct DbusGlue {
     GTimeout *timeouts;
     int ntimeouts;
     int timeouts_cap;
+    int dispatch_depth;
+    bool destroy_pending;
     bool attached;
 };
 
@@ -77,6 +79,7 @@ static dbus_bool_t glue_watch_add(DBusWatch *w, void *ud) {
         }
         idx = g->nwatches++;
         g->watches[idx].w = w;
+        g->watches[idx].fd = -1;
     }
     int old_fd = g->watches[idx].fd;
     g->watches[idx].fd = fd;
@@ -112,13 +115,18 @@ static void glue_watch_toggle(DBusWatch *w, void *ud) {
 
 static void glue_pump(DbusGlue *g) {
     if (!g || !g->conn || !g->attached) return;
+    DBusConnection *conn = g->conn;
+    g->dispatch_depth++;
     /* Dispatch every queued message; each dispatch may queue outgoing
      * replies, so flush afterwards. Non-blocking. */
-    for (;;) {
-        DBusDispatchStatus st = dbus_connection_dispatch(g->conn);
+    while (g->attached) {
+        DBusDispatchStatus st = dbus_connection_dispatch(conn);
         if (st != DBUS_DISPATCH_DATA_REMAINS) break;
     }
-    dbus_connection_flush(g->conn);
+    dbus_connection_flush(conn);
+    g->dispatch_depth--;
+    if (g->dispatch_depth == 0 && g->destroy_pending)
+        free(g);
 }
 
 static void glue_on_watch(void *ud, int fd, EventMask events) {
@@ -275,5 +283,14 @@ void dbus_glue_detach(DbusGlue *g) {
     }
     free(g->watches);
     free(g->timeouts);
+    g->watches = NULL;
+    g->timeouts = NULL;
+    g->nwatches = g->watches_cap = 0;
+    g->ntimeouts = g->timeouts_cap = 0;
+    g->conn = NULL;
+    if (g->dispatch_depth > 0) {
+        g->destroy_pending = true;
+        return;
+    }
     free(g);
 }

@@ -205,6 +205,7 @@ static int l_mbar_subscribe(lua_State *ls) {
         lua_pushnil(ls);
         return 1;
     }
+    lua_pushvalue(ls, 2);
     sub->ref = luaL_ref(ls, LUA_REGISTRYINDEX);
     d->nsubs++;
     lua_pushboolean(ls, 1);
@@ -394,6 +395,8 @@ bool lua_widget_init(const Config *cfg, char *err, size_t errlen) {
 }
 
 void lua_widget_shutdown(void) {
+    if (g_host.bus && g_host.bus_sub)
+        statebus_unsubscribe(g_host.bus, g_host.bus_sub);
     if (g_host.L) {
         lua_close(g_host.L);
         g_host.L = NULL;
@@ -1143,6 +1146,8 @@ static void lw_call_init_and_tick(LuaWidgetData *d) {
             else if (t > 60000) t = 60000;
             d->tick_ms = t;
         }
+        lua_pop(ls, 1);
+    } else {
         lua_pop(ls, 1);
     }
     lua_pop(ls, 1);

@@ -3,7 +3,7 @@
 The 0.8.x architecture (Reactor, StateBus, ConfigArena, bar split, Lua host,
 static archives, `CompositorBackend` seam) is described in
 [Architecture](../ARCHITECTURE.md), with the phased change history in
-[SPEC sections 12.16–12.18](../SPEC.md).
+[SPEC sections 12.16–12.19](../SPEC.md).
 
 ## Layout
 
@@ -129,7 +129,11 @@ autohide, and Lua modules using custom StateBus topics plus
 `panel.watch`/`panel.exec_async`). The 0.8.2 release adds vertical bar and
 preview geometry tests (C 320) and was verified locally with a warning-free
 build, `make test`, and the ASan/UBSan suite; see [SPEC](../SPEC.md) section
-12.18 for the change list.
+12.18 for the change list. The 0.8.3 release adds panel-menu and keyboard
+layout-picker tests (C 648, core 100, bytebuf 100, Lua 213) and was verified
+locally with a warning-free build, `make test`, the ASan/UBSan suite, and a
+live bar check including the vertical (`left`/`right`) sidebar configuration;
+see [SPEC](../SPEC.md) section 12.19 for the change list.
 
 Runtime diagnostics: `--log FILE`, memory reports every 30 min and on
 `SIGUSR1` (see [Configuration](Configuration.md#diagnostics-and-file-logging---log));

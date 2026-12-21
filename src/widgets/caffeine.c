@@ -102,6 +102,7 @@ static void cf_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
             cairo_set_source_rgba(cr, 0.85, 0.85, 0.85, 1.0);
         cairo_move_to(cr, x + (w->width - tw) / 2.0, y + (h - th) / 2.0);
         pango_cairo_show_layout(cr, layout);
+        pango_layout_set_font_description(layout, bar_font(w->bar));
     } else {
         draw_text(cr, layout, d->text, x, y, w->width, h, fg, true);
     }

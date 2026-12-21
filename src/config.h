@@ -12,6 +12,8 @@
  * [toast]                enabled, position, monitor, margin, width, max_visible
  * [lua]                  dir — folder with custom Lua widget modules
  *                        ("lua:<name>" bar entries; options in [widget.lua.<name>])
+ * [quick_menu]           items — list of "Label = command" or "---" entries
+ *                        shown in the unused-space right-click menu
  *
  * All variable-length parsed data (bars, widget lists/options, wallpaper
  * monitor overrides and their strings) is owned by a ConfigArena: loading a
@@ -116,6 +118,23 @@ typedef struct {
     int max_visible;
 } ToastCfg;
 
+typedef struct {
+    char **items;                   /* arena array of "Label = command" or "---" */
+    int  nitems;
+    int  items_cap;
+} QuickMenuCfg;
+
+enum {
+    QUICK_MENU_ITEM_INVALID = 0,
+    QUICK_MENU_ITEM_SEP = 1,
+    QUICK_MENU_ITEM_CMD = 2,
+};
+
+/* Parse one [quick_menu] item string into a separator ("---") or a trimmed
+ * (label, command) pair split on the first '='. */
+int quick_menu_parse_item(const char *raw, char *label, size_t label_len,
+                          char *cmd, size_t cmd_len);
+
 /* Diff bitmask returned by config_diff() for SIGHUP hot reload: each changed
  * area is reconfigured in place; subsystems not named in the mask keep their
  * runtime state untouched. */
@@ -128,6 +147,7 @@ enum {
     CONFIG_DIFF_TOAST         = 1u << 4,
     CONFIG_DIFF_WALLPAPER     = 1u << 5,
     CONFIG_DIFF_NOTIFICATIONS = 1u << 6,
+    CONFIG_DIFF_QUICK_MENU    = 1u << 7, /* [quick_menu] items */
 };
 
 typedef struct {
@@ -157,6 +177,9 @@ typedef struct {
 
     /* [lua] */
     char lua_dir[256];               /* module folder; "" = default */
+
+    /* [quick_menu] */
+    QuickMenuCfg quick_menu;
 } Config;
 
 /* One transactional configuration generation: the arena owns every dynamic

@@ -35,12 +35,6 @@ local function q(s)
     return "'" .. (s:gsub("'", "'\\''")) .. "'"
 end
 
--- Undo nmcli -t escaping inside one field: ':' was escaped as '\:' and
--- '\' as '\\'. Returns the unescaped string.
-local function unesc(s)
-    return (s:gsub("\\(.)", "%1"))
-end
-
 -- Split one nmcli -t output line on unescaped ':' only.
 local function fields(line)
     local out, cur = {}, {}
@@ -72,7 +66,7 @@ local function device_list()
     if not out then return list end
     for line in out:gmatch("[^\r\n]+") do
         local f = fields(line)
-        local dev = unesc(f[1] or "")
+        local dev = f[1] or ""
         if dev ~= "" and dev ~= "lo" and f[2] ~= "loopback" then
             list[#list + 1] = {
                 device = dev,
@@ -94,7 +88,7 @@ local function wifi_list()
     if not out then return list end
     for line in out:gmatch("[^\r\n]+") do
         local f = fields(line)
-        local ssid = unesc(f[2] or "")
+        local ssid = f[2] or ""
         if ssid ~= "" then
             list[#list + 1] = {
                 in_use = ((f[1] or ""):find("*", 1, true) ~= nil),
@@ -115,7 +109,7 @@ local function active_connections()
     if not out then return list end
     for line in out:gmatch("[^\r\n]+") do
         local f = fields(line)
-        local name = unesc(f[1] or "")
+        local name = f[1] or ""
         local ctype = f[2] or ""
         -- Loopback is always "active"; offering Disconnect/Connect rows for
         -- it is noise (and disconnecting lo breaks the machine).
@@ -137,7 +131,7 @@ local function all_connections()
     if not out then return list end
     for line in out:gmatch("[^\r\n]+") do
         local f = fields(line)
-        local name = unesc(f[1] or "")
+        local name = f[1] or ""
         local ctype = f[2] or ""
         if name ~= "" and ctype ~= "loopback" then
             list[#list + 1] = { name = name, type = ctype }

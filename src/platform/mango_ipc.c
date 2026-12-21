@@ -35,6 +35,11 @@ static bool ipc_connect(Ipc *ipc) {
     if (ipc->fd < 0) return false;
     struct sockaddr_un addr = {0};
     addr.sun_family = AF_UNIX;
+    if (strlen(ipc->path) >= sizeof(addr.sun_path)) {
+        close(ipc->fd);
+        ipc->fd = -1;
+        return false;
+    }
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", ipc->path);
     if (connect(ipc->fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         close(ipc->fd);
@@ -79,7 +84,8 @@ const char *ipc_socket_path(void) {
 
 Ipc *ipc_new(void) {
     const char *sig = ipc_socket_path();
-    if (!sig || !*sig) return NULL;
+    if (!sig || !*sig || strlen(sig) >= sizeof(((struct sockaddr_un *)0)->sun_path))
+        return NULL;
     Ipc *ipc = calloc(1, sizeof(Ipc));
     if (!ipc) return NULL;
     ipc->fd = -1;
@@ -117,15 +123,28 @@ bool ipc_query(Ipc *ipc, const char *cmd, char **out) {
     /* read until EOF */
     size_t cap = 4096, len = 0;
     char *resp = malloc(cap);
-    if (!resp) return false;
+    if (!resp) {
+        close(ipc->fd);
+        ipc->fd = -1;
+        return false;
+    }
     char tmp[4096];
     while (1) {
         ssize_t n = recv(ipc->fd, tmp, sizeof(tmp), 0);
-        if (n <= 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
         if (len + (size_t)n + 1 > cap) {
             cap *= 2;
             char *nr = realloc(resp, cap);
-            if (!nr) { free(resp); return false; }
+            if (!nr) {
+                free(resp);
+                close(ipc->fd);
+                ipc->fd = -1;
+                return false;
+            }
             resp = nr;
         }
         memcpy(resp + len, tmp, (size_t)n);
@@ -214,6 +233,11 @@ IpcWatch *ipc_watch_new(const char *stream) {
     if (w->fd < 0) { free(w); return NULL; }
     struct sockaddr_un addr = {0};
     addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(addr.sun_path)) {
+        close(w->fd);
+        free(w);
+        return NULL;
+    }
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
     if (connect(w->fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         close(w->fd);

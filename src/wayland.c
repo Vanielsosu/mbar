@@ -14,7 +14,9 @@
 #include <unistd.h>
 
 #include <wayland-client.h>
+#include <wayland-cursor.h>
 
+#include "cursor-shape-v1-client-protocol.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
@@ -61,8 +63,15 @@ struct Wl {
     struct wl_keyboard *keyboard;
     struct zwlr_layer_shell_v1 *layer_shell;
     struct zwp_idle_inhibit_manager_v1 *idle_inhibit_mgr;
+    struct wp_cursor_shape_manager_v1 *cursor_shape_mgr;
+    uint32_t cursor_shape_mgr_name;
+    struct wp_cursor_shape_device_v1 *cursor_shape_device;
+    struct wl_cursor_theme *cursor_theme;
+    struct wl_surface *cursor_surface;
+    uint32_t idle_inhibit_mgr_name;
 
     WlOutputInfo outputs[MAX_OUTPUTS];
+    uint32_t output_names[MAX_OUTPUTS];
     int noutputs;
 
     struct WlSurface *surfaces;
@@ -170,13 +179,21 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
                                   &zwlr_layer_shell_v1_interface,
                                   version < 4 ? version : 4);
     } else if (strcmp(iface, zwp_idle_inhibit_manager_v1_interface.name) == 0) {
+        wl->idle_inhibit_mgr_name = name;
         wl->idle_inhibit_mgr = wl_registry_bind(reg, name,
                                   &zwp_idle_inhibit_manager_v1_interface,
                                   version < 1 ? version : 1);
+    } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+        wl->cursor_shape_mgr_name = name;
+        wl->cursor_shape_mgr = wl_registry_bind(reg, name,
+                                  &wp_cursor_shape_manager_v1_interface,
+                                  version < 1 ? version : 1);
     } else if (strcmp(iface, wl_output_interface.name) == 0 && wl->noutputs < MAX_OUTPUTS) {
-        WlOutputInfo *oi = &wl->outputs[wl->noutputs++];
+        int idx = wl->noutputs++;
+        WlOutputInfo *oi = &wl->outputs[idx];
         memset(oi, 0, sizeof(*oi));
         oi->scale = 1;
+        wl->output_names[idx] = name;
         oi->output = wl_registry_bind(reg, name, &wl_output_interface,
                                       version < 4 ? version : 4);
         wl_output_add_listener(oi->output, &output_listener, oi);
@@ -185,7 +202,43 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
 
 static void registry_global_remove(void *data, struct wl_registry *reg,
                                    uint32_t name) {
-    (void)data; (void)reg; (void)name;
+    (void)reg;
+    Wl *wl = data;
+    if (wl->cursor_shape_mgr && wl->cursor_shape_mgr_name == name) {
+        if (wl->cursor_shape_device) {
+            wp_cursor_shape_device_v1_destroy(wl->cursor_shape_device);
+            wl->cursor_shape_device = NULL;
+        }
+        wp_cursor_shape_manager_v1_destroy(wl->cursor_shape_mgr);
+        wl->cursor_shape_mgr = NULL;
+        wl->cursor_shape_mgr_name = 0;
+        return;
+    }
+    if (wl->idle_inhibit_mgr && wl->idle_inhibit_mgr_name == name) {
+        zwp_idle_inhibit_manager_v1_destroy(wl->idle_inhibit_mgr);
+        wl->idle_inhibit_mgr = NULL;
+        wl->idle_inhibit_mgr_name = 0;
+        return;
+    }
+    for (int i = 0; i < wl->noutputs; i++) {
+        if (wl->output_names[i] != name) continue;
+        struct wl_output *removed = wl->outputs[i].output;
+        for (WlSurface *s = wl->surfaces; s; s = s->next_surface) {
+            if (s->output == removed) s->output = NULL;
+        }
+        if (removed) wl_output_destroy(removed);
+        for (int j = i + 1; j < wl->noutputs; j++) {
+            wl->outputs[j - 1] = wl->outputs[j];
+            wl->output_names[j - 1] = wl->output_names[j];
+            if (wl->outputs[j - 1].output)
+                wl_proxy_set_user_data((struct wl_proxy *)wl->outputs[j - 1].output,
+                                       &wl->outputs[j - 1]);
+        }
+        wl->noutputs--;
+        memset(&wl->outputs[wl->noutputs], 0, sizeof(wl->outputs[wl->noutputs]));
+        wl->output_names[wl->noutputs] = 0;
+        return;
+    }
 }
 
 static const struct wl_registry_listener registry_listener = {
@@ -197,17 +250,61 @@ static const struct wl_registry_listener registry_listener = {
 /* Seat / pointer / keyboard                                           */
 /* ------------------------------------------------------------------ */
 
+static void set_default_cursor(Wl *wl, struct wl_pointer *p, uint32_t serial) {
+    if (wl->cursor_shape_mgr) {
+        if (!wl->cursor_shape_device)
+            wl->cursor_shape_device = wp_cursor_shape_manager_v1_get_pointer(
+                wl->cursor_shape_mgr, p);
+        if (wl->cursor_shape_device) {
+            wp_cursor_shape_device_v1_set_shape(
+                wl->cursor_shape_device, serial,
+                WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+            return;
+        }
+    }
+    if (!wl->shm || !wl->compositor) return;
+    if (!wl->cursor_theme) {
+        const char *theme_name = getenv("XCURSOR_THEME");
+        const char *size_env = getenv("XCURSOR_SIZE");
+        int size = 24;
+        if (size_env && *size_env) {
+            char *end = NULL;
+            long v = strtol(size_env, &end, 10);
+            if (end != size_env && v >= 8 && v <= 128) size = (int)v;
+        }
+        wl->cursor_theme = wl_cursor_theme_load(
+            (theme_name && *theme_name) ? theme_name : NULL, size, wl->shm);
+        if (!wl->cursor_theme) return;
+    }
+    struct wl_cursor *cur = wl_cursor_theme_get_cursor(wl->cursor_theme, "left_ptr");
+    if (!cur) cur = wl_cursor_theme_get_cursor(wl->cursor_theme, "default");
+    if (!cur || cur->image_count == 0) return;
+    struct wl_cursor_image *img = cur->images[0];
+    struct wl_buffer *buf = wl_cursor_image_get_buffer(img);
+    if (!buf) return;
+    if (!wl->cursor_surface)
+        wl->cursor_surface = wl_compositor_create_surface(wl->compositor);
+    if (!wl->cursor_surface) return;
+    wl_surface_attach(wl->cursor_surface, buf, 0, 0);
+    wl_surface_damage_buffer(wl->cursor_surface, 0, 0,
+                             (int32_t)img->width, (int32_t)img->height);
+    wl_surface_commit(wl->cursor_surface);
+    wl_pointer_set_cursor(p, serial, wl->cursor_surface,
+                          (int32_t)img->hotspot_x, (int32_t)img->hotspot_y);
+}
+
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
                           struct wl_surface *ws, wl_fixed_t sx, wl_fixed_t sy) {
-    (void)p; (void)serial;
     Wl *wl = data;
     WlSurface *s = surface_from_wl_surface(wl, ws);
     wl->pointer_surface = s;
     if (!s) return;
+    set_default_cursor(wl, p, serial);
     s->inside = true;
     s->px = wl_fixed_to_int(sx);
     s->py = wl_fixed_to_int(sy);
     if (s->cb.enter) s->cb.enter(s, s->cb.ud);
+    if (surface_from_wl_surface(wl, ws) != s) return;
     if (s->cb.motion) s->cb.motion(s, s->px, s->py, s->cb.ud);
 }
 
@@ -337,10 +434,22 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps) {
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !wl->pointer) {
         wl->pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(wl->pointer, &pointer_listener, wl);
+    } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && wl->pointer) {
+        if (wl->cursor_shape_device) {
+            wp_cursor_shape_device_v1_destroy(wl->cursor_shape_device);
+            wl->cursor_shape_device = NULL;
+        }
+        wl_pointer_destroy(wl->pointer);
+        wl->pointer = NULL;
+        wl->pointer_surface = NULL;
     }
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !wl->keyboard) {
         wl->keyboard = wl_seat_get_keyboard(seat);
         wl_keyboard_add_listener(wl->keyboard, &keyboard_listener, wl);
+    } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && wl->keyboard) {
+        wl_keyboard_destroy(wl->keyboard);
+        wl->keyboard = NULL;
+        wl->keyboard_surface = NULL;
     }
 }
 
@@ -488,6 +597,10 @@ Wl *wayland_init(char *err, unsigned errlen) {
 void wayland_destroy(Wl *wl) {
     if (!wl) return;
     while (wl->surfaces) wayland_surface_destroy(wl->surfaces);
+    if (wl->cursor_shape_device) wp_cursor_shape_device_v1_destroy(wl->cursor_shape_device);
+    if (wl->cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(wl->cursor_shape_mgr);
+    if (wl->cursor_surface) wl_surface_destroy(wl->cursor_surface);
+    if (wl->cursor_theme) wl_cursor_theme_destroy(wl->cursor_theme);
     if (wl->keyboard) wl_keyboard_destroy(wl->keyboard);
     if (wl->pointer) wl_pointer_destroy(wl->pointer);
     if (wl->seat) wl_seat_destroy(wl->seat);
@@ -601,10 +714,13 @@ static void free_buffers(WlSurface *s) {
 static bool alloc_buffers(WlSurface *s, uint32_t width, uint32_t height) {
     Wl *wl = s->wl;
     free_buffers(s);
-    uint32_t stride = width * 4;
-    size_t size = (size_t)stride * height;
-    if (width == 0 || height == 0 || size == 0 ||
-        size > (size_t)INT32_MAX / 2)
+    if (width == 0 || height == 0 || width > (uint32_t)(INT32_MAX / 8))
+        return false;
+    size_t stride = (size_t)width * 4;
+    if (height > (size_t)(INT32_MAX / 2) / stride)
+        return false;
+    size_t size = stride * (size_t)height;
+    if (size == 0)
         return false;
     s->shm_fd = memfd_create("mbar", MFD_CLOEXEC);
     if (s->shm_fd < 0) { perror("memfd_create"); return false; }
@@ -655,8 +771,8 @@ struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
             s->next = (i + 1) % 2;
             if (pixels)
                 *pixels = (unsigned char *)s->buffer_data +
-                          (size_t)width * 4 * height * i;
-            if (stride) *stride = (int32_t)(width * 4);
+                          (size_t)s->buffer_w * 4 * (size_t)s->buffer_h * (size_t)i;
+            if (stride) *stride = (int32_t)((size_t)s->buffer_w * 4);
             return s->buffers[i];
         }
     }

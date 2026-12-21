@@ -156,6 +156,10 @@ static void wf_tick(Widget *w, long long now_ms) {
 static int wf_measure(Widget *w, int h) {
     (void)h;
     WeatherData *d = w->data;
+    if (w->upright) {
+        if (!d->have && !d->fetching) return 0;
+        return bar_upright_row_height(bar_bcfg(w->bar));
+    }
     if (!d->have) {
         if (d->fetching) return 60;
         return 0;

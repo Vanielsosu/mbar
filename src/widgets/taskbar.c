@@ -137,6 +137,13 @@ static int tb_measure(Widget *w, int h) {
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
     const BarState *st = bar_state(bar);
+    if (w->upright) {
+        int n = 0;
+        for (int i = 0; i < st->client_count; i++)
+            if (client_matches(d, bar, &st->clients[i])) n++;
+        int row_h = bar_upright_row_height(bar_bcfg(bar));
+        return n > 0 ? n * row_h + (n - 1) * d->spacing : 0;
+    }
     int total = 0;
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
@@ -146,77 +153,102 @@ static int tb_measure(Widget *w, int h) {
     return total ? total - d->spacing : 0;
 }
 
+/* Draw one window button inside the rect (bx, by, bw, rect_h). */
+static void tb_draw_button(Widget *w, cairo_t *cr, int bx, int by, int bw,
+                           int rect_h, int btn_idx) {
+    TaskbarData *d = w->data;
+    Bar *bar = w->bar;
+    PangoLayout *layout = bar_layout(bar);
+    const BarState *st = bar_state(bar);
+    const IpcClient *c = NULL;
+    int idx = 0;
+    for (int i = 0; i < st->client_count; i++) {
+        if (!client_matches(d, bar, &st->clients[i])) continue;
+        if (idx == btn_idx) { c = &st->clients[i]; break; }
+        idx++;
+    }
+    if (!c) return;
+    double r, g, b, a;
+
+    const char *bg = c->is_focused ? d->active_bg : d->bg;
+    const char *fg = c->is_focused ? d->active_fg : d->fg;
+    /* Pill geometry: the button rect inset by the pill margins. */
+    int dx = bx + d->pill_margin_x;
+    int dw = bw - 2 * d->pill_margin_x;
+    if (dw < 1) dw = 1;
+    int dh = rect_h - 2 * d->pill_margin_y;
+    if (dh < 4) dh = 4;
+    int dy = by + d->pill_margin_y;
+    if (parse_color(bg, &r, &g, &b, &a)) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
+        cairo_fill(cr);
+    }
+    /* Hover highlight for a non-focused button (on top of its bg). */
+    if (!c->is_focused && btn_idx == d->hover_btn) {
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.09);
+        draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
+        cairo_fill(cr);
+    }
+    /* Optional underline along the bottom of the focused client's pill,
+     * inset 6px from each side. */
+    if (c->is_focused && d->underline) {
+        int uw = dw - 12;
+        if (uw > 0 && parse_color(d->underline_color, &r, &g, &b, &a)) {
+            int uh = d->underline_height;
+            int ux = dx + 6;
+            int uy = dy + dh - uh - 1;
+            if (uy < dy) uy = dy;
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, ux, uy, uw, uh, uh / 2.0);
+            cairo_fill(cr);
+        }
+    }
+
+    int tx = bx + d->padding;
+    if (d->show != 2) {
+        cairo_surface_t *icon = client_icon(d, c);
+        if (icon) {
+            int isz = d->icon_size;
+            /* Fit and centre the icon in its isz x isz slot: the surface
+             * is not guaranteed to be exactly isz x isz. */
+            render_icon_fit(cr, icon, tx, by + (rect_h - isz) / 2.0,
+                            isz, isz);
+            if (d->show == 0) tx += isz + 6;
+        }
+    }
+    if (d->show != 1) {
+        int max_tw = bw - (tx - bx) - d->padding;
+        if (max_tw > 0)
+            draw_text(cr, layout, client_title(c), tx, by, max_tw,
+                      rect_h, fg, false);
+    }
+}
+
 static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
     const BarState *st = bar_state(bar);
-    PangoLayout *layout = bar_layout(bar);
-    int rect_h = h - 8;
+    bool up = w->upright;
+    int row_h = up ? bar_upright_row_height(bar_bcfg(bar)) : h;
+    int rect_h = row_h - 8;
     if (rect_h < 8) rect_h = 8;
-    int bx = x;
     int btn_idx = 0; /* index among matched buttons (matches button_index_at) */
+    int bx = x;
 
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
         if (!client_matches(d, bar, c)) continue;
-        int bw = button_width(d, w, c);
-        int by = y + (h - rect_h) / 2;
-        double r, g, b, a;
-
-        const char *bg = c->is_focused ? d->active_bg : d->bg;
-        const char *fg = c->is_focused ? d->active_fg : d->fg;
-        /* Pill geometry: the button rect inset by the pill margins. */
-        int dx = bx + d->pill_margin_x;
-        int dw = bw - 2 * d->pill_margin_x;
-        if (dw < 1) dw = 1;
-        int dh = rect_h - 2 * d->pill_margin_y;
-        if (dh < 4) dh = 4;
-        int dy = by + d->pill_margin_y;
-        if (parse_color(bg, &r, &g, &b, &a)) {
-            cairo_set_source_rgba(cr, r, g, b, a);
-            draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
-            cairo_fill(cr);
+        if (up) {
+            int bw = w->width; /* bar.c sets width = bar thickness during draw */
+            int by = y + btn_idx * (row_h + d->spacing) + (row_h - rect_h) / 2;
+            tb_draw_button(w, cr, x, by, bw, rect_h, btn_idx);
+        } else {
+            int bw = button_width(d, w, c);
+            int by = y + (row_h - rect_h) / 2;
+            tb_draw_button(w, cr, bx, by, bw, rect_h, btn_idx);
+            bx += bw + d->spacing;
         }
-        /* Hover highlight for a non-focused button (on top of its bg). */
-        if (!c->is_focused && btn_idx == d->hover_btn) {
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.09);
-            draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
-            cairo_fill(cr);
-        }
-        /* Optional underline along the bottom of the focused client's pill,
-         * inset 6px from each side. */
-        if (c->is_focused && d->underline) {
-            int uw = dw - 12;
-            if (uw > 0 && parse_color(d->underline_color, &r, &g, &b, &a)) {
-                int uh = d->underline_height;
-                int ux = dx + 6;
-                int uy = dy + dh - uh - 1;
-                if (uy < dy) uy = dy;
-                cairo_set_source_rgba(cr, r, g, b, a);
-                draw_rounded_rect(cr, ux, uy, uw, uh, uh / 2.0);
-                cairo_fill(cr);
-            }
-        }
-
-        int tx = bx + d->padding;
-        if (d->show != 2) {
-            cairo_surface_t *icon = client_icon(d, c);
-            if (icon) {
-                int isz = d->icon_size;
-                /* Fit and centre the icon in its isz x isz slot: the surface
-                 * is not guaranteed to be exactly isz x isz. */
-                render_icon_fit(cr, icon, tx, by + (rect_h - isz) / 2.0,
-                                isz, isz);
-                if (d->show == 0) tx += isz + 6;
-            }
-        }
-        if (d->show != 1) {
-            int max_tw = bw - (tx - bx) - d->padding;
-            if (max_tw > 0)
-                draw_text(cr, layout, client_title(c), tx, by, max_tw,
-                          rect_h, fg, false);
-        }
-        bx += bw + d->spacing;
         btn_idx++;
     }
 }
@@ -241,42 +273,55 @@ static void dd_clear_preview(TaskbarData *d) {
     }
 }
 
-/* Map the click x-coordinate to a visible button index, exactly like the
- * LMB hit-test in tb_click. Returns the client or NULL when no button hit. */
-static const IpcClient *button_at(TaskbarData *d, Widget *w, int x) {
+/* Logical-axis position (x for horizontal bars, y for upright rows). */
+static int tb_pos(Widget *w, int x, int y) {
+    return w->upright ? y : x;
+}
+
+/* Extent of a button along the logical axis. Upright rows span the bar
+ * thickness (w->width is the row extent there, not the thickness). */
+static int tb_button_extent(TaskbarData *d, Widget *w, const IpcClient *c) {
+    return w->upright ? bar_width(w->bar) : button_width(d, w, c);
+}
+
+/* Map the click position to a visible button, exactly like tb_draw's
+ * geometry. Returns the client or NULL when no button hit. */
+static const IpcClient *button_at(TaskbarData *d, Widget *w, int x, int y) {
     Bar *bar = w->bar;
     const BarState *st = bar_state(bar);
+    int pos = tb_pos(w, x, y);
     int bx = 0;
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
         if (!client_matches(d, bar, c)) continue;
-        int bw = button_width(d, w, c);
-        if (x >= bx && x < bx + bw) return c;
+        int bw = tb_button_extent(d, w, c);
+        if (pos >= bx && pos < bx + bw) return c;
         bx += bw + d->spacing;
     }
     return NULL;
 }
 
-/* Map widget-local x to the index of the matched button under it, or -1.
- * Same geometry/order as tb_draw and button_at; bounds-checks the current
- * client list on every call. */
-static int button_index_at(TaskbarData *d, Widget *w, int x) {
+/* Map widget-local coordinates to the index of the matched button under
+ * them, or -1. Same geometry/order as tb_draw and button_at; bounds-checks
+ * the current client list on every call. */
+static int button_index_at(TaskbarData *d, Widget *w, int x, int y) {
     Bar *bar = w->bar;
     const BarState *st = bar_state(bar);
+    int pos = tb_pos(w, x, y);
     int bx = 0, idx = 0;
     for (int i = 0; i < st->client_count; i++) {
         const IpcClient *c = &st->clients[i];
         if (!client_matches(d, bar, c)) continue;
-        int bw = button_width(d, w, c);
-        if (x >= bx && x < bx + bw) return idx;
+        int bw = tb_button_extent(d, w, c);
+        if (pos >= bx && pos < bx + bw) return idx;
         bx += bw + d->spacing;
         idx++;
     }
     return -1;
 }
 
-/* Bar-space left edge of the matched button for `client_id` (falls back to
- * w->x if the client is not currently matched). */
+/* Bar-space logical anchor of the matched button for `client_id` (falls back
+ * to w->x if the client is not currently matched). */
 static int button_x_of(TaskbarData *d, Widget *w, int client_id) {
     Bar *bar = w->bar;
     const BarState *st = bar_state(bar);
@@ -285,7 +330,7 @@ static int button_x_of(TaskbarData *d, Widget *w, int client_id) {
         const IpcClient *c = &st->clients[i];
         if (!client_matches(d, bar, c)) continue;
         if (c->id == client_id) return w->x + bx;
-        bx += button_width(d, w, c) + d->spacing;
+        bx += tb_button_extent(d, w, c) + d->spacing;
     }
     return w->x;
 }
@@ -467,12 +512,11 @@ static bool tb_dropdown_click(Widget *w, uint32_t button, int x, int y) {
 }
 
 static bool tb_click(Widget *w, uint32_t button, int x, int y) {
-    (void)y;
     if (button != BTN_LEFT && button != BTN_RIGHT && button != BTN_MIDDLE)
         return false;
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
-    const IpcClient *c = button_at(d, w, x);
+    const IpcClient *c = button_at(d, w, x, y);
     if (!c) return false;
 
     if (button == BTN_LEFT) {
@@ -531,10 +575,10 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
  *   autohide close.
  * - If no preview is open yet and hover-preview is enabled, arm the open timer
  *   for the window under the cursor (or open immediately when delay == 0). */
-static void tb_update_hover_preview(Widget *w, int x) {
+static void tb_update_hover_preview(Widget *w, int x, int y) {
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
-    const IpcClient *c = button_at(d, w, x);
+    const IpcClient *c = button_at(d, w, x, y);
     bool dd_ours = bar_dropdown_is_open(bar) && bar_dropdown_owner(bar) == w;
 
     if (!c) {
@@ -578,21 +622,19 @@ static void tb_update_hover_preview(Widget *w, int x) {
 }
 
 static void tb_motion(Widget *w, int x, int y) {
-    (void)y;
     TaskbarData *d = w->data;
-    int idx = button_index_at(d, w, x);
+    int idx = button_index_at(d, w, x, y);
     if (idx != d->hover_btn) {
         d->hover_btn = idx;
         bar_redraw(w->bar);
     }
-    tb_update_hover_preview(w, x);
+    tb_update_hover_preview(w, x, y);
 }
 
 static void tb_hover_enter(Widget *w, int x, int y) {
-    (void)y;
     TaskbarData *d = w->data;
     d->hover_btn = -1; /* tb_motion() follows and sets the real index */
-    tb_update_hover_preview(w, x);
+    tb_update_hover_preview(w, x, y);
 }
 
 static void tb_hover_leave(Widget *w) {

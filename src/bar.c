@@ -527,6 +527,33 @@ static int bar_thick(const Bar *bar) {
     return bar_is_vertical(bar) ? bar->width : bar->height;
 }
 
+/* Vertical bar with content stacked upright in full-width rows (rotate=false). */
+static bool bar_is_upright(const Bar *bar) {
+    return bar_is_vertical(bar) && !bar->bcfg.rotate;
+}
+
+static void bar_pointer_logical(const Bar *bar, int sx, int sy,
+                                int *lx, int *ly) {
+    if (bar_is_upright(bar)) {
+        *lx = sy;
+        *ly = sx;
+        return;
+    }
+    bar_surface_to_logical(bar_is_vertical(bar), bar->width, sx, sy, lx, ly);
+}
+
+static void bar_widget_local(const Bar *bar, const Widget *w,
+                             int sx, int sy, int lx, int ly,
+                             int *wx, int *wy) {
+    if (bar_is_upright(bar)) {
+        *wx = sx;
+        *wy = sy - w->x;
+    } else {
+        *wx = lx - w->x;
+        *wy = ly;
+    }
+}
+
 static void bar_compute_layout(Bar *bar) {
     BarLayoutSpec spec = {
         .width = bar_len(bar),
@@ -534,6 +561,9 @@ static void bar_compute_layout(Bar *bar) {
         .padding = bar->bcfg.padding,
         .spacing = bar->bcfg.spacing,
     };
+    bool upright = bar_is_upright(bar);
+    for (int i = 0; i < bar->nwidgets; i++)
+        bar->widgets[i]->upright = upright;
     Widget **left = bar->widgets;
     Widget **center = bar->widgets + bar->nleft;
     Widget **right = bar->widgets + bar->nleft + bar->ncenter;
@@ -557,14 +587,29 @@ static void bar_draw_hover_pill(Bar *bar, Widget *w) {
     int rad = bar->bcfg.hover_radius;
     if (rad < 0) rad = 0;
     int thick = bar_thick(bar);
-    int hx = w->x + bar->bcfg.hover_margin_x;
-    int hy = bar->bcfg.hover_margin_y;
-    int hw = w->width - 2 * bar->bcfg.hover_margin_x;
-    int hh = thick - 2 * bar->bcfg.hover_margin_y;
-    if (hx < w->x) hx = w->x;
-    if (hw < 1) hw = 1;
-    if (hx + hw > w->x + w->width) hw = w->x + w->width - hx;
-    if (hh < 1) hh = 1;
+    int hx, hy, hw, hh;
+    if (w->upright) {
+        int extent = w->width;
+        hx = bar->bcfg.hover_margin_x;
+        hy = w->x + bar->bcfg.hover_margin_y;
+        hw = thick - 2 * bar->bcfg.hover_margin_x;
+        hh = extent - 2 * bar->bcfg.hover_margin_y;
+        if (hw < 1) hw = 1;
+        if (hh < 1) hh = 1;
+        if (hx + hw > thick) hw = thick - hx;
+        if (hx < 0) hx = 0;
+        if (hy + hh > w->x + extent) hh = w->x + extent - hy;
+        if (hy < w->x) hy = w->x;
+    } else {
+        hx = w->x + bar->bcfg.hover_margin_x;
+        hy = bar->bcfg.hover_margin_y;
+        hw = w->width - 2 * bar->bcfg.hover_margin_x;
+        hh = thick - 2 * bar->bcfg.hover_margin_y;
+        if (hx < w->x) hx = w->x;
+        if (hw < 1) hw = 1;
+        if (hx + hw > w->x + w->width) hw = w->x + w->width - hx;
+        if (hh < 1) hh = 1;
+    }
     draw_rounded_rect(bar->cr, hx, hy, hw, hh, rad);
     cairo_fill(bar->cr);
 }
@@ -583,6 +628,26 @@ static void bar_draw_borders_region(Bar *bar, int x, int w) {
     }
     if (bl.bottom) {
         cairo_rectangle(bar->cr, x, bl.bottom_y, w, bl.bottom_h);
+        cairo_fill(bar->cr);
+    }
+}
+
+/* Upright vertical bars: border_top/bottom draw across the screen top/bottom
+ * ends of the bar (full bar thickness). */
+static void bar_draw_borders_upright(Bar *bar) {
+    BarBorderLayout bl = bar_border_layout(bar->height, bar->bcfg.border_top,
+                                           bar->bcfg.border_bottom,
+                                           bar->bcfg.border_width);
+    if (!bl.top && !bl.bottom) return;
+    double br, bg, bb, ba;
+    if (!parse_color(bar->bcfg.border_color, &br, &bg, &bb, &ba)) return;
+    cairo_set_source_rgba(bar->cr, br, bg, bb, ba);
+    if (bl.top) {
+        cairo_rectangle(bar->cr, 0, bl.top_y, bar->width, bl.top_h);
+        cairo_fill(bar->cr);
+    }
+    if (bl.bottom) {
+        cairo_rectangle(bar->cr, 0, bl.bottom_y, bar->width, bl.bottom_h);
         cairo_fill(bar->cr);
     }
 }
@@ -620,6 +685,28 @@ static void bar_draw_content(Bar *bar) {
     int len = bar_len(bar);
     int thick = bar_thick(bar);
 
+    if (bar_is_upright(bar)) {
+        int row_h = bar_upright_row_height(&bar->bcfg);
+        for (int i = 0; i < bar->nwidgets; i++) {
+            Widget *w = bar->widgets[i];
+            int extent = w->width;
+            w->height = row_h;
+            bar_draw_hover_pill(bar, w);
+            if (w->ops->draw) {
+                int saved_w = w->width;
+                w->width = thick;
+                cairo_save(bar->cr);
+                cairo_rectangle(bar->cr, 0, w->x, thick, extent);
+                cairo_clip(bar->cr);
+                w->ops->draw(w, bar->cr, 0, w->x, row_h);
+                cairo_restore(bar->cr);
+                w->width = saved_w;
+            }
+        }
+        bar_draw_borders_upright(bar);
+        return;
+    }
+
     cairo_save(bar->cr);
     if (vert) {
         cairo_translate(bar->cr, (double)bar->width, 0.0);
@@ -654,6 +741,7 @@ bool bar_draw_topics(Bar *bar) {
     if (!bar->dirty_topics) return true;
     if (bar->ah.hidden) return false; /* hidden bar: full redraw is a cheap clear */
     if (bar->dd.open) return false; /* keep popup/anchor visuals consistent */
+    if (bar_is_upright(bar)) return false; /* no partial repaint path */
 
     bool vert = bar_is_vertical(bar);
     int len = bar_len(bar);
@@ -820,7 +908,7 @@ static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
     (void)s;
     Bar *bar = ud;
     int lx = 0, ly = 0;
-    bar_surface_to_logical(bar_is_vertical(bar), bar->width, x, y, &lx, &ly);
+    bar_pointer_logical(bar, x, y, &lx, &ly);
     /* Keep the pointer position fresh even for release events. */
     bar->ptr_inside = true;
     bar->ptr_x = lx;
@@ -841,7 +929,11 @@ static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
                 bar_dropdown_close(bar);
             }
             /* Widget ops receive coordinates local to the widget. */
-            if (w->ops->click) w->ops->click(w, button, lx - w->x, ly);
+            if (w->ops->click) {
+                int wx = 0, wy = 0;
+                bar_widget_local(bar, w, x, y, lx, ly, &wx, &wy);
+                w->ops->click(w, button, wx, wy);
+            }
             return;
         }
     }
@@ -863,7 +955,7 @@ static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
     (void)s;
     Bar *bar = ud;
     int lx = 0, ly = 0;
-    bar_surface_to_logical(bar_is_vertical(bar), bar->width, x, y, &lx, &ly);
+    bar_pointer_logical(bar, x, y, &lx, &ly);
     bar_autohide_on_motion(&bar->ah, render_now_ms());
     bar->ptr_inside = true;
     bar->ptr_x = lx;
@@ -881,14 +973,21 @@ static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
         bar->hover = hit;
         if (hit) {
             hit->hovered = true;
-            if (hit->ops->hover_enter)
-                hit->ops->hover_enter(hit, lx - hit->x, ly);
+            if (hit->ops->hover_enter) {
+                int wx = 0, wy = 0;
+                bar_widget_local(bar, hit, x, y, lx, ly, &wx, &wy);
+                hit->ops->hover_enter(hit, wx, wy);
+            }
         }
         bar->dirty = true;
         bar->dirty_all = true;
     }
     /* Every motion inside the widget, with widget-local coordinates. */
-    if (hit && hit->ops->motion) hit->ops->motion(hit, lx - hit->x, ly);
+    if (hit && hit->ops->motion) {
+        int wx = 0, wy = 0;
+        bar_widget_local(bar, hit, x, y, lx, ly, &wx, &wy);
+        hit->ops->motion(hit, wx, wy);
+    }
 }
 
 static void bar_axis(WlSurface *s, int32_t axis, int32_t value, void *ud) {

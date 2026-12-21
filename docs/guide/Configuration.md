@@ -173,6 +173,7 @@ icon_offline = "offline"
 | `position` | `"top"` | `top`, `bottom`, `left` or `right` (`left`/`right` render a vertical bar along that screen edge) |
 | `height` | `32` | bar thickness in pixels (8..512); on `left`/`right` bars it is the thickness unless `width` is set, and the bar's length is the monitor height |
 | `width` | `0` | optional thickness override in pixels (8..512) for `left`/`right` bars; `0` uses `height` |
+| `rotate` | `true` | `left`/`right` bars only: rotate content 90° clockwise (`true`) or stack widgets upright in full-width rows (`false`) |
 | `layer` | `"top"` | `top`, `bottom`, `overlay` or `background` |
 | `left` | `[]` | widgets in the left section |
 | `center` | `[]` | widgets in the center section |
@@ -203,11 +204,18 @@ A bar with `output = ""` is created once per connected output. Monitor hotplug
 is handled at runtime — connect a new monitor and the `""`/`"all"` bars appear
 on it.
 
-Vertical bars (`position = "left"` or `"right"`) span the output height. The
-content is rotated 90° clockwise: the `left` section starts at the top, the
-`right` section ends at the bottom, and text reads top-to-bottom. Pointer input
-and drop-downs follow the rotation; popups open beside the bar and are clamped
-to its length.
+Vertical bars (`position = "left"` or `"right"`) span the output height. By
+default (`rotate = true`) the content is rotated 90° clockwise: the `left`
+section starts at the top, the `right` section ends at the bottom, and text
+reads top-to-bottom. Pointer input and drop-downs follow the rotation; popups
+open beside the bar and are clamped to its length.
+
+With `rotate = false` the bar is **upright**: widgets are not rotated and stack
+in full-width rows from top to bottom, text stays horizontal, and each widget
+takes a `height`-pixel-tall row across the bar's thickness (`width` when set,
+else `height`). Taglist and taskbar items become rows, and the tray wraps its
+icons into a grid. `border_top` / `border_bottom` then draw horizontal lines
+across the top and bottom ends of the screen edge.
 
 ### Hover highlight, pills and edge borders
 

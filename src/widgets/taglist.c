@@ -128,30 +128,38 @@ static int tl_measure(Widget *w, int h) {
     TaglistData *d = w->data;
     int tags[TL_MAX_TAGS];
     int n = display_tags(w->bar, d, tags, TL_MAX_TAGS);
+    if (w->upright) {
+        int row_h = bar_upright_row_height(bar_bcfg(w->bar));
+        return n > 0 ? n * row_h + (n - 1) * d->padding : 0;
+    }
     return n > 0 ? n * d->tag_width + (n - 1) * d->padding : 0;
 }
 
 static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
-    (void)y;
     TaglistData *d = w->data;
     Bar *bar = w->bar;
     const IpcMonitor *m = bar_monitor(bar);
     PangoLayout *layout = bar_layout(bar);
     int tags[TL_MAX_TAGS];
     int n = display_tags(bar, d, tags, TL_MAX_TAGS);
-    int rect_h = h - 8;
-    if (rect_h < 8) rect_h = 8;
+    bool up = w->upright;
+    int row_h = up ? bar_upright_row_height(bar_bcfg(bar)) : h;
 
     for (int i = 0; i < n; i++) {
         int tag = tags[i];
         bool active = tag_active(m, tag);
         bool urgent = tag_urgent(m, tag);
         bool occupied = tag_occupied(bar, tag);
-        int bx = x + i * (d->tag_width + d->padding);
-        int by = y + (h - rect_h) / 2;
+        int sw = up ? w->width : d->tag_width;
+        int sh = up ? row_h : h;
+        int bx = up ? x : x + i * (d->tag_width + d->padding);
+        int by = up ? y + i * (row_h + d->padding)
+                    : y + (h - (sh - 8 < 8 ? 8 : sh - 8)) / 2;
+        int rect_h = sh - 8;
+        if (rect_h < 8) rect_h = 8;
         /* Pill geometry: the tag rect inset by the pill margins. */
         int dx = bx + d->pill_margin_x;
-        int dw = d->tag_width - 2 * d->pill_margin_x;
+        int dw = sw - 2 * d->pill_margin_x;
         if (dw < 1) dw = 1;
         int dh = rect_h - 2 * d->pill_margin_y;
         if (dh < 4) dh = 4;
@@ -203,25 +211,24 @@ static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
         if (occupied) {
             if (parse_color(d->occupied_fg, &r, &g, &b, &a)) {
                 cairo_set_source_rgba(cr, r, g, b, a);
-                cairo_arc(cr, bx + d->tag_width / 2.0, by + rect_h - 4, 2.0,
+                cairo_arc(cr, bx + sw / 2.0, by + rect_h - 4, 2.0,
                           0, 2 * 3.14159265358979);
                 cairo_fill(cr);
             }
         }
         char buf[16];
         snprintf(buf, sizeof(buf), "%d", tag);
-        draw_text(cr, layout, buf, bx, by, d->tag_width, rect_h, fg, true);
+        draw_text(cr, layout, buf, bx, by, sw, rect_h, fg, true);
     }
 }
 
-static int tl_tag_at(Widget *w, int x);
+static int tl_tag_at(Widget *w, int x, int y);
 
 static bool tl_click(Widget *w, uint32_t button, int x, int y) {
-    (void)y;
     if (button != BTN_LEFT && button != BTN_RIGHT) return false;
     if (bar_dropdown_is_open(w->bar) && bar_dropdown_owner(w->bar) == w)
         bar_dropdown_close(w->bar);
-    int tag = tl_tag_at(w, x);
+    int tag = tl_tag_at(w, x, y);
     if (tag <= 0) return false;
     const char *fn = (button == BTN_LEFT) ? "view" : "toggleview";
     char cmd[64];
@@ -231,25 +238,37 @@ static bool tl_click(Widget *w, uint32_t button, int x, int y) {
     return true;
 }
 
-/* Tag number under widget-local x, or -1 when over the gap/outside. Mirrors
- * the slot formula in tl_draw/tl_click: slot i starts at
- * i * (tag_width + padding) and is tag_width wide. */
-static int tl_tag_at(Widget *w, int x) {
+/* Tag number under widget-local coordinates, or -1 when over the gap or
+ * outside. Mirrors the slot formula in tl_draw. Upright rows are
+ * `row_h` tall with `padding` between them. */
+static int tl_tag_at(Widget *w, int x, int y) {
     TaglistData *d = w->data;
-    int step = d->tag_width + d->padding;
-    if (step <= 0 || x < 0) return -1;
+    bool up = w->upright;
+    int step, slot, pos;
+    if (up) {
+        step = bar_upright_row_height(bar_bcfg(w->bar)) + d->padding;
+        slot = bar_upright_row_height(bar_bcfg(w->bar));
+        pos = y;
+    } else {
+        step = d->tag_width + d->padding;
+        slot = d->tag_width;
+        pos = x;
+    }
+    if (step <= 0 || pos < 0) return -1;
     int tags[TL_MAX_TAGS];
     int n = display_tags(w->bar, d, tags, TL_MAX_TAGS);
-    int idx = x / step;
+    int idx = pos / step;
     if (idx < 0 || idx >= n) return -1;
-    if (x - idx * step >= d->tag_width) return -1; /* gap between tags */
+    if (pos - idx * step >= slot) return -1; /* gap between tags */
     return tags[idx];
 }
 
-/* Bar-space left edge of `tag` (falls back to w->x if not displayed). */
+/* Bar-space anchor (logical-axis start) of `tag`; falls back to w->x. */
 static int tl_tag_x(Widget *w, int tag) {
     TaglistData *d = w->data;
-    int step = d->tag_width + d->padding;
+    int step = w->upright
+                   ? bar_upright_row_height(bar_bcfg(w->bar)) + d->padding
+                   : d->tag_width + d->padding;
     int tags[TL_MAX_TAGS];
     int n = display_tags(w->bar, d, tags, TL_MAX_TAGS);
     for (int i = 0; i < n; i++)
@@ -664,15 +683,13 @@ static void tl_update_hover_preview(Widget *w, int tag) {
 }
 
 static void tl_hover_enter(Widget *w, int x, int y) {
-    (void)y;
-    int tag = tl_tag_at(w, x);
+    int tag = tl_tag_at(w, x, y);
     tl_update_hover_preview(w, tag);
 }
 
 static void tl_motion(Widget *w, int x, int y) {
-    (void)y;
     TaglistData *d = w->data;
-    int tag = tl_tag_at(w, x);
+    int tag = tl_tag_at(w, x, y);
     if (tag != d->hover_tag) {
         d->hover_tag = tag;
         bar_redraw(w->bar);

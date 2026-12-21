@@ -40,6 +40,8 @@ static void nw_count_text(int unread, char *buf, size_t len) {
 static int nw_measure(Widget *w, int h) {
     (void)h;
     NotifWidgetData *d = w->data;
+    if (w->upright)
+        return bar_upright_row_height(bar_bcfg(w->bar));
     int sz = d->icon_size < 16 ? 16 : d->icon_size;
     if (icon_named(d->icon, sz)) {
         int unread = nw_unread();

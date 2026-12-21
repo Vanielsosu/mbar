@@ -1467,7 +1467,7 @@ static void test_bar_vertical_position(void) {
               "[bar-1]\nposition = \"left\"\nheight = 36\n"
               "left = [\"taglist\"]\ncenter = [\"clock\"]\nright = [\"tray\"]\n"
               "[bar-2]\nposition = \"right\"\nheight = 32\nwidth = 40\n"
-              "left = [\"clock\"]\n", f);
+              "rotate = false\nleft = [\"clock\"]\n", f);
         fclose(f);
 
         ConfigArena ca;
@@ -1485,6 +1485,13 @@ static void test_bar_vertical_position(void) {
                   ca.cfg.bars[1].width == 40 &&
                   bar_cfg_thickness(&ca.cfg.bars[1]) == 40,
                   "vertical config: bar-2 right width=40");
+            CHECK(ca.cfg.bars[0].rotate,
+                  "vertical config: rotate defaults to true");
+            CHECK(!ca.cfg.bars[1].rotate,
+                  "vertical config: rotate = false parsed (upright rows)");
+            CHECK(bar_upright_row_height(&ca.cfg.bars[1]) == 32,
+                  "vertical config: upright row height follows height (got %d)",
+                  bar_upright_row_height(&ca.cfg.bars[1]));
 
             /* config_diff detects position and width changes. */
             Config mod = ca.cfg;
@@ -1498,6 +1505,11 @@ static void test_bar_vertical_position(void) {
             mbars[1].width = 44;
             CHECK((config_diff(&ca.cfg, &mod) & CONFIG_DIFF_BARS) != 0,
                   "config_diff: bar width change sets CONFIG_DIFF_BARS");
+            mbars[1].width = 40;
+            mbars[1].rotate = true;
+            CHECK((config_diff(&ca.cfg, &mod) & CONFIG_DIFF_BARS) != 0,
+                  "config_diff: rotate change sets CONFIG_DIFF_BARS");
+            mbars[1].rotate = false;
 
             /* Validation rejects invalid position and out-of-range width. */
             strcpy(mbars[0].position, "middle");

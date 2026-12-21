@@ -207,6 +207,8 @@ static int sm_measure(Widget *w, int h) {
     (void)h;
     SysmonData *d = w->data;
     if (!d->str[0]) return 0;
+    if (w->upright)
+        return bar_upright_row_height(bar_bcfg(w->bar));
     PangoLayout *layout = bar_layout(w->bar);
     pango_layout_set_font_description(layout, bar_font(w->bar));
     pango_layout_set_width(layout, -1);

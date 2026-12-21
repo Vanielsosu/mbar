@@ -153,6 +153,7 @@ static void bar_defaults(BarCfg *b, int idx) {
     b->border_bottom = false;
     set_str(b->border_color, sizeof(b->border_color), "#ffffff20");
     b->border_width = 1;
+    b->rotate = true;
     (void)idx;
 }
 
@@ -342,6 +343,7 @@ static void bar_set(Arena *a, BarCfg *b, const char *section, const char *key, c
         if (w > 8) w = 8;
         b->border_width = w;
     }
+    else if (strcmp(key, "rotate") == 0) b->rotate = parse_bool(val);
     else warn_ignored(section, key);
 }
 
@@ -783,6 +785,7 @@ static bool bar_diff(const BarCfg *a, const BarCfg *b) {
     if (a->border_top != b->border_top || a->border_bottom != b->border_bottom) return true;
     if (strcmp(a->border_color, b->border_color) != 0) return true;
     if (a->border_width != b->border_width) return true;
+    if (a->rotate != b->rotate) return true;
     if (list_diff(a->left, a->nleft, b->left, b->nleft)) return true;
     if (list_diff(a->center, a->ncenter, b->center, b->ncenter)) return true;
     if (list_diff(a->right, a->nright, b->right, b->nright)) return true;

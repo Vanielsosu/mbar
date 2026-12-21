@@ -55,6 +55,8 @@ static void schedule_next_tick(Widget *w, ClockData *d) {
 static int cl_measure(Widget *w, int h) {
     (void)h;
     ClockData *d = w->data;
+    if (w->upright)
+        return bar_upright_row_height(bar_bcfg(w->bar));
     PangoLayout *layout = bar_layout(w->bar);
     pango_layout_set_font_description(layout, bar_font(w->bar));
     pango_layout_set_width(layout, -1);

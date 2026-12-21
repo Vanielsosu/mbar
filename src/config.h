@@ -65,6 +65,8 @@ typedef struct {
     bool border_bottom;             /* draw an inner edge line along the bottom */
     char border_color[32];          /* edge line colour, default #ffffff20 */
     int  border_width;              /* edge line thickness in px, 1..8, default 1 */
+    bool rotate;                    /* vertical bars: rotate content 90 deg (default true);
+                                       false stacks upright full-width rows */
 } BarCfg;
 
 typedef struct {
@@ -228,6 +230,15 @@ static inline int bar_cfg_thickness(const BarCfg *b) {
     if (!b) return 32;
     if (bar_position_is_vertical(b->position) && b->width > 0) return b->width;
     return b->height;
+}
+
+/* Row height for upright vertical bars (rotate = false): each widget row is
+ * `height` pixels tall and `bar_cfg_thickness` pixels wide. */
+static inline int bar_upright_row_height(const BarCfg *b) {
+    int h = b ? b->height : 32;
+    if (h < 8) h = 8;
+    if (h > 512) h = 512;
+    return h;
 }
 
 #endif

@@ -164,6 +164,8 @@ static void kb_measure_text(Widget *w, const char *text, int *tw) {
 static int kb_measure(Widget *w, int h) {
     (void)h;
     KeyboardData *d = w->data;
+    if (w->upright)
+        return bar_upright_row_height(bar_bcfg(w->bar));
     if (kb_has_img(d)) {
         int isz = d->icon_size > 0 ? d->icon_size : 16;
         int total = isz;

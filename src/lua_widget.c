@@ -724,6 +724,8 @@ static int lw_measure_op(struct Widget *w, int h) {
     (void)h;
     LuaWidgetData *d = w->data;
     if (!d->text[0] && !d->broken) refresh_text(d);
+    if (w->upright)
+        return bar_upright_row_height(bar_bcfg(w->bar));
     char ph[64];
     const char *txt = d->text;
     if (!txt[0] && d->broken) {

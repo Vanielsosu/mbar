@@ -44,12 +44,23 @@ typedef struct {
     int dd_hover;              /* dbusmenu row under the pointer, -1 = none */
 } TrayWidgetData;
 
+/* Number of icon columns in an upright row of width `row_w`. */
+static int tw_cols(int row_w, const TrayWidgetData *d, int sz) {
+    int cols = (row_w - 2 * d->padding + d->spacing) / (sz + d->spacing);
+    return cols < 1 ? 1 : cols;
+}
+
 static int tw_measure(Widget *w, int h) {
-    (void)h;
     TrayWidgetData *d = w->data;
     int n = tray_item_count();
     if (n <= 0) return 0;
     int sz = d->icon_size < 16 ? 16 : d->icon_size;
+    if (w->upright) {
+        int row_h = bar_upright_row_height(bar_bcfg(w->bar));
+        int cols = tw_cols(h, d, sz);
+        int rows = (n + cols - 1) / cols;
+        return rows * row_h;
+    }
     return n * sz + (n - 1) * d->spacing + d->padding * 2;
 }
 
@@ -71,9 +82,20 @@ static void tw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     if (n <= 0) return;
     int sz = d->icon_size < 16 ? 16 : d->icon_size;
     if (d->hover_idx >= n) d->hover_idx = -1;
-    int cx = x + d->padding;
-    int cy = y + (h - sz) / 2;
+    bool up = w->upright;
+    int row_h = up ? bar_upright_row_height(bar_bcfg(w->bar)) : h;
+    int cols = up ? tw_cols(w->width, d, sz) : n;
     for (int i = 0; i < n; i++) {
+        int cx, cy;
+        if (up) {
+            int col = i % cols;
+            int row = i / cols;
+            cx = x + d->padding + col * (sz + d->spacing);
+            cy = y + row * row_h + (row_h - sz) / 2;
+        } else {
+            cx = x + d->padding + i * (sz + d->spacing);
+            cy = y + (h - sz) / 2;
+        }
         /* Subtle hover background behind the slot's icon. */
         if (i == d->hover_idx) {
             cairo_set_source_rgba(cr, 1, 1, 1, 0.09);
@@ -88,19 +110,32 @@ static void tw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
         } else {
             draw_fallback(w, cr, cx, cy, sz, tray_item_title(i));
         }
-        cx += sz + d->spacing;
     }
 }
 
-/* Hit-test one tray slot. The clickable area of item i is exactly
- * [padding + i*(sz+spacing), padding + i*(sz+spacing) + sz]; clicks in the
- * gaps between icons (or outside the widget) return -1. */
-static int tw_item_at(TrayWidgetData *d, int x) {
+/* Hit-test one tray slot. Horizontal: item i occupies
+ * [padding + i*(sz+spacing), +sz]. Upright: icons wrap into a grid of
+ * `tw_cols(row_w)` columns, each row `row_h` tall. Gaps/outside return -1. */
+static int tw_item_at(TrayWidgetData *d, Widget *w, int x, int y) {
     int n = tray_item_count();
     if (n <= 0) return -1;
     int sz = d->icon_size < 16 ? 16 : d->icon_size;
     int stride = sz + d->spacing;
     if (stride <= 0) return -1;
+    if (w->upright) {
+        int row_h = bar_upright_row_height(bar_bcfg(w->bar));
+        if (row_h <= 0 || y < 0) return -1;
+        int cols = tw_cols(bar_width(w->bar), d, sz);
+        int row = y / row_h;
+        int rel = x - d->padding;
+        if (rel < 0) return -1;
+        int col = rel / stride;
+        if (col < 0 || col >= cols) return -1;
+        if (rel - col * stride >= sz) return -1; /* horizontal gap */
+        int idx = row * cols + col;
+        if (idx < 0 || idx >= n) return -1;
+        return idx;
+    }
     if (x < d->padding) return -1;
     int rel = x - d->padding;
     int idx = rel / stride;
@@ -110,9 +145,8 @@ static int tw_item_at(TrayWidgetData *d, int x) {
 }
 
 static void tw_motion(Widget *w, int x, int y) {
-    (void)y;
     TrayWidgetData *d = w->data;
-    int idx = tw_item_at(d, x);
+    int idx = tw_item_at(d, w, x, y);
     if (idx == d->hover_idx) return;
     d->hover_idx = idx;
     bar_redraw(w->bar);
@@ -152,7 +186,14 @@ static void open_menu(Widget *w, int idx) {
     d->parent_ids[0] = 0;
     if (!load_menu(d, idx, 0)) return;
     int sz = d->icon_size < 16 ? 16 : d->icon_size;
-    int anchor_x = w->x + d->padding + idx * (sz + d->spacing);
+    int anchor_x;
+    if (w->upright) {
+        int row_h = bar_upright_row_height(bar_bcfg(w->bar));
+        int cols = tw_cols(bar_width(w->bar), d, sz);
+        anchor_x = w->x + (idx / cols) * row_h;
+    } else {
+        anchor_x = w->x + d->padding + idx * (sz + d->spacing);
+    }
     if (bar_dropdown_is_open(w->bar)) bar_dropdown_close(w->bar);
     d->dd_open = true;
     bar_dropdown_open_at(w->bar, w, anchor_x);
@@ -173,9 +214,8 @@ static void close_menu(Widget *w) {
 }
 
 static bool tw_click(Widget *w, uint32_t button, int x, int y) {
-    (void)y;
     TrayWidgetData *d = w->data;
-    int idx = tw_item_at(d, x);
+    int idx = tw_item_at(d, w, x, y);
     tw_dbg("click x=%d idx=%d btn=%u", x, idx, button);
     if (idx < 0) return false;
     int kind = tray_item_menu_kind(idx);

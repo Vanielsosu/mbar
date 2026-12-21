@@ -39,6 +39,8 @@ typedef struct {
 static int cf_measure(Widget *w, int h) {
     (void)h;
     CaffeineData *d = w->data;
+    if (w->upright)
+        return bar_upright_row_height(bar_bcfg(w->bar));
     PangoLayout *layout = bar_layout(w->bar);
     int pw = 0;
     if (!d->show_text) {

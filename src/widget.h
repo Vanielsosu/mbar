@@ -25,6 +25,7 @@ struct Widget {
     int width_min;
     int height;
     bool align_center;
+    bool upright;          /* vertical bar with rotate=false: rows stack upright */
     bool hovered;          /* pointer is currently over this widget */
     long long next_tick;   /* 0 = no timer */
 };

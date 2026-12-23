@@ -352,10 +352,6 @@ bool ipc_watch_drain(IpcWatch *w,
 /* Minimal JSON walker                                                 */
 /* ------------------------------------------------------------------ */
 
-/* ------------------------------------------------------------------ */
-/* Minimal JSON walker                                                 */
-/* ------------------------------------------------------------------ */
-
 /* Skip whitespace. */
 static const char *js_ws(const char *p) {
     while (*p && isspace((unsigned char)*p)) p++;

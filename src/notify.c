@@ -13,6 +13,7 @@
 #include "version.h"
 
 #define MAX_HISTORY 128
+#define MAX_DROPDOWN_ITEMS 32
 
 struct Notify {
     NotificationCfg cfg;
@@ -31,6 +32,55 @@ struct Notify {
     void (*cb)(void *ud);
     void *cb_ud;
 };
+
+/* Strip Pango/HTML-like markup from a notification body (the spec's
+ * body-markup capability) and decode the common entities, so the plain-text
+ * drop-down/toast renderer never shows tags literally or mis-parses '&'. */
+static void strip_markup(const char *in, char *out, size_t outlen) {
+    if (!out || outlen == 0) return;
+    out[0] = '\0';
+    if (!in) return;
+    size_t o = 0;
+    for (size_t i = 0; in[i] && o + 1 < outlen; ) {
+        if (in[i] == '<') {
+            const char *end = strchr(in + i + 1, '>');
+            if (end) { i = (size_t)(end - in) + 1; continue; }
+        }
+        if (in[i] == '&') {
+            static const struct { const char *ent; char ch; } ents[] = {
+                { "&amp;", '&' }, { "&lt;", '<' }, { "&gt;", '>' },
+                { "&quot;", '"' }, { "&apos;", '\'' }, { "&#39;", '\'' },
+            };
+            bool matched = false;
+            for (size_t k = 0; k < sizeof(ents) / sizeof(ents[0]); k++) {
+                size_t n = strlen(ents[k].ent);
+                if (strncmp(in + i, ents[k].ent, n) == 0) {
+                    out[o++] = ents[k].ch;
+                    i += n;
+                    matched = true;
+                    break;
+                }
+            }
+            if (matched) continue;
+        }
+        out[o++] = in[i++];
+    }
+    out[o] = '\0';
+}
+
+static int history_limit(const Notify *n) {
+    int cap = n ? n->cfg.history : 0;
+    if (cap < 1) cap = 1;
+    if (cap > MAX_HISTORY) cap = MAX_HISTORY;
+    return cap;
+}
+
+static int dropdown_limit(const Notify *n) {
+    int cap = n ? n->cfg.max_items : 0;
+    if (cap < 1) cap = 1;
+    if (cap > MAX_DROPDOWN_ITEMS) cap = MAX_DROPDOWN_ITEMS;
+    return cap;
+}
 
 static Notify *g_notify;
 
@@ -271,7 +321,7 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         snprintf(nt.app_name, sizeof(nt.app_name), "%s", app);
         snprintf(nt.icon, sizeof(nt.icon), "%s", icon);
         snprintf(nt.summary, sizeof(nt.summary), "%s", summary);
-        snprintf(nt.body, sizeof(nt.body), "%s", body);
+        strip_markup(body, nt.body, sizeof(nt.body));
         nt.urgency = 1;
         nt.time_ms = render_now_ms();
 
@@ -300,7 +350,7 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
             }
         }
         if (idx < 0) {
-            if (n->count >= MAX_HISTORY) {
+            if (n->count >= history_limit(n)) {
                 remove_at(n, 0);
                 idx = n->count;
             } else {
@@ -466,11 +516,10 @@ int notify_fd(Notify *n) {
 
 void notify_dispatch(Notify *n) {
     if (!n || !n->conn) return;
+    /* Non-blocking pump. Outgoing replies are flushed by the D-Bus writable
+     * watches attached through dbus_glue; avoid dbus_connection_flush() here
+     * because it blocks on a stuck peer. */
     dbus_connection_read_write_dispatch(n->conn, 0);
-    /* Replies queued by the filter must be written out: without an explicit
-     * flush the peer (e.g. dbus-send) waits until the next incoming message
-     * happens to trigger a write, which can stall it indefinitely. */
-    dbus_connection_flush(n->conn);
 }
 
 long long notify_next_deadline(Notify *n) {
@@ -511,6 +560,10 @@ void notify_set_callback(Notify *n, void (*cb)(void *ud), void *ud) {
 }
 
 int notify_count(Notify *n) { return n ? n->count : 0; }
+
+int notify_history_limit(Notify *n) { return history_limit(n); }
+
+int notify_max_items(Notify *n) { return dropdown_limit(n); }
 
 const Notification *notify_get(Notify *n, int idx) {
     if (!n || idx < 0 || idx >= n->count) return NULL;

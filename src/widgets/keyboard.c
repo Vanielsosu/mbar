@@ -185,13 +185,9 @@ static int kb_measure(Widget *w, int h) {
 
 static void kb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     KeyboardData *d = w->data;
-    double r, g, b, a;
 
-    if (parse_color(d->bg, &r, &g, &b, &a) && a > 0.0) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        draw_rounded_rect(cr, x, y, w->width, h, d->radius);
-        cairo_fill(cr);
-    }
+    draw_widget_bg(cr, d->bg, widget_eff_bg_opacity(w), x, y, w->width, h,
+                   d->radius);
 
     if (kb_has_img(d)) {
         int isz = d->icon_size > 0 ? d->icon_size : 16;
@@ -215,36 +211,9 @@ static void kb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     draw_text(cr, bar_layout(w->bar), text, x, y, w->width, h, d->fg, true);
 }
 
-static void kb_expand_home(const char *in, char *out, size_t len) {
-    if (!out || len == 0) return;
-    out[0] = '\0';
-    if (!in || !in[0]) return;
-    if (in[0] == '~' && (in[1] == '/' || in[1] == '\0')) {
-        const char *home = getenv("HOME");
-        if (home && home[0]) {
-            snprintf(out, len, "%s%s", home, in + 1);
-            return;
-        }
-    }
-    snprintf(out, len, "%s", in);
-}
-
 static bool kb_load_mango_file(const char *path, KeyboardLayoutEntry *out,
                                int max_out, int *count_out) {
-    if (!path || !path[0]) return false;
-    FILE *f = fopen(path, "r");
-    if (!f) return false;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
-    long sz = ftell(f);
-    if (sz <= 0 || sz > 1024 * 1024) { fclose(f); return false; }
-    rewind(f);
-    char *buf = malloc((size_t)sz + 1);
-    if (!buf) { fclose(f); return false; }
-    size_t nread = fread(buf, 1, (size_t)sz, f);
-    fclose(f);
-    buf[nread] = '\0';
-    int n = kb_parse_mango_config(buf, out, max_out);
-    free(buf);
+    int n = kb_parse_mango_file(path, out, max_out);
     if (n <= 0) return false;
     *count_out = n;
     return true;
@@ -261,7 +230,7 @@ static void kb_load_layouts(KeyboardData *d) {
     /* 2. Configured MangoWM config path override, else default XDG path. */
     if (d->mango_config[0]) {
         char path[512];
-        kb_expand_home(d->mango_config, path, sizeof(path));
+        kb_expand_home_path(d->mango_config, path, sizeof(path));
         kb_load_mango_file(path, d->layouts, KEYBOARD_MAX_LAYOUTS, &d->nlayouts);
         return;
     }
@@ -283,19 +252,11 @@ static void kb_switch_next(Widget *w, int step) {
     KeyboardData *d = w->data;
     CompositorBackend *backend = bar_backend(w->bar);
     if (!backend) return;
-    if (d->nlayouts == 0) kb_load_layouts(d);
+    if (step < 0 && d->nlayouts == 0) kb_load_layouts(d);
     char cmd[64];
-    if (d->nlayouts >= 2 && step != 0) {
-        int cur = kb_match_layout_index(d->layout, d->layouts, d->nlayouts);
-        if (cur >= 0) {
-            int next = (cur + (step > 0 ? 1 : -1) + d->nlayouts) % d->nlayouts;
-            snprintf(cmd, sizeof(cmd), "switch_keyboard_layout,%d", next);
-            backend_dispatch(backend, cmd);
-            kb_update(w);
-            return;
-        }
-    }
-    backend_dispatch(backend, "switch_keyboard_layout");
+    kb_format_cycle_cmd(d->layout, d->layouts, d->nlayouts, step,
+                        cmd, sizeof(cmd));
+    backend_dispatch(backend, cmd);
     kb_update(w);
 }
 
@@ -378,12 +339,13 @@ static void kb_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     PangoLayout *layout = bar_dd_layout(w->bar);
     double r, g, b, a;
 
-    if (parse_color("#201b14f2", &r, &g, &b, &a)) {
+    int dd_bg_op = bar_dd_bg_opacity(w->bar, w);
+    if (parse_color_bg("#201b14f2", dd_bg_op, &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, 0, 0, width, height, 10);
         cairo_fill(cr);
     }
-    if (parse_color("#ffffff18", &r, &g, &b, &a)) {
+    if (dd_bg_op != 0 && parse_color("#ffffff18", &r, &g, &b, &a)) {
         cairo_set_source_rgba(cr, r, g, b, a);
         cairo_set_line_width(cr, 1.0);
         draw_rounded_rect(cr, 0.5, 0.5, width - 1.0, height - 1.0, 10);
@@ -440,13 +402,9 @@ static bool kb_dd_click(Widget *w, uint32_t button, int x, int y) {
     int idx = kb_dd_row_at(d, y);
     if (idx < 0) return false;
     CompositorBackend *backend = bar_backend(w->bar);
-    if (d->nlayouts > 0) {
-        char cmd[64];
-        snprintf(cmd, sizeof(cmd), "switch_keyboard_layout,%d", idx);
-        backend_dispatch(backend, cmd);
-    } else {
-        backend_dispatch(backend, "switch_keyboard_layout");
-    }
+    char cmd[64];
+    kb_format_switch_cmd(d->nlayouts > 0 ? idx : -1, cmd, sizeof(cmd));
+    backend_dispatch(backend, cmd);
     kb_update(w);
     bar_dropdown_close(w->bar);
     return true;

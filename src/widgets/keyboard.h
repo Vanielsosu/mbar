@@ -3,8 +3,10 @@
 #define MP_KEYBOARD_H
 
 #include <ctype.h>
+#include <glob.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bar.h"
@@ -126,11 +128,68 @@ static inline int kb_parse_layout_list(const char *layouts_csv,
     return count;
 }
 
-static inline int kb_parse_mango_config(const char *text,
-                                        KeyboardLayoutEntry *out, int max_out) {
-    if (!text || !out || max_out <= 0) return 0;
-    char layouts[512] = "";
-    char variants[512] = "";
+static inline void kb_expand_home_path(const char *in, char *out, size_t len) {
+    if (!out || len == 0) return;
+    out[0] = '\0';
+    if (!in || !in[0]) return;
+    if (in[0] == '~' && (in[1] == '/' || in[1] == '\0')) {
+        const char *home = getenv("HOME");
+        if (home && home[0]) {
+            size_t hlen = strlen(home);
+            size_t rlen = strlen(in + 1);
+            if (hlen >= len) hlen = len - 1;
+            memcpy(out, home, hlen);
+            size_t rem = len - 1 - hlen;
+            if (rlen > rem) rlen = rem;
+            if (rlen > 0) memcpy(out + hlen, in + 1, rlen);
+            out[hlen + rlen] = '\0';
+            return;
+        }
+    }
+    size_t n = strlen(in);
+    if (n >= len) n = len - 1;
+    memcpy(out, in, n);
+    out[n] = '\0';
+}
+
+static inline void kb_resolve_include_path(const char *parent_path,
+                                           const char *raw, char *out,
+                                           size_t len) {
+    if (!out || len == 0) return;
+    out[0] = '\0';
+    if (!raw || !raw[0]) return;
+    if (raw[0] == '~' && (raw[1] == '/' || raw[1] == '\0')) {
+        kb_expand_home_path(raw, out, len);
+        return;
+    }
+    if (raw[0] == '/' || !parent_path || !parent_path[0]) {
+        kb_expand_home_path(raw, out, len);
+        return;
+    }
+    const char *slash = strrchr(parent_path, '/');
+    if (!slash) {
+        kb_expand_home_path(raw, out, len);
+        return;
+    }
+    size_t dlen = (size_t)(slash - parent_path);
+    if (dlen >= len) dlen = len - 1;
+    memcpy(out, parent_path, dlen);
+    size_t pos = dlen;
+    if (pos + 1 < len) out[pos++] = '/';
+    size_t rlen = strlen(raw);
+    if (rlen > len - 1 - pos) rlen = len - 1 - pos;
+    if (rlen > 0) memcpy(out + pos, raw, rlen);
+    out[pos + rlen] = '\0';
+}
+
+static inline void kb_scan_mango_file(const char *path, char *layouts,
+                                      size_t lsz, char *variants, size_t vsz,
+                                      int depth);
+
+static inline void kb_scan_mango_text(const char *text, const char *cur_path,
+                                      char *layouts, size_t lsz,
+                                      char *variants, size_t vsz, int depth) {
+    if (!text) return;
     const char *p = text;
     while (*p) {
         const char *line = p;
@@ -163,16 +222,81 @@ static inline int kb_parse_mango_config(const char *text,
         size_t vlen = (size_t)(v_end - v_start);
         if (klen == strlen("xkb_rules_layout") &&
             memcmp(s, "xkb_rules_layout", klen) == 0) {
-            if (vlen >= sizeof(layouts)) vlen = sizeof(layouts) - 1;
+            if (vlen >= lsz) vlen = lsz - 1;
             memcpy(layouts, v_start, vlen);
             layouts[vlen] = '\0';
         } else if (klen == strlen("xkb_rules_variant") &&
                    memcmp(s, "xkb_rules_variant", klen) == 0) {
-            if (vlen >= sizeof(variants)) vlen = sizeof(variants) - 1;
+            if (vlen >= vsz) vlen = vsz - 1;
             memcpy(variants, v_start, vlen);
             variants[vlen] = '\0';
+        } else if (cur_path && depth < 8 && vlen > 0 &&
+                   ((klen == strlen("source") &&
+                     memcmp(s, "source", klen) == 0) ||
+                    (klen == strlen("source_optional") &&
+                     memcmp(s, "source_optional", klen) == 0))) {
+            char raw[512];
+            size_t n = vlen < sizeof(raw) - 1 ? vlen : sizeof(raw) - 1;
+            memcpy(raw, v_start, n);
+            raw[n] = '\0';
+            char resolved[1024];
+            kb_resolve_include_path(cur_path, raw, resolved, sizeof(resolved));
+            if (resolved[0]) {
+                if (strpbrk(resolved, "*?[") != NULL) {
+                    glob_t g;
+                    memset(&g, 0, sizeof(g));
+                    if (glob(resolved, 0, NULL, &g) == 0) {
+                        for (size_t gi = 0; gi < g.gl_pathc; gi++)
+                            kb_scan_mango_file(g.gl_pathv[gi], layouts, lsz,
+                                               variants, vsz, depth + 1);
+                    }
+                    globfree(&g);
+                } else {
+                    kb_scan_mango_file(resolved, layouts, lsz, variants, vsz,
+                                       depth + 1);
+                }
+            }
         }
     }
+}
+
+static inline void kb_scan_mango_file(const char *path, char *layouts,
+                                      size_t lsz, char *variants, size_t vsz,
+                                      int depth) {
+    if (!path || !path[0] || depth > 8) return;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return; }
+    long sz = ftell(f);
+    if (sz <= 0 || sz > 1024 * 1024) { fclose(f); return; }
+    rewind(f);
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return; }
+    size_t nread = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[nread] = '\0';
+    kb_scan_mango_text(buf, path, layouts, lsz, variants, vsz, depth);
+    free(buf);
+}
+
+static inline int kb_parse_mango_config(const char *text,
+                                        KeyboardLayoutEntry *out, int max_out) {
+    if (!text || !out || max_out <= 0) return 0;
+    char layouts[512] = "";
+    char variants[512] = "";
+    kb_scan_mango_text(text, NULL, layouts, sizeof(layouts),
+                       variants, sizeof(variants), 0);
+    if (!layouts[0]) return 0;
+    return kb_parse_layout_list(layouts, variants, out, max_out);
+}
+
+static inline int kb_parse_mango_file(const char *path,
+                                      KeyboardLayoutEntry *out, int max_out) {
+    if (!path || !path[0] || !out || max_out <= 0) return 0;
+    char layouts[512] = "";
+    char variants[512] = "";
+    kb_scan_mango_file(path, layouts, sizeof(layouts),
+                       variants, sizeof(variants), 0);
     if (!layouts[0]) return 0;
     return kb_parse_layout_list(layouts, variants, out, max_out);
 }
@@ -279,6 +403,40 @@ static inline int kb_match_layout_index(const char *current,
             return i;
     }
     return -1;
+}
+
+/* Build a MangoWM `switch_keyboard_layout` dispatch string.
+ * MangoWM's switch_keyboard_layout expects a 1-based layout index (1..N) and
+ * subtracts 1 internally; 0 or no argument cycles to the next layout.
+ *   target_idx >= 0 -> "switch_keyboard_layout,<target_idx + 1>"
+ *   target_idx < 0  -> "switch_keyboard_layout" (compositor next cycle) */
+static inline void kb_format_switch_cmd(int target_idx, char *out,
+                                        size_t outlen) {
+    if (!out || outlen == 0) return;
+    if (target_idx >= 0)
+        snprintf(out, outlen, "switch_keyboard_layout,%d", target_idx + 1);
+    else
+        snprintf(out, outlen, "switch_keyboard_layout");
+}
+
+/* Build a MangoWM dispatch string for cycling forward (step > 0) or backward
+ * (step < 0). Forward cycling always uses bare "switch_keyboard_layout" so
+ * MangoWM advances its XKB group natively without relying on layout-name
+ * matching; backward cycling targets the 1-based previous layout index when
+ * the current layout matches an entry in `entries`. */
+static inline void kb_format_cycle_cmd(const char *current,
+                                       const KeyboardLayoutEntry *entries,
+                                       int count, int step,
+                                       char *out, size_t outlen) {
+    if (step < 0 && count >= 2) {
+        int cur = kb_match_layout_index(current, entries, count);
+        if (cur >= 0) {
+            int prev = (cur - 1 + count) % count;
+            kb_format_switch_cmd(prev, out, outlen);
+            return;
+        }
+    }
+    kb_format_switch_cmd(-1, out, outlen);
 }
 
 #endif

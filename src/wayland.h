@@ -17,6 +17,7 @@ typedef struct {
     int32_t width, height; /* current mode */
     int32_t scale;
     bool done;
+    Wl *owner;             /* internal: owning Wl, for hotplug callbacks */
 } WlOutputInfo;
 
 typedef struct {
@@ -67,6 +68,10 @@ void wayland_log_error(Wl *wl);
 
 int wayland_output_count(Wl *wl);
 const WlOutputInfo *wayland_output(Wl *wl, int idx);
+/* Called from Wayland event dispatch when an output appears, is removed, or
+ * sends wl_output.done (geometry/name/scale changed). Rebuild bars safely
+ * from the main loop after the flag, never from inside the callback. */
+void wayland_set_outputs_callback(Wl *wl, void (*cb)(void *ud), void *ud);
 
 WlSurface *wayland_surface_create(Wl *wl, const WlSurfaceCfg *cfg,
                                   const WlCallbacks *cb);

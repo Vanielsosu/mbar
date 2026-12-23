@@ -4,6 +4,7 @@
  * process exits non-zero when any check fails. Built by `make test`
  * against src/config.c, src/icon.c, src/ipc.c, src/render.c, src/theme.c.
  */
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -11,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "bar.h"
 #include "bar_autohide.h"
@@ -1781,6 +1783,250 @@ static void test_keyboard_layouts(void) {
     CHECK(kb_parse_mango_config("# no layout here\nfoo = bar\n",
                                 list, KEYBOARD_MAX_LAYOUTS) == 0,
           "keyboard: missing xkb_rules_layout returns 0");
+
+    /* 1-based dispatch formatting (MangoWM switch_keyboard_layout expects 1..N;
+     * 0 or empty cycles to next). */
+    char cmd[64];
+    kb_format_switch_cmd(0, cmd, sizeof(cmd));
+    CHECK(strcmp(cmd, "switch_keyboard_layout,1") == 0,
+          "keyboard: target 0 formats as 1-based ',1' (got \"%s\")", cmd);
+    kb_format_switch_cmd(1, cmd, sizeof(cmd));
+    CHECK(strcmp(cmd, "switch_keyboard_layout,2") == 0,
+          "keyboard: target 1 formats as 1-based ',2' (got \"%s\")", cmd);
+    kb_format_switch_cmd(-1, cmd, sizeof(cmd));
+    CHECK(strcmp(cmd, "switch_keyboard_layout") == 0,
+          "keyboard: target -1 formats as bare cycle (got \"%s\")", cmd);
+
+    n = kb_parse_layout_list("us,de,ru", NULL, list, KEYBOARD_MAX_LAYOUTS);
+    kb_format_cycle_cmd("English (US)", list, n, 1, cmd, sizeof(cmd));
+    CHECK(strcmp(cmd, "switch_keyboard_layout") == 0,
+          "keyboard: forward cycle uses bare switch_keyboard_layout (got \"%s\")", cmd);
+    kb_format_cycle_cmd("English (US)", list, n, -1, cmd, sizeof(cmd));
+    CHECK(strcmp(cmd, "switch_keyboard_layout,3") == 0,
+          "keyboard: backward cycle from 0/3 wraps to 1-based ',3' (got \"%s\")", cmd);
+    kb_format_cycle_cmd("German", list, n, -1, cmd, sizeof(cmd));
+    CHECK(strcmp(cmd, "switch_keyboard_layout,1") == 0,
+          "keyboard: backward cycle from 1/3 goes to 1-based ',1' (got \"%s\")", cmd);
+    kb_format_cycle_cmd("Japanese", list, n, -1, cmd, sizeof(cmd));
+    CHECK(strcmp(cmd, "switch_keyboard_layout") == 0,
+          "keyboard: backward cycle on unknown layout falls back to bare cycle (got \"%s\")", cmd);
+
+    /* Recursive source / source_optional + glob + cycle guard. */
+    char dir_tmpl[] = "/tmp/mbar-kb-test-XXXXXX";
+    char *dir = mkdtemp(dir_tmpl);
+    CHECK(dir != NULL, "keyboard: create temp dir for source include test");
+    if (dir) {
+        char sub[256], p_main[256], p_in[256], p_glob[256], p_cyc[256];
+        snprintf(sub, sizeof(sub), "%s/conf.d", dir);
+        mkdir(sub, 0700);
+        snprintf(p_main, sizeof(p_main), "%s/config.conf", dir);
+        snprintf(p_in, sizeof(p_in), "%s/input.conf", dir);
+        snprintf(p_glob, sizeof(p_glob), "%s/conf.d/10-kb.conf", dir);
+        snprintf(p_cyc, sizeof(p_cyc), "%s/cycle.conf", dir);
+
+        FILE *f = fopen(p_in, "w");
+        if (f) { fprintf(f, "xkb_rules_layout = us,de\n"); fclose(f); }
+        f = fopen(p_glob, "w");
+        if (f) { fprintf(f, "xkb_rules_layout = us,ru\nxkb_rules_variant = ,phonetic\n"); fclose(f); }
+        f = fopen(p_cyc, "w");
+        if (f) { fprintf(f, "source = config.conf\n"); fclose(f); }
+        f = fopen(p_main, "w");
+        if (f) {
+            fprintf(f,
+                    "source = ./input.conf\n"
+                    "source_optional = ./does-not-exist.conf\n"
+                    "source_optional = conf.d/*.conf\n"
+                    "source = cycle.conf\n");
+            fclose(f);
+        }
+
+        n = kb_parse_mango_file(p_main, list, KEYBOARD_MAX_LAYOUTS);
+        CHECK(n == 2 && strcmp(list[0].label, "us") == 0 &&
+              strcmp(list[1].label, "ru (phonetic)") == 0,
+              "keyboard: kb_parse_mango_file follows source/source_optional/globs & guards cycles (n=%d)", n);
+
+        unlink(p_main);
+        unlink(p_in);
+        unlink(p_glob);
+        unlink(p_cyc);
+        rmdir(sub);
+        rmdir(dir);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Transparency (opacity & bg_opacity) across config, cascade, render */
+/* ------------------------------------------------------------------ */
+
+static void test_opacity(void) {
+    CHECK(fabs(opacity_to_alpha(0) - 0.0) < 1e-9 &&
+          fabs(opacity_to_alpha(50) - 0.5) < 1e-9 &&
+          fabs(opacity_to_alpha(100) - 1.0) < 1e-9 &&
+          fabs(opacity_to_alpha(-10) - 0.0) < 1e-9 &&
+          fabs(opacity_to_alpha(200) - 1.0) < 1e-9,
+          "opacity: opacity_to_alpha clamps 0..100");
+
+    double r, g, b, a;
+    CHECK(parse_color_bg("#201b14e6", OPACITY_UNSET, &r, &g, &b, &a) &&
+          fabs(a - 230.0 / 255.0) < 1e-4,
+          "opacity: OPACITY_UNSET preserves #201b14e6 alpha");
+    CHECK(parse_color_bg("#201b14e6", 100, &r, &g, &b, &a) &&
+          fabs(a - 1.0) < 1e-9,
+          "opacity: bg_opacity=100 overrides #201b14e6 to opaque");
+    CHECK(parse_color_bg("#201b14e6", 50, &r, &g, &b, &a) &&
+          fabs(a - 0.5) < 1e-9,
+          "opacity: bg_opacity=50 overrides #201b14e6 to 0.5");
+    CHECK(parse_color_bg("#201b14e6", 0, &r, &g, &b, &a) &&
+          fabs(a - 0.0) < 1e-9,
+          "opacity: bg_opacity=0 overrides #201b14e6 to 0.0");
+    CHECK(parse_color_bg("#00000000", 80, &r, &g, &b, &a) &&
+          fabs(a - 0.0) < 1e-9,
+          "opacity: fully transparent colour stays transparent under bg_opacity");
+    CHECK(!parse_color_bg("", 80, &r, &g, &b, &a),
+          "opacity: empty colour returns false");
+
+    /* Cairo pixel verification for draw_widget_bg + push_group opacity. */
+    cairo_surface_t *sur = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 16, 16);
+    cairo_t *cr = cairo_create(sur);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_push_group(cr);
+    draw_widget_bg(cr, "#ffffff", 50, 0, 0, 16, 16, 0);
+    cairo_pop_group_to_source(cr);
+    cairo_paint_with_alpha(cr, opacity_to_alpha(50));
+    cairo_surface_flush(sur);
+    uint32_t px = ((const uint32_t *)cairo_image_surface_get_data(sur))[8 * 16 + 8];
+    unsigned alpha = (px >> 24) & 0xffu;
+    CHECK(alpha >= 60 && alpha <= 68,
+          "opacity: 50%% bg_opacity * 50%% group opacity renders ~25%% alpha (got %u)", alpha);
+    cairo_destroy(cr);
+    cairo_surface_destroy(sur);
+
+    /* Config parsing, cascade and diff. */
+    char p1[] = "/tmp/mbar-op-test-XXXXXX";
+    int fd1 = mkstemp(p1);
+    CHECK(fd1 >= 0, "opacity: create temp config");
+    if (fd1 >= 0) {
+        FILE *f = fdopen(fd1, "w");
+        fprintf(f,
+                "[general]\n"
+                "font = \"Sans 10\"\n"
+                "opacity = 90\n"
+                "bg_opacity = 70%%\n"
+                "dropdown_opacity = 85\n"
+                "dropdown_bg_opacity = 65\n"
+                "\n"
+                "[bar-1]\n"
+                "left = [\"taglist\"]\n"
+                "right = [\"clock\"]\n"
+                "bg_opacity = 0\n"
+                "dropdown_bg_opacity = 75\n"
+                "\n"
+                "[bar-2]\n"
+                "left = [\"clock\"]\n"
+                "opacity = 60\n"
+                "\n"
+                "[widget.clock]\n"
+                "opacity = 80\n"
+                "bg = \"#201b14\"\n"
+                "bg_opacity = 55\n"
+                "dropdown_opacity = 95\n"
+                "dropdown_bg_opacity = 40\n"
+                "\n"
+                "[widget.taglist]\n"
+                "opacity = 150\n"
+                "bg_opacity = invalid\n"
+                "\n"
+                "[toast]\n"
+                "opacity = 88\n"
+                "bg_opacity = 72\n"
+                "\n"
+                "[quick_menu]\n"
+                "opacity = 92\n"
+                "bg_opacity = 60\n");
+        fclose(f);
+
+        ConfigArena ca;
+        config_arena_init(&ca);
+        char err[MAX_ERROR];
+        bool ok = config_load(&ca, p1, err, sizeof(err));
+        CHECK(ok, "opacity: valid transparency config loads (%s)", err);
+        if (ok) {
+            const Config *c = &ca.cfg;
+            CHECK(c->opacity == 90 && c->bg_opacity == 70 &&
+                  c->dropdown_opacity == 85 && c->dropdown_bg_opacity == 65,
+                  "opacity: [general] parses opacity fields including %% suffix");
+            CHECK(config_bar_opacity(c, &c->bars[0]) == 90 &&
+                  config_bar_bg_opacity(c, &c->bars[0]) == 0,
+                  "opacity: [bar-1] inherits opacity=90 and overrides bg_opacity=0");
+            CHECK(config_bar_opacity(c, &c->bars[1]) == 60 &&
+                  config_bar_bg_opacity(c, &c->bars[1]) == 70,
+                  "opacity: [bar-2] overrides opacity=60 and inherits bg_opacity=70");
+            CHECK(config_widget_bg_opacity(c, OPACITY_UNSET) == 70,
+                  "opacity: widget inherits [general] bg_opacity (not bar-1's 0)");
+            CHECK(config_widget_opacity(c, "clock", "opacity", 100) == 80 &&
+                  config_widget_opacity(c, "clock", "bg_opacity", OPACITY_UNSET) == 55 &&
+                  config_widget_opacity(c, "clock", "dropdown_opacity", OPACITY_UNSET) == 95 &&
+                  config_widget_opacity(c, "clock", "dropdown_bg_opacity", OPACITY_UNSET) == 40,
+                  "opacity: [widget.clock] reads all 4 widget opacity keys");
+            CHECK(config_widget_opacity(c, "taglist", "opacity", 100) == 100 &&
+                  config_widget_opacity(c, "taglist", "bg_opacity", OPACITY_UNSET) == OPACITY_UNSET,
+                  "opacity: widget opacity clamps >100 and falls back on invalid");
+            CHECK(config_dropdown_opacity(c, &c->bars[0], 95) == 95 &&
+                  config_dropdown_opacity(c, &c->bars[0], OPACITY_UNSET) == 85 &&
+                  config_dropdown_bg_opacity(c, &c->bars[0], OPACITY_UNSET) == 75 &&
+                  config_dropdown_bg_opacity(c, &c->bars[1], OPACITY_UNSET) == 65,
+                  "opacity: dropdown cascade widget -> bar -> general");
+            CHECK(config_quick_menu_opacity(c, &c->bars[0]) == 92 &&
+                  config_quick_menu_bg_opacity(c, &c->bars[0]) == 60,
+                  "opacity: [quick_menu] overrides dropdown opacity");
+            CHECK(config_toast_opacity(c) == 88 &&
+                  config_toast_bg_opacity(c) == 72,
+                  "opacity: [toast] overrides general opacity");
+
+            /* Diff detection for SIGHUP reload. */
+            Config copy = *c;
+            copy.opacity = 50;
+            CHECK((config_diff(c, &copy) & CONFIG_DIFF_GENERAL) != 0,
+                  "opacity: [general] opacity change sets CONFIG_DIFF_GENERAL");
+            copy = *c;
+            copy.toast.bg_opacity = 30;
+            CHECK((config_diff(c, &copy) & CONFIG_DIFF_TOAST) != 0,
+                  "opacity: [toast] bg_opacity change sets CONFIG_DIFF_TOAST");
+            copy = *c;
+            copy.quick_menu.opacity = 40;
+            CHECK((config_diff(c, &copy) & CONFIG_DIFF_QUICK_MENU) != 0,
+                  "opacity: [quick_menu] opacity change sets CONFIG_DIFF_QUICK_MENU");
+        }
+        config_arena_destroy(&ca);
+        unlink(p1);
+    }
+
+    /* Validation rejects out-of-range / non-numeric opacity values. */
+    const char *bad_cfgs[] = {
+        "[general]\nfont = \"Sans 10\"\nopacity = 101\n",
+        "[general]\nfont = \"Sans 10\"\nbg_opacity = nope\n",
+        "[general]\nfont = \"Sans 10\"\n[bar-1]\nopacity = -5\n",
+        "[general]\nfont = \"Sans 10\"\n[toast]\nbg_opacity = 200\n",
+        "[general]\nfont = \"Sans 10\"\n[quick_menu]\nopacity = xyz\n",
+    };
+    for (size_t i = 0; i < sizeof(bad_cfgs) / sizeof(bad_cfgs[0]); i++) {
+        char bp[] = "/tmp/mbar-op-bad-XXXXXX";
+        int bfd = mkstemp(bp);
+        if (bfd < 0) continue;
+        FILE *bf = fdopen(bfd, "w");
+        fputs(bad_cfgs[i], bf);
+        fclose(bf);
+        ConfigArena ca;
+        config_arena_init(&ca);
+        char err[MAX_ERROR];
+        CHECK(!config_load(&ca, bp, err, sizeof(err)),
+              "opacity: invalid config #%zu rejected (%s)", i + 1, err);
+        config_arena_destroy(&ca);
+        unlink(bp);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1811,6 +2057,7 @@ int main(void) {
     test_review_regressions();
     test_quick_menu_config();
     test_keyboard_layouts();
+    test_opacity();
 
     printf("RESULT: %d passed, %d failed\n", n_pass, n_fail);
     return n_fail == 0 ? 0 : 1;

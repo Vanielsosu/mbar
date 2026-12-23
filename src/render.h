@@ -12,11 +12,28 @@
 #define RENDER_MODE_FIT     1
 #define RENDER_MODE_STRETCH 2
 
+#define OPACITY_UNSET (-1)
+
+static inline double opacity_to_alpha(int pct) {
+    if (pct <= 0) return 0.0;
+    if (pct >= 100) return 1.0;
+    return (double)pct / 100.0;
+}
+
 void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h,
                        double radius);
 void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
                int y, int max_w, int line_h, const char *color, bool center);
 bool parse_color(const char *str, double *r, double *g, double *b, double *a);
+/* Parse a colour string and, when bg_opacity is in 0..100, override any
+ * non-zero alpha channel with bg_opacity / 100.0. OPACITY_UNSET (< 0) leaves
+ * the colour's own alpha intact; fully transparent colours stay transparent. */
+bool parse_color_bg(const char *str, int bg_opacity,
+                    double *r, double *g, double *b, double *a);
+/* Draw a rounded background fill if `bg` is a valid colour with effective
+ * alpha > 0 after applying `bg_opacity`. */
+void draw_widget_bg(cairo_t *cr, const char *bg, int bg_opacity,
+                    int x, int y, int w, int h, int radius);
 
 /* Load an image file (PNG/JPEG/SVG via gdk-pixbuf) into a cairo ARGB32
  * surface of exactly target_w x target_h. Returns NULL on failure. */

@@ -44,6 +44,10 @@ void notify_tick(Notify *n, long long now_ms);
 void notify_set_callback(Notify *n, void (*cb)(void *ud), void *ud);
 
 int notify_count(Notify *n);
+/* Effective [notifications] limits after clamping (history 1..128,
+ * max_items 1..32). */
+int notify_history_limit(Notify *n);
+int notify_max_items(Notify *n);
 const Notification *notify_get(Notify *n, int idx);
 void notify_dismiss(Notify *n, int id);
 void notify_clear(Notify *n);

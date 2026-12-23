@@ -16,7 +16,6 @@
 #include "icon.h"
 #include "render.h"
 
-#define MAX_ITEMS 32
 
 /* Dynamic item array: grows on add_item(); count/cap live in TrayState. */
 void tray_set_icon_size(int size) { T.icon_want = size; }
@@ -84,22 +83,68 @@ static void emit_item_signal(const char *member, const char *service) {
 }
 
 /* Subscribe to per-item signals of one tray service so that
- * NewIcon/NewTitle/NewStatus/NewToolTip from that item reach us. */
-static void add_item_match_rule(const char *service) {
-    if (!T.conn || !service || !service[0]) return;
+ * NewIcon/NewTitle/NewStatus/NewToolTip from that item reach us. D-Bus match
+ * rules match the sender's unique connection name, never its well-known
+ * service name, so callers pass the resolved owner when known. */
+static void add_item_match_rule(const char *sender, const char *path) {
+    if (!T.conn || !sender || !sender[0]) return;
     DBusError derr;
     dbus_error_init(&derr);
-    char rule[320];
+    char rule[384];
     snprintf(rule, sizeof(rule),
              "type='signal',sender='%s',"
-             "interface='org.kde.StatusNotifierItem',"
-             "path='/StatusNotifierItem'", service);
+             "interface='org.kde.StatusNotifierItem',path='%s'",
+             sender, path && path[0] ? path : "/StatusNotifierItem");
     dbus_bus_add_match(T.conn, rule, &derr);
-    dbus_connection_flush(T.conn);
     dbus_error_free(&derr);
 }
 
-static void add_item(const char *service, const char *path) {
+/* Resolve the unique bus owner (:1.x) of a well-known SNI service name.
+ * Safe outside the D-Bus filter only; bounded so a dead peer cannot stall. */
+static bool service_owner_name(const char *name, char *out, size_t outlen) {
+    if (!T.conn || !name || !name[0] || name[0] == ':') {
+        if (outlen && name) snprintf(out, outlen, "%s", name ? name : "");
+        return out && out[0];
+    }
+    DBusMessage *msg = dbus_message_new_method_call(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus", "GetNameOwner");
+    if (!msg) return false;
+    dbus_message_append_args(msg, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage *reply = dbus_connection_send_with_reply_and_block(T.conn, msg,
+            TRAY_LIVENESS_TIMEOUT_MS, &err);
+    dbus_message_unref(msg);
+    bool ok = false;
+    if (reply) {
+        DBusMessageIter it;
+        if (dbus_message_iter_init(reply, &it) &&
+            dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {
+            const char *owner = NULL;
+            dbus_message_iter_get_basic(&it, &owner);
+            if (owner && owner[0] && strlen(owner) < outlen) {
+                snprintf(out, outlen, "%s", owner);
+                ok = true;
+            }
+        }
+        dbus_message_unref(reply);
+    }
+    dbus_error_free(&err);
+    return ok;
+}
+
+static void item_set_owner(TrayItem *it, const char *owner, bool add_rule) {
+    if (!it) return;
+    if (!owner) owner = "";
+    if (!strcmp(it->owner, owner)) return;
+    snprintf(it->owner, sizeof(it->owner), "%s", owner);
+    if (add_rule && T.observer && owner[0])
+        add_item_match_rule(owner, it->path);
+}
+
+static void add_item(const char *service, const char *path,
+                     const char *owner_hint) {
     if (!path || !path[0]) path = "/StatusNotifierItem";
     if (!service || !service[0] ||
         strlen(service) >= sizeof(T.items[0].service) ||
@@ -127,6 +172,18 @@ static void add_item(const char *service, const char *path) {
     snprintf(it->service, sizeof(it->service), "%s", service);
     snprintf(it->path, sizeof(it->path), "%s", path);
     it->path_form = (strcmp(path, "/StatusNotifierItem") != 0);
+    /* Signals carry the unique connection name, while items may register a
+     * well-known org.kde.StatusNotifierItem-* name; remember the owner so
+     * NewIcon/NewTitle/NewStatus/NewToolTip can be matched. */
+    if (owner_hint && owner_hint[0] == ':')
+        item_set_owner(it, owner_hint, false);
+    else if (service[0] == ':')
+        item_set_owner(it, service, false);
+    else if (!T.in_filter) {
+        char owner[256];
+        if (service_owner_name(service, owner, sizeof(owner)))
+            item_set_owner(it, owner, false);
+    }
     it->resolved = false;
     it->resolve_attempts = 0;
     /* Metadata is fetched lazily from tray_dispatch(): add_item() may run
@@ -137,7 +194,10 @@ static void add_item(const char *service, const char *path) {
     if (T.observer) {
         /* We are not the watcher: never emit watcher signals, just watch
          * the item's own signals instead. */
-        add_item_match_rule(service);
+        if (it->owner[0])
+            add_item_match_rule(it->owner, path);
+        else
+            add_item_match_rule(service, path);
     } else {
         emit_item_signal("StatusNotifierItemRegistered", service);
     }
@@ -176,9 +236,9 @@ static void add_sni_entry(const char *entry) {
         if (slen == 0 || slen >= sizeof(svc)) return;
         memcpy(svc, entry, slen);
         svc[slen] = '\0';
-        add_item(svc, slash);
+        add_item(svc, slash, NULL);
     } else {
-        add_item(entry, "/StatusNotifierItem");
+        add_item(entry, "/StatusNotifierItem", NULL);
     }
 }
 
@@ -196,15 +256,25 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
             const char *name = NULL, *old_owner = NULL, *new_owner = NULL;
             if (dbus_message_get_args(msg, NULL,
                     DBUS_TYPE_STRING, &name, DBUS_TYPE_STRING, &old_owner,
-                    DBUS_TYPE_STRING, &new_owner, DBUS_TYPE_INVALID) &&
-                name && !strcmp(name, "org.kde.StatusNotifierWatcher")) {
-                if (!new_owner || !new_owner[0]) {
-                    /* Watcher vanished: claim the name on the next dispatch
-                     * iteration (blocking calls are not allowed here). */
-                    if (T.observer) T.want_host = true;
-                } else if (!T.observer) {
-                    /* Somebody else owns the watcher now: stop acting as host. */
-                    T.want_observer = true;
+                    DBUS_TYPE_STRING, &new_owner, DBUS_TYPE_INVALID) && name) {
+                if (!strcmp(name, "org.kde.StatusNotifierWatcher")) {
+                    if (!new_owner || !new_owner[0]) {
+                        /* Watcher vanished: claim the name on the next dispatch
+                         * iteration (blocking calls are not allowed here). */
+                        if (T.observer) T.want_host = true;
+                    } else if (!T.observer) {
+                        /* Somebody else owns the watcher now: stop acting as host. */
+                        T.want_observer = true;
+                    }
+                } else {
+                    /* A well-known SNI service changed owner: drop the cached
+                     * unique name and resolve it on the next dispatch pass. */
+                    for (int i = 0; i < T.count; i++) {
+                        if (!strcmp(T.items[i].service, name)) {
+                            T.items[i].owner[0] = '\0';
+                            T.items[i].owner_retry_at = 0;
+                        }
+                    }
                 }
             }
             return DBUS_HANDLER_RESULT_HANDLED;
@@ -214,7 +284,8 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
                                  !strcmp(member, "NewStatus") ||
                                  !strcmp(member, "NewToolTip"))) {
             for (int i = 0; i < T.count; i++) {
-                if (!strcmp(T.items[i].service, sender)) {
+                if (!strcmp(T.items[i].service, sender) ||
+                    (T.items[i].owner[0] && !strcmp(T.items[i].owner, sender))) {
                     if (!strcmp(member, "NewIcon")) {
                         T.items[i].icon_name[0] = '\0';
                         item_invalidate_icon(&T.items[i]);
@@ -296,7 +367,7 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
         } else {
             snprintf(service, sizeof(service), "%s", sender ? sender : "");
         }
-        add_item(service, path);
+        add_item(service, path, sender);
         reply_empty(msg);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -342,7 +413,6 @@ static DBusHandlerResult tray_filter_inner(DBusConnection *conn, DBusMessage *ms
             dbus_message_iter_close_container(&it, &var);
         }
         dbus_connection_send(T.conn, reply, NULL);
-        dbus_connection_flush(T.conn);
         dbus_message_unref(reply);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -534,7 +604,6 @@ static void add_owner_match(void) {
         "interface='org.freedesktop.DBus',"
         "path='/org/freedesktop/DBus',member='NameOwnerChanged',"
         "arg0='org.kde.StatusNotifierWatcher'", &derr);
-    dbus_connection_flush(T.conn);
     dbus_error_free(&derr);
 }
 
@@ -581,7 +650,7 @@ static void observer_init(void) {
                      * to a StatusNotifierItem-* service name via ListNames. */
                     char *svc = find_untracked_sni_service();
                     if (svc) {
-                        add_item(svc, entry);
+                        add_item(svc, entry, NULL);
                         free(svc);
                     } else {
                         tray_dbg("observer: no service for path item %s\n",
@@ -608,7 +677,7 @@ static void scan_bus_items(void) {
     char **names = list_sni_services(&n);
     for (int i = 0; i < n; i++) {
         if (find_item_by_service(names[i]) >= 0) continue;
-        add_item(names[i], "/StatusNotifierItem");
+        add_item(names[i], "/StatusNotifierItem", NULL);
     }
     for (int i = 0; i < n; i++) free(names[i]);
     free(names);
@@ -638,7 +707,6 @@ static bool become_host(void) {
     dbus_bus_add_match(T.conn,
         "type='signal',interface='org.kde.StatusNotifierWatcher'", NULL);
     add_owner_match();
-    dbus_connection_flush(T.conn);
     T.observer = false;
     T.want_host = false;
     tray_dbg("host: claimed StatusNotifierWatcher");
@@ -718,7 +786,6 @@ struct DBusConnection *tray_connection(void) {
 void tray_dispatch(void) {
     if (!T.conn) return;
     dbus_connection_read_write_dispatch(T.conn, 0);
-    dbus_connection_flush(T.conn);
 
     if (T.want_observer && !T.observer) {
         T.want_observer = false;
@@ -738,6 +805,19 @@ void tray_dispatch(void) {
     if (now >= T.next_liveness_at) {
         T.next_liveness_at = now + TRAY_LIVENESS_INTERVAL_MS;
         sweep_dead_items();
+    }
+    /* Items registered from inside the D-Bus filter cannot do blocking
+     * GetNameOwner calls there; resolve their unique owner here so item
+     * signals (NewIcon/NewTitle/NewStatus/NewToolTip) match again. */
+    for (int i = 0; i < T.count; i++) {
+        TrayItem *it = &T.items[i];
+        if (it->owner[0] || it->service[0] == ':' || now < it->owner_retry_at)
+            continue;
+        char owner[256];
+        if (service_owner_name(it->service, owner, sizeof(owner)))
+            item_set_owner(it, owner, true);
+        else
+            it->owner_retry_at = now + 2000;
     }
     retry_pending_meta();
 }
@@ -794,7 +874,6 @@ static void item_call(int idx, const char *method) {
     dbus_message_append_args(msg, DBUS_TYPE_INT32, &x, DBUS_TYPE_INT32, &y,
                              DBUS_TYPE_INVALID);
     dbus_connection_send(T.conn, msg, NULL);
-    dbus_connection_flush(T.conn);
     dbus_message_unref(msg);
 }
 

@@ -36,7 +36,19 @@ other sides are not filled in automatically. An empty side is valid.
 
 ## Built-in widgets
 
-Uniform options such as `padding` and `fg` are listed per widget below because
+Every built-in widget (and every Lua widget) accepts these shared transparency
+options in its `[widget.<type>]` / `[widget.lua.<name>]` section (integer
+percentages `0`..`100`; see
+[Transparency](Configuration.md#transparency-opacity-and-bg_opacity)):
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `opacity` | int | `100` | whole-widget opacity (`0`..`100`, fades text, icons and background together) |
+| `bg_opacity` | int | inherits `[general] bg_opacity` | background/pill opacity (`0`..`100`); overrides non-zero alpha of widget fills |
+| `dropdown_opacity` | int | inherits bar/general `dropdown_opacity` | whole-element opacity (`0`..`100`) for this widget's drop-down |
+| `dropdown_bg_opacity` | int | inherits bar/general `dropdown_bg_opacity` | background opacity (`0`..`100`) for this widget's drop-down |
+
+Other options such as `padding` and `fg` are listed per widget below because
 they are read individually by each widget; there is no shared `[widget]`
 section.
 
@@ -99,15 +111,18 @@ switches to that tag and focuses the window.
 
 ### tray
 
-StatusNotifierItem host — see [Tray](Tray.md). `[widget.tray]` accepts only:
+StatusNotifierItem host — see [Tray](Tray.md). `[widget.tray]` accepts:
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `padding` | int | `6` | horizontal padding, px |
 | `spacing` | int | `8` | gap between icons, px |
+| `radius` | int | `4` | background corner radius, px |
+| `bg` | colour | `""` | optional background fill behind the tray |
 | `icon_size` | int | `16` | preferred icon edge in px; values below 16 are raised to 16, icons are scaled and centred |
 
-There are no tray preview options.
+Also accepts the shared transparency options (`opacity`, `bg_opacity`,
+`dropdown_opacity`, `dropdown_bg_opacity`). There are no tray preview options.
 
 ### clock
 
@@ -115,8 +130,10 @@ There are no tray preview options.
 |---|---|---|---|
 | `format` | string | `%H:%M` | `strftime` format |
 | `padding` | int | `10` | horizontal padding, px |
+| `radius` | int | `4` | background corner radius, px |
 | `monday_first` | bool | `false` | first calendar week column is Monday |
 | `fg` | colour | `#d4d4d4` | text colour |
+| `bg` | colour | `""` | optional background fill |
 
 ### date
 
@@ -124,7 +141,9 @@ There are no tray preview options.
 |---|---|---|---|
 | `format` | string | `%a %d %b` | `strftime` format |
 | `padding` | int | `10` | horizontal padding, px |
+| `radius` | int | `4` | background corner radius, px |
 | `fg` | colour | `#d4d4d4` | text colour |
+| `bg` | colour | `""` | optional background fill |
 | `monday_first` | bool | `false` | first calendar week column is Monday |
 
 ### keyboard
@@ -145,7 +164,7 @@ There are no tray preview options.
 | `bg` | colour | `""` | background fill; empty or fully transparent = no background |
 | `interval_ms` | int | `500` | fallback poll interval in ms (clamped >= 100); only used while the `watch keyboardlayout` stream is unavailable |
 | `layouts` | string | `""` | comma-separated layout list for click/scroll cycling and the drop-down (e.g. `"us,ru"` or `"English (US),Russian"`); empty = read the last `xkb_rules_layout` / `xkb_rules_variant` pair from MangoWM's config (up to 16 entries) |
-| `mango_config` | string | `$XDG_CONFIG_HOME/mango/config.conf` (else `~/.config/mango/config.conf`) | MangoWM config path to read `xkb_rules_layout` from; `~` expands to `$HOME` |
+| `mango_config` | string | `$XDG_CONFIG_HOME/mango/config.conf` (else `~/.config/mango/config.conf`) | MangoWM config path to read `xkb_rules_layout` from (follows `source` / `source_optional` includes and globs); `~` expands to `$HOME` |
 
 ### caffeine
 
@@ -174,7 +193,9 @@ There are no tray preview options.
 | `interval` | int | `900` | refresh interval in seconds (clamped >= 60) |
 | `unit` | string | `C` | unit suffix appended to the displayed temperature; it does not convert the fetched numbers |
 | `padding` | int | `10` | horizontal padding, px |
+| `radius` | int | `4` | background corner radius, px |
 | `fg` | colour | `#d4d4d4` | text colour |
+| `bg` | colour | `""` | optional background fill |
 
 The widget hides itself while no data is available and needs `curl`.
 
@@ -185,7 +206,9 @@ The widget hides itself while no data is available and needs `curl`.
 | `show` | string | `cpu,ram,gpu,vram,temp` | items to display; each token is substring-matched against `cpu`, `ram`, `gpu`, `vram`, `temp` and drawn in that fixed order (a token containing `vram` also contains `ram`) |
 | `dd_columns` | int | `0` | drop-down core columns: `0` = auto (1 for up to 16 cores, 2 up to 32, 3 above), `1`..`4` fixed (clamped) |
 | `padding` | int | `10` | horizontal padding, px |
+| `radius` | int | `4` | background corner radius, px |
 | `fg` | colour | `#d4d4d4` | text colour |
+| `bg` | colour | `""` | optional background fill |
 | `label_cpu` | string | `C` | prefix before the CPU percentage |
 | `label_ram` | string | `M` | prefix before the RAM percentage |
 | `label_gpu` | string | `G` | prefix before the GPU percentage |
@@ -199,10 +222,12 @@ Bell icon with an unread counter — see [Notifications](Notifications.md).
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `padding` | int | `6` | horizontal padding, px |
+| `radius` | int | `4` | background corner radius, px |
 | `icon_size` | int | `16` | icon edge in px (clamped 8..64) |
 | `spacing` | int | `3` | gap between the bell and the counter, px |
 | `icon` | string | `[notifications] icon`, else `bell` | icon file name from `icons-path`; empty value falls back |
 | `fg` | colour | `#ffffff` | bell colour while there are unread notifications |
+| `bg` | colour | `""` | optional background fill |
 | `muted_fg` | colour | `#a0a0a0` | bell colour when everything is read |
 | `badge_fg` | colour | `#e06c75` | unread counter colour |
 
@@ -219,12 +244,17 @@ options for every Lua widget:
 |---|---|---|---|
 | `padding` | int | `10` | horizontal padding, px |
 | `fg` | colour | `#d4d4d4` | text colour |
+| `bg` | colour | `""` | optional static background pill fill (overridden when `M.text()` returns a `{ bg = ... }` table) |
 | `icon_size` | int | `16` | icon edge in px (clamped 8..64) |
 | `spacing` | int | `4` | gap between icon and text, px (clamped >= 0) |
-| `bg_radius` | int | `4` | corner radius of the dynamic background pill (0..32) |
-| `bg_margin_x` | int | `0` | horizontal inset of the dynamic background pill (0..32) |
-| `bg_margin_y` | int | `0` | vertical inset of the dynamic background pill (0..32) |
+| `bg_radius` | int | `4` | corner radius of the background pill (0..32) |
+| `bg_margin_x` | int | `0` | horizontal inset of the background pill (0..32) |
+| `bg_margin_y` | int | `0` | vertical inset of the background pill (0..32) |
 | `hover_bg` | colour | `#ffffff1a` | fill of a clickable drop-down row under the pointer |
+| `opacity` | int | `100` | whole-widget opacity (`0`..`100`) |
+| `bg_opacity` | int | inherits `[general] bg_opacity` | background pill opacity (`0`..`100`) |
+| `dropdown_opacity` | int | inherits bar/general `dropdown_opacity` | whole drop-down opacity (`0`..`100`) |
+| `dropdown_bg_opacity` | int | inherits bar/general `dropdown_bg_opacity` | drop-down background opacity (`0`..`100`) |
 
 A module may ignore some of the shared options (noted below); the full module
 contract, `M.icon()`, dynamic `M.text()` tables and drop-down rows are on

@@ -1,4 +1,4 @@
-# mbar 0.8.3 configuration — a minimal example.
+# mbar 0.8.4 configuration — a minimal example.
 #
 # Copy this file to ~/.config/mbar/config.toml and edit it. This example
 # shows a top bar with tag list, taskbar, date, clock and tray, plus

@@ -179,7 +179,8 @@ static void tb_draw_button(Widget *w, cairo_t *cr, int bx, int by, int bw,
     int dh = rect_h - 2 * d->pill_margin_y;
     if (dh < 4) dh = 4;
     int dy = by + d->pill_margin_y;
-    if (parse_color(bg, &r, &g, &b, &a)) {
+    if (parse_color_bg(bg, widget_eff_bg_opacity(w), &r, &g, &b, &a) &&
+        a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
         cairo_fill(cr);
@@ -377,7 +378,8 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
     double r, g, b, a;
 
     /* Background. */
-    if (parse_color("#1d1a16f5", &r, &g, &b, &a)) {
+    if (parse_color_bg("#1d1a16f5", bar_dd_bg_opacity(bar, w),
+                       &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, 0, 0, width, height, 6);
         cairo_fill(cr);
@@ -407,8 +409,6 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
             cairo_paint(cr);
             cairo_restore(cr);
         }
-    } else if (c && !compact) {
-        /* Defensive: draw() ran without a cached preview. */
     }
 
     int ty;
@@ -418,13 +418,7 @@ static void tb_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
         double iw = icon ? cairo_image_surface_get_width(icon) : 0;
         double ih = icon ? cairo_image_surface_get_height(icon) : 0;
         if (icon && iw > 0 && ih > 0) {
-            int isz = 32;
-            cairo_save(cr);
-            cairo_translate(cr, px, py);
-            cairo_scale(cr, isz / iw, isz / ih);
-            cairo_set_source_surface(cr, icon, 0, 0);
-            cairo_paint(cr);
-            cairo_restore(cr);
+            render_icon_fit(cr, icon, px, py, 32, 32);
         }
         ty = py + 44;
     } else {

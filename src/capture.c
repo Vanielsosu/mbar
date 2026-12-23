@@ -88,56 +88,38 @@ cairo_surface_t *capture_region(int32_t x, int32_t y, int32_t w, int32_t h,
     char geom[64];
     snprintf(geom, sizeof(geom), "%d,%d %dx%d", x, y, w, h);
 
-    /* The panel ignores SIGCHLD (children are auto-reaped), which would make
-     * waitpid() below fail with ECHILD.  Temporarily restore the default
-     * disposition so this helper can wait for grim, then put it back. */
-    struct sigaction old_chld, dfl_chld;
-    memset(&dfl_chld, 0, sizeof(dfl_chld));
-    dfl_chld.sa_handler = SIG_DFL;
-    sigemptyset(&dfl_chld.sa_mask);
-    sigaction(SIGCHLD, NULL, &old_chld);
-    sigaction(SIGCHLD, &dfl_chld, NULL);
-
+    /* The panel sets SIGCHLD to SIG_IGN, so children are reaped automatically
+     * and waitpid() would fail with ECHILD.  Do not flip the global SIGCHLD
+     * disposition here (that would leak zombies of other children); instead
+     * poll until grim disappears from the process table, then validate the
+     * PNG it wrote. */
     pid_t pid = fork();
     if (pid < 0) {
         unlink(path);
-        sigaction(SIGCHLD, &old_chld, NULL);
         return NULL;
     }
     if (pid == 0) {
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
+        signal(SIGCHLD, SIG_DFL);
         execl(g_grim, "grim", "-g", geom, "-t", "png", path, (char *)NULL);
         _exit(127);
     }
-    int status = 0;
     bool done = false;
     long long deadline = now_ms() + timeout_ms;
     while (!done) {
-        pid_t r = waitpid(pid, &status, WNOHANG);
-        if (r == pid) {
+        if (kill(pid, 0) < 0 && errno == ESRCH) {
             done = true;
-        } else if (r < 0) {
-            if (errno == EINTR) continue;
-            CAP_DBG("waitpid failed r=%d errno=%d (%s)", (int)r, errno,
-                    strerror(errno));
-            kill(pid, SIGKILL);
-            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-            break;
         } else if (now_ms() >= deadline) {
             kill(pid, SIGKILL);
-            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
             unlink(path);
-            sigaction(SIGCHLD, &old_chld, NULL);
+            CAP_DBG("grim timed out after %d ms", timeout_ms);
             return NULL;
         } else {
             struct timespec ts = { .tv_sec = 0, .tv_nsec = 5 * 1000000 };
             nanosleep(&ts, NULL);
         }
-    }
-    sigaction(SIGCHLD, &old_chld, NULL);
-    if (!done || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        CAP_DBG("grim failed (done=%d status=0x%x path=%s)", done, status, path);
-        unlink(path);
-        return NULL;
     }
     cairo_surface_t *png = cairo_image_surface_create_from_png(path);
     CAP_DBG("grim ok path=%s png_status=%d", path,

@@ -124,6 +124,31 @@ static int parse_int(const char *v) {
     return v ? atoi(v) : 0;
 }
 
+/* Parse an opacity percentage (0..100, optional trailing '%').
+ * Returns -2 for non-numeric or malformed input so config_validate() flags it. */
+static int parse_opacity(const char *v) {
+    if (!v) return -2;
+    while (*v && isspace((unsigned char)*v)) v++;
+    if (!*v) return -2;
+    char *end = NULL;
+    long n = strtol(v, &end, 10);
+    if (end == v) return -2;
+    while (*end && isspace((unsigned char)*end)) end++;
+    if (*end == '%') {
+        end++;
+        while (*end && isspace((unsigned char)*end)) end++;
+    }
+    if (*end != '\0') return -2;
+    if (n < -1000) return -1000;
+    if (n > 1000) return 1000;
+    return (int)n;
+}
+
+static bool opacity_valid(int v, bool allow_unset) {
+    if (allow_unset && v == OPACITY_UNSET) return true;
+    return v >= 0 && v <= 100;
+}
+
 /* ------------------------------------------------------------------ */
 /* Defaults                                                            */
 /* ------------------------------------------------------------------ */
@@ -154,6 +179,10 @@ static void bar_defaults(BarCfg *b, int idx) {
     set_str(b->border_color, sizeof(b->border_color), "#ffffff20");
     b->border_width = 1;
     b->rotate = true;
+    b->opacity = OPACITY_UNSET;
+    b->bg_opacity = OPACITY_UNSET;
+    b->dropdown_opacity = OPACITY_UNSET;
+    b->dropdown_bg_opacity = OPACITY_UNSET;
     (void)idx;
 }
 
@@ -165,6 +194,10 @@ static void config_defaults(Config *cfg) {
     cfg->refresh_interval_ms = 1000;
     cfg->autohide = false;
     cfg->hide_delay_ms = 600;
+    cfg->opacity = 100;
+    cfg->bg_opacity = OPACITY_UNSET;
+    cfg->dropdown_opacity = OPACITY_UNSET;
+    cfg->dropdown_bg_opacity = OPACITY_UNSET;
 
     cfg->wallpaper.enabled = false;
     cfg->wallpaper.interval_sec = 300;
@@ -184,6 +217,11 @@ static void config_defaults(Config *cfg) {
     cfg->toast.margin = 8;
     cfg->toast.width = 360;
     cfg->toast.max_visible = 4;
+    cfg->toast.opacity = OPACITY_UNSET;
+    cfg->toast.bg_opacity = OPACITY_UNSET;
+
+    cfg->quick_menu.opacity = OPACITY_UNSET;
+    cfg->quick_menu.bg_opacity = OPACITY_UNSET;
 
     /* [lua]: empty = default ($XDG_CONFIG_HOME or $HOME + mbar/widgets),
      * resolved at load time in config_load(). */
@@ -297,6 +335,10 @@ static void general_set(Config *cfg, const char *key, const char *val) {
     else if (strcmp(key, "refresh_interval_ms") == 0) cfg->refresh_interval_ms = parse_int(val);
     else if (strcmp(key, "autohide") == 0) cfg->autohide = parse_bool(val);
     else if (strcmp(key, "hide_delay_ms") == 0) cfg->hide_delay_ms = parse_int(val);
+    else if (strcmp(key, "opacity") == 0) cfg->opacity = parse_opacity(val);
+    else if (strcmp(key, "bg_opacity") == 0) cfg->bg_opacity = parse_opacity(val);
+    else if (strcmp(key, "dropdown_opacity") == 0) cfg->dropdown_opacity = parse_opacity(val);
+    else if (strcmp(key, "dropdown_bg_opacity") == 0) cfg->dropdown_bg_opacity = parse_opacity(val);
     else if (strcmp(key, "theme") == 0) {
         if (!strcmp(val, "none") || !strcmp(val, "auto") ||
             !strcmp(val, "gtk") || !strcmp(val, "qt"))
@@ -344,6 +386,10 @@ static void bar_set(Arena *a, BarCfg *b, const char *section, const char *key, c
         b->border_width = w;
     }
     else if (strcmp(key, "rotate") == 0) b->rotate = parse_bool(val);
+    else if (strcmp(key, "opacity") == 0) b->opacity = parse_opacity(val);
+    else if (strcmp(key, "bg_opacity") == 0) b->bg_opacity = parse_opacity(val);
+    else if (strcmp(key, "dropdown_opacity") == 0) b->dropdown_opacity = parse_opacity(val);
+    else if (strcmp(key, "dropdown_bg_opacity") == 0) b->dropdown_bg_opacity = parse_opacity(val);
     else warn_ignored(section, key);
 }
 
@@ -385,6 +431,8 @@ static void toast_set(Config *cfg, const char *key, const char *val) {
     else if (strcmp(key, "margin") == 0) cfg->toast.margin = parse_int(val);
     else if (strcmp(key, "width") == 0) cfg->toast.width = parse_int(val);
     else if (strcmp(key, "max_visible") == 0) cfg->toast.max_visible = parse_int(val);
+    else if (strcmp(key, "opacity") == 0) cfg->toast.opacity = parse_opacity(val);
+    else if (strcmp(key, "bg_opacity") == 0) cfg->toast.bg_opacity = parse_opacity(val);
     else warn_ignored("toast", key);
 }
 
@@ -397,6 +445,8 @@ static void quick_menu_set(Arena *a, Config *cfg, const char *key, const char *v
     if (strcmp(key, "items") == 0)
         parse_string_array(a, val, &cfg->quick_menu.items,
                            &cfg->quick_menu.nitems, &cfg->quick_menu.items_cap);
+    else if (strcmp(key, "opacity") == 0) cfg->quick_menu.opacity = parse_opacity(val);
+    else if (strcmp(key, "bg_opacity") == 0) cfg->quick_menu.bg_opacity = parse_opacity(val);
     else
         warn_ignored("quick_menu", key);
 }
@@ -507,7 +557,8 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
         if (*s == '[') {
             char *end = strchr(s, ']');
             if (!end) {
-                snprintf(err, errlen, "line %d: missing ']'", lineno);
+                if (err && errlen > 0)
+                    snprintf(err, errlen, "line %d: missing ']'", lineno);
                 ok = false;
                 break;
             }
@@ -518,7 +569,8 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
 
         char *eq = strchr(s, '=');
         if (!eq) {
-            snprintf(err, errlen, "line %d: expected key = value", lineno);
+            if (err && errlen > 0)
+                    snprintf(err, errlen, "line %d: expected key = value", lineno);
             ok = false;
             break;
         }
@@ -532,7 +584,8 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
         unquote(val, vbuf, sizeof(vbuf));
         val = vbuf;
         if (!*key) {
-            snprintf(err, errlen, "line %d: empty key", lineno);
+            if (err && errlen > 0)
+                    snprintf(err, errlen, "line %d: empty key", lineno);
             ok = false;
             break;
         }
@@ -609,7 +662,7 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
      * and build the default layout when no bar sections exist at all. */
     if (cfg->nbar == 0) {
         if (!bar_slot(a, cfg, 0)) {
-            snprintf(err, errlen, "out of memory");
+            if (err && errlen > 0) snprintf(err, errlen, "out of memory");
             config_arena_reset(ca);
             return false;
         }
@@ -644,65 +697,79 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
 /* ------------------------------------------------------------------ */
 
 bool config_validate(const Config *cfg, char *err, size_t errlen) {
+#define VFAIL(...) do { \
+        if (err && errlen > 0) snprintf(err, errlen, __VA_ARGS__); \
+        return false; \
+    } while (0)
     if (!cfg->font[0]) {
-        snprintf(err, errlen, "[general] font must not be empty");
-        return false;
+        VFAIL("[general] font must not be empty");
     }
     if (cfg->refresh_interval_ms < 100) {
-        snprintf(err, errlen, "[general] refresh_interval_ms must be >= 100");
-        return false;
+        VFAIL("[general] refresh_interval_ms must be >= 100");
+    }
+    if (!opacity_valid(cfg->opacity, false)) {
+        VFAIL("[general] opacity must be 0..100");
+    }
+    if (!opacity_valid(cfg->bg_opacity, true)) {
+        VFAIL("[general] bg_opacity must be 0..100");
+    }
+    if (!opacity_valid(cfg->dropdown_opacity, true)) {
+        VFAIL("[general] dropdown_opacity must be 0..100");
+    }
+    if (!opacity_valid(cfg->dropdown_bg_opacity, true)) {
+        VFAIL("[general] dropdown_bg_opacity must be 0..100");
     }
     if (cfg->nbar < 1) {
-        snprintf(err, errlen, "need at least 1 bar, got %d", cfg->nbar);
-        return false;
+        VFAIL("need at least 1 bar, got %d", cfg->nbar);
     }
     for (int i = 0; i < cfg->nbar; i++) {
         const BarCfg *b = &cfg->bars[i];
         if (b->height < 8 || b->height > 512) {
-            snprintf(err, errlen, "[bar-%d] height must be 8..512", i + 1);
-            return false;
+            VFAIL("[bar-%d] height must be 8..512", i + 1);
         }
         if (b->width != 0 && (b->width < 8 || b->width > 512)) {
-            snprintf(err, errlen, "[bar-%d] width must be 8..512", i + 1);
-            return false;
+            VFAIL("[bar-%d] width must be 8..512", i + 1);
         }
         if (strcmp(b->position, "top") && strcmp(b->position, "bottom") &&
             strcmp(b->position, "left") && strcmp(b->position, "right")) {
-            snprintf(err, errlen, "[bar-%d] position must be top|bottom|left|right", i + 1);
-            return false;
+            VFAIL("[bar-%d] position must be top|bottom|left|right", i + 1);
         }
         if (strcmp(b->layer, "top") && strcmp(b->layer, "bottom") &&
             strcmp(b->layer, "overlay") && strcmp(b->layer, "background")) {
-            snprintf(err, errlen, "[bar-%d] layer must be top|bottom|overlay", i + 1);
-            return false;
+            VFAIL("[bar-%d] layer must be top|bottom|overlay|background", i + 1);
         }
         if (b->padding < 0 || b->padding > 64 || b->spacing < 0 || b->spacing > 64) {
-            snprintf(err, errlen, "[bar-%d] padding/spacing out of range", i + 1);
-            return false;
+            VFAIL("[bar-%d] padding/spacing out of range", i + 1);
         }
         if (b->hover_radius < 0 || b->hover_radius > 64) {
-            snprintf(err, errlen, "[bar-%d] hover_radius must be 0..64", i + 1);
-            return false;
+            VFAIL("[bar-%d] hover_radius must be 0..64", i + 1);
         }
         if (b->hover_margin_x < 0 || b->hover_margin_x > 32) {
-            snprintf(err, errlen, "[bar-%d] hover_margin_x must be 0..32", i + 1);
-            return false;
+            VFAIL("[bar-%d] hover_margin_x must be 0..32", i + 1);
         }
         if (b->hover_margin_y < 0 || b->hover_margin_y > 32) {
-            snprintf(err, errlen, "[bar-%d] hover_margin_y must be 0..32", i + 1);
-            return false;
+            VFAIL("[bar-%d] hover_margin_y must be 0..32", i + 1);
         }
         if (b->pill_margin_x < 0 || b->pill_margin_x > 32) {
-            snprintf(err, errlen, "[bar-%d] pill_margin_x must be 0..32", i + 1);
-            return false;
+            VFAIL("[bar-%d] pill_margin_x must be 0..32", i + 1);
         }
         if (b->pill_margin_y < 0 || b->pill_margin_y > 32) {
-            snprintf(err, errlen, "[bar-%d] pill_margin_y must be 0..32", i + 1);
-            return false;
+            VFAIL("[bar-%d] pill_margin_y must be 0..32", i + 1);
         }
         if (b->border_width < 1 || b->border_width > 8) {
-            snprintf(err, errlen, "[bar-%d] border_width must be 1..8", i + 1);
-            return false;
+            VFAIL("[bar-%d] border_width must be 1..8", i + 1);
+        }
+        if (!opacity_valid(b->opacity, true)) {
+            VFAIL("[bar-%d] opacity must be 0..100", i + 1);
+        }
+        if (!opacity_valid(b->bg_opacity, true)) {
+            VFAIL("[bar-%d] bg_opacity must be 0..100", i + 1);
+        }
+        if (!opacity_valid(b->dropdown_opacity, true)) {
+            VFAIL("[bar-%d] dropdown_opacity must be 0..100", i + 1);
+        }
+        if (!opacity_valid(b->dropdown_bg_opacity, true)) {
+            VFAIL("[bar-%d] dropdown_bg_opacity must be 0..100", i + 1);
         }
     }
     if (strcmp(cfg->wallpaper.effect, "fade") &&
@@ -710,23 +777,19 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
         strcmp(cfg->wallpaper.effect, "slide-up") &&
         strcmp(cfg->wallpaper.effect, "wipe") &&
         strcmp(cfg->wallpaper.effect, "none")) {
-        snprintf(err, errlen, "[wallpaper] effect must be fade|slide-left|slide-up|wipe|none");
-        return false;
+        VFAIL("[wallpaper] effect must be fade|slide-left|slide-up|wipe|none");
     }
     if (strcmp(cfg->wallpaper.mode, "fill") &&
         strcmp(cfg->wallpaper.mode, "fit") &&
         strcmp(cfg->wallpaper.mode, "stretch")) {
-        snprintf(err, errlen, "[wallpaper] mode must be fill|fit|stretch");
-        return false;
+        VFAIL("[wallpaper] mode must be fill|fit|stretch");
     }
     if (strcmp(cfg->wallpaper.order, "shuffle") &&
         strcmp(cfg->wallpaper.order, "sequential")) {
-        snprintf(err, errlen, "[wallpaper] order must be shuffle|sequential");
-        return false;
+        VFAIL("[wallpaper] order must be shuffle|sequential");
     }
     if (cfg->wallpaper.animation_ms < 0 || cfg->wallpaper.animation_ms > 10000) {
-        snprintf(err, errlen, "[wallpaper] animation_ms must be 0..10000");
-        return false;
+        VFAIL("[wallpaper] animation_ms must be 0..10000");
     }
     if (strcmp(cfg->toast.position, "top-left") &&
         strcmp(cfg->toast.position, "top-center") &&
@@ -734,24 +797,38 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
         strcmp(cfg->toast.position, "bottom-left") &&
         strcmp(cfg->toast.position, "bottom-center") &&
         strcmp(cfg->toast.position, "bottom-right")) {
-        snprintf(err, errlen,
-                 "[toast] position must be top-left|top-center|top-right|"
+        VFAIL("[toast] position must be top-left|top-center|top-right|"
                  "bottom-left|bottom-center|bottom-right");
-        return false;
     }
     if (cfg->toast.margin < 0 || cfg->toast.margin > 128) {
-        snprintf(err, errlen, "[toast] margin must be 0..128");
-        return false;
+        VFAIL("[toast] margin must be 0..128");
     }
     if (cfg->toast.width < 160 || cfg->toast.width > 800) {
-        snprintf(err, errlen, "[toast] width must be 160..800");
-        return false;
+        VFAIL("[toast] width must be 160..800");
     }
     if (cfg->toast.max_visible < 1 || cfg->toast.max_visible > 8) {
-        snprintf(err, errlen, "[toast] max_visible must be 1..8");
-        return false;
+        VFAIL("[toast] max_visible must be 1..8");
+    }
+    if (!opacity_valid(cfg->toast.opacity, true)) {
+        VFAIL("[toast] opacity must be 0..100");
+    }
+    if (!opacity_valid(cfg->toast.bg_opacity, true)) {
+        VFAIL("[toast] bg_opacity must be 0..100");
+    }
+    if (!opacity_valid(cfg->quick_menu.opacity, true)) {
+        VFAIL("[quick_menu] opacity must be 0..100");
+    }
+    if (!opacity_valid(cfg->quick_menu.bg_opacity, true)) {
+        VFAIL("[quick_menu] bg_opacity must be 0..100");
+    }
+    if (cfg->notifications.history < 1 || cfg->notifications.history > 128) {
+        VFAIL("[notifications] history must be 1..128");
+    }
+    if (cfg->notifications.max_items < 1 || cfg->notifications.max_items > 32) {
+        VFAIL("[notifications] max_items must be 1..32");
     }
     return true;
+#undef VFAIL
 }
 
 /* ------------------------------------------------------------------ */
@@ -786,6 +863,9 @@ static bool bar_diff(const BarCfg *a, const BarCfg *b) {
     if (strcmp(a->border_color, b->border_color) != 0) return true;
     if (a->border_width != b->border_width) return true;
     if (a->rotate != b->rotate) return true;
+    if (a->opacity != b->opacity || a->bg_opacity != b->bg_opacity ||
+        a->dropdown_opacity != b->dropdown_opacity ||
+        a->dropdown_bg_opacity != b->dropdown_bg_opacity) return true;
     if (list_diff(a->left, a->nleft, b->left, b->nleft)) return true;
     if (list_diff(a->center, a->ncenter, b->center, b->ncenter)) return true;
     if (list_diff(a->right, a->nright, b->right, b->nright)) return true;
@@ -845,6 +925,7 @@ static bool toast_diff(const ToastCfg *a, const ToastCfg *b) {
     if (strcmp(a->monitor, b->monitor) != 0) return true;
     if (a->margin != b->margin || a->width != b->width) return true;
     if (a->max_visible != b->max_visible) return true;
+    if (a->opacity != b->opacity || a->bg_opacity != b->bg_opacity) return true;
     return false;
 }
 
@@ -864,7 +945,11 @@ unsigned config_diff(const Config *oldcfg, const Config *newcfg) {
         strcmp(oldcfg->font_icon, newcfg->font_icon) != 0 ||
         oldcfg->refresh_interval_ms != newcfg->refresh_interval_ms ||
         oldcfg->autohide != newcfg->autohide ||
-        oldcfg->hide_delay_ms != newcfg->hide_delay_ms)
+        oldcfg->hide_delay_ms != newcfg->hide_delay_ms ||
+        oldcfg->opacity != newcfg->opacity ||
+        oldcfg->bg_opacity != newcfg->bg_opacity ||
+        oldcfg->dropdown_opacity != newcfg->dropdown_opacity ||
+        oldcfg->dropdown_bg_opacity != newcfg->dropdown_bg_opacity)
         d |= CONFIG_DIFF_GENERAL;
     if (strcmp(oldcfg->theme, newcfg->theme) != 0 ||
         strcmp(oldcfg->icons_path, newcfg->icons_path) != 0)
@@ -889,7 +974,9 @@ unsigned config_diff(const Config *oldcfg, const Config *newcfg) {
     if (notifications_diff(&oldcfg->notifications, &newcfg->notifications))
         d |= CONFIG_DIFF_NOTIFICATIONS;
     if (list_diff(oldcfg->quick_menu.items, oldcfg->quick_menu.nitems,
-                  newcfg->quick_menu.items, newcfg->quick_menu.nitems))
+                  newcfg->quick_menu.items, newcfg->quick_menu.nitems) ||
+        oldcfg->quick_menu.opacity != newcfg->quick_menu.opacity ||
+        oldcfg->quick_menu.bg_opacity != newcfg->quick_menu.bg_opacity)
         d |= CONFIG_DIFF_QUICK_MENU;
     return d;
 }
@@ -913,6 +1000,16 @@ const char *config_widget_opt(const Config *cfg, const char *type, const char *k
 int config_widget_int(const Config *cfg, const char *type, const char *key, int dflt) {
     const char *v = config_widget_opt(cfg, type, key);
     return v ? atoi(v) : dflt;
+}
+
+int config_widget_opacity(const Config *cfg, const char *type, const char *key, int dflt) {
+    const char *v = config_widget_opt(cfg, type, key);
+    if (!v || !v[0]) return dflt;
+    int n = parse_opacity(v);
+    if (n == -2) return dflt;
+    if (n < 0) return 0;
+    if (n > 100) return 100;
+    return n;
 }
 
 bool config_widget_bool(const Config *cfg, const char *type, const char *key, bool dflt) {

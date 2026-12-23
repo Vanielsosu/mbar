@@ -93,6 +93,7 @@ struct LuaWidgetData {
     LuaWidgetCtx ctx;   /* upvalue object for this widget's closures */
     int tick_ms;
     char fg[32];
+    char bg[32];        /* optional static [widget.lua.<name>] bg */
     char fg_style[32];  /* dynamic [widget.lua.<name>] fg from M.text() table */
     char bg_style[32];  /* dynamic bg from M.text() table (pill fill) */
     int bg_radius;      /* pill corner radius for dynamic bg */

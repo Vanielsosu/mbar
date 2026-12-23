@@ -73,6 +73,8 @@ struct Wl {
     WlOutputInfo outputs[MAX_OUTPUTS];
     uint32_t output_names[MAX_OUTPUTS];
     int noutputs;
+    void (*outputs_cb)(void *ud);
+    void *outputs_ud;
 
     struct WlSurface *surfaces;
     struct WlSurface *pointer_surface;
@@ -108,6 +110,8 @@ static void out_done(void *data, struct wl_output *o) {
     (void)o;
     WlOutputInfo *oi = data;
     oi->done = true;
+    if (oi->owner && oi->owner->outputs_cb)
+        oi->owner->outputs_cb(oi->owner->outputs_ud);
 }
 
 static void out_scale(void *data, struct wl_output *o, int32_t factor) {
@@ -193,10 +197,12 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         WlOutputInfo *oi = &wl->outputs[idx];
         memset(oi, 0, sizeof(*oi));
         oi->scale = 1;
+        oi->owner = wl;
         wl->output_names[idx] = name;
         oi->output = wl_registry_bind(reg, name, &wl_output_interface,
                                       version < 4 ? version : 4);
         wl_output_add_listener(oi->output, &output_listener, oi);
+        if (wl->outputs_cb) wl->outputs_cb(wl->outputs_ud);
     }
 }
 
@@ -237,6 +243,7 @@ static void registry_global_remove(void *data, struct wl_registry *reg,
         wl->noutputs--;
         memset(&wl->outputs[wl->noutputs], 0, sizeof(wl->outputs[wl->noutputs]));
         wl->output_names[wl->noutputs] = 0;
+        if (wl->outputs_cb) wl->outputs_cb(wl->outputs_ud);
         return;
     }
 }
@@ -678,6 +685,12 @@ bool wayland_read_events(Wl *wl) {
 
 void wayland_cancel_read(Wl *wl) {
     if (wl) wl_display_cancel_read(wl->display);
+}
+
+void wayland_set_outputs_callback(Wl *wl, void (*cb)(void *ud), void *ud) {
+    if (!wl) return;
+    wl->outputs_cb = cb;
+    wl->outputs_ud = ud;
 }
 
 int wayland_output_count(Wl *wl) { return wl ? wl->noutputs : 0; }

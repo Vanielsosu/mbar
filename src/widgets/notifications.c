@@ -15,14 +15,15 @@
 #define DD_W 380
 #define DD_HEADER 42
 #define DD_ITEM_H 58
-#define DD_MAX_ITEMS 8
 
 typedef struct {
     int padding;
+    int radius;
     int icon_size;
     int spacing;
     char icon[64];
     char fg[32];
+    char bg[32];
     char muted_fg[32];
     char badge_fg[32];
     int hover_idx; /* history row under the pointer in the drop-down, -1 */
@@ -31,6 +32,14 @@ typedef struct {
 static int nw_unread(void) {
     Notify *n = notify_global();
     return n ? notify_unread(n) : 0;
+}
+
+/* Rows shown in the drop-down: configured [notifications] max_items (clamped
+ * by notify_max_items) and never more than the stored history. */
+static int nw_max_rows(Notify *n, int total) {
+    int rows = n ? notify_max_items(n) : 0;
+    if (rows < 1) rows = 1;
+    return total < rows ? total : rows;
 }
 
 static void nw_count_text(int unread, char *buf, size_t len) {
@@ -69,6 +78,9 @@ static void nw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     int cx = x + d->padding;
     int cy = y + (h - sz) / 2;
     double r, g, b, a;
+
+    draw_widget_bg(cr, d->bg, widget_eff_bg_opacity(w), x, y, w->width, h,
+                   d->radius);
 
     if (icon_named(d->icon, sz)) {
         const char *fg = unread > 0 ? d->fg : d->muted_fg;
@@ -124,7 +136,7 @@ static void dd_size(Widget *w, int *width, int *height) {
     (void)w;
     Notify *n = notify_global();
     int count = n ? notify_count(n) : 0;
-    if (count > DD_MAX_ITEMS) count = DD_MAX_ITEMS;
+    count = nw_max_rows(n, count);
     *width = DD_W;
     *height = DD_HEADER + count * DD_ITEM_H + 12;
     if (*height < 90) *height = 90;
@@ -147,8 +159,7 @@ static int nw_dd_row_at(Widget *w, int y) {
     (void)w;
     Notify *n = notify_global();
     if (!n || y < DD_HEADER) return -1;
-    int count = notify_count(n);
-    if (count > DD_MAX_ITEMS) count = DD_MAX_ITEMS;
+    int count = nw_max_rows(n, notify_count(n));
     int k = (y - DD_HEADER) / DD_ITEM_H;
     if (k < 0 || k >= count) return -1;
     return k;
@@ -183,7 +194,8 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     Notify *n = notify_global();
     PangoLayout *layout = bar_dd_layout(w->bar);
     double r, g, b, a;
-    if (parse_color("#201b14f2", &r, &g, &b, &a)) {
+    if (parse_color_bg("#201b14f2", bar_dd_bg_opacity(w->bar, w),
+                       &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, 0, 0, width, height, 10);
         cairo_fill(cr);
@@ -198,7 +210,7 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
                   "#808080", true);
         return;
     }
-    int count = total > DD_MAX_ITEMS ? DD_MAX_ITEMS : total;
+    int count = nw_max_rows(n, total);
     int y = DD_HEADER;
     for (int k = 0; k < count; k++) {
         const Notification *nt = notify_get(n, total - 1 - k);
@@ -268,7 +280,7 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     int k = nw_dd_row_at(w, y);
     if (k < 0) return true;
     int total = notify_count(n);
-    int count = total > DD_MAX_ITEMS ? DD_MAX_ITEMS : total;
+    int count = nw_max_rows(n, total);
     if (k >= count) return true;
     const Notification *nt = notify_get(n, total - 1 - k);
     if (nt) notify_dismiss(n, nt->id);
@@ -305,6 +317,7 @@ Widget *notifications_widget_create(Bar *bar, const Config *cfg) {
     w->bar = bar;
     w->data = d;
     d->padding = widget_opt_int(cfg, "notifications", "padding", 6);
+    d->radius = widget_opt_int(cfg, "notifications", "radius", 4);
     d->icon_size = widget_opt_int(cfg, "notifications", "icon_size", 16);
     if (d->icon_size < 8) d->icon_size = 8;
     if (d->icon_size > 64) d->icon_size = 64;
@@ -315,6 +328,8 @@ Widget *notifications_widget_create(Bar *bar, const Config *cfg) {
     snprintf(d->icon, sizeof(d->icon), "%s", icon);
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, "notifications", "fg", "#ffffff"));
+    snprintf(d->bg, sizeof(d->bg), "%s",
+             widget_opt_str(cfg, "notifications", "bg", ""));
     snprintf(d->muted_fg, sizeof(d->muted_fg), "%s",
              widget_opt_str(cfg, "notifications", "muted_fg", "#a0a0a0"));
     snprintf(d->badge_fg, sizeof(d->badge_fg), "%s",

@@ -86,6 +86,7 @@ typedef struct App {
     long long tick_deadline;
 
     bool reload_requested;
+    bool outputs_dirty;
     bool mem_requested;
     bool running;
     char theme_choice[16];
@@ -113,6 +114,10 @@ static void app_publish(App *a, uint32_t topics) {
 
 /* Notification/tray service callbacks: publish the matching topic and let
  * each bar repaint only the widgets subscribed to it. */
+static void app_outputs_changed(void *ud) {
+    ((App *)ud)->outputs_dirty = true;
+}
+
 static void app_notify_changed(void *ud) { app_publish((App *)ud, STATEBUS_TOPIC_NOTIFY); }
 static void app_tray_changed(void *ud) { app_publish((App *)ud, STATEBUS_TOPIC_TRAY); }
 
@@ -575,6 +580,21 @@ static void app_after(void *ud) {
         app_reload(a);
         now = app_now();
     }
+    if (a->outputs_dirty) {
+        a->outputs_dirty = false;
+        destroy_bars(a);
+        create_bars(a);
+        if (a->keyboard_layout[0])
+            for (int i = 0; i < a->nbars; i++)
+                bar_apply_keyboard_layout(a->bars[i], a->keyboard_layout);
+        a->state_dirty = true;
+        apply_state(a, now);
+        for (int i = 0; i < a->nbars; i++) bar_refresh(a->bars[i], now);
+        app_publish(a, STATEBUS_TOPIC_MONITORS | STATEBUS_TOPIC_CLIENTS |
+                       STATEBUS_TOPIC_KEYBOARD | STATEBUS_TOPIC_TRAY |
+                       STATEBUS_TOPIC_NOTIFY);
+        now = app_now();
+    }
 
     /* Pump the D-Bus connections on every iteration, not only when an fd
      * event was reported: a message can be read from the socket without
@@ -802,6 +822,7 @@ int app_run(ConfigArena *config, const char *config_path) {
         log_warn("mbar: warning: cannot create state bus; bars will redraw fully\n");
     lua_widget_set_bus(a.bus);
     create_bars(&a);
+    wayland_set_outputs_callback(a.wl, app_outputs_changed, &a);
 
     a.notify = notify_init(&app_cfg(&a)->notifications, err, sizeof(err));
     if (a.notify) {

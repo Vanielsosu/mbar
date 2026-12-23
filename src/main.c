@@ -12,12 +12,12 @@
 #include "theme.h"
 #include "version.h"
 
-static void usage(const char *argv0) {
-    printf("usage: %s [-c config.toml] [-p] [--log file]\n", argv0);
-    printf("  -c FILE   path to configuration (default: $XDG_CONFIG_HOME/mbar/config.toml)\n");
-    printf("  -p        validate configuration and exit\n");
-    printf("  -v        print version\n");
-    printf("  --log FILE   write warnings and memory reports to FILE\n");
+static void usage(FILE *out, const char *argv0) {
+    fprintf(out, "usage: %s [-c config.toml] [-p] [--log file]\n", argv0);
+    fprintf(out, "  -c FILE   path to configuration (default: $XDG_CONFIG_HOME/mbar/config.toml)\n");
+    fprintf(out, "  -p        validate configuration and exit\n");
+    fprintf(out, "  -v        print version\n");
+    fprintf(out, "  --log FILE   write warnings and memory reports to FILE\n");
 }
 
 static const char *default_config(void) {
@@ -37,7 +37,14 @@ int main(int argc, char **argv) {
     bool check_only = false;
 
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "-c") && i + 1 < argc) config_path = argv[++i];
+        if (!strcmp(argv[i], "-c")) {
+            if (i + 1 >= argc) {
+                log_warn("mbar: -c requires a config path\n");
+                usage(stderr, argv[0]);
+                return 2;
+            }
+            config_path = argv[++i];
+        }
         else if (!strcmp(argv[i], "-p")) check_only = true;
         else if (!strcmp(argv[i], "--log") && i + 1 < argc) log_path = argv[++i];
         else if (!strncmp(argv[i], "--log=", 6)) log_path = argv[i] + 6;
@@ -45,11 +52,11 @@ int main(int argc, char **argv) {
             printf("mbar %s\n", MBAR_VERSION);
             return 0;
         } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
-            usage(argv[0]);
+            usage(stdout, argv[0]);
             return 0;
         } else {
             log_warn("mbar: unknown argument '%s'\n", argv[i]);
-            usage(argv[0]);
+            usage(stderr, argv[0]);
             return 2;
         }
     }

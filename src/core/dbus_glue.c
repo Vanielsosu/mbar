@@ -117,13 +117,14 @@ static void glue_pump(DbusGlue *g) {
     if (!g || !g->conn || !g->attached) return;
     DBusConnection *conn = g->conn;
     g->dispatch_depth++;
-    /* Dispatch every queued message; each dispatch may queue outgoing
-     * replies, so flush afterwards. Non-blocking. */
+    /* Dispatch every queued message. Outgoing replies are written by the
+     * D-Bus writable watches (and the non-blocking read_write pumps); do NOT
+     * call dbus_connection_flush() here — it blocks until the peer drains the
+     * socket, freezing the whole panel on a stuck peer. */
     while (g->attached) {
         DBusDispatchStatus st = dbus_connection_dispatch(conn);
         if (st != DBUS_DISPATCH_DATA_REMAINS) break;
     }
-    dbus_connection_flush(conn);
     g->dispatch_depth--;
     if (g->dispatch_depth == 0 && g->destroy_pending)
         free(g);

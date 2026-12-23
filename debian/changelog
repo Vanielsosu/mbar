@@ -1,3 +1,24 @@
+mbar (0.8.4-1) unstable; urgency=medium
+
+  * Transparency controls: global/per-bar opacity and bg_opacity, dropdown
+    opacity, and shared per-widget opacity/bg/radius styling for built-in
+    widgets.
+  * Upright vertical bars with rotate = false; taskbar/tray/taglist and
+    drop-down geometry follow bar orientation.
+  * Keyboard layout: MangoWM config follows source/source_optional includes
+    and globs; click/scroll cycling uses 1-based layout indexes.
+  * Review fixes: clock ticks every second for %S/%T/%X; weather honours
+    unit = "F"; notifications apply history/max_items and strip body markup;
+    caffeine survives reload; output hotplug rebuilds bars; tray SNI signal
+    matching resolves unique owners and per-item paths; child processes reset
+    inherited signal masks; capture no longer leaks zombies; config validation
+    messages fixed; D-Bus reply flushes no longer block; taskbar compact icon
+    keeps aspect ratio; CLI error/help output and -c handling fixed.
+  * Docs: new Custom IPC (Lua) guide; version metadata updated for 0.8.4.
+  * Tests: C 688, core 100, bytebuf 100, Lua 213, all passing; sanitizer clean.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Wed, 23 Dec 2026 23:10:00 +0000
+
 mbar (0.8.3-1) unstable; urgency=medium
 
   * Panel menu and quick settings: right-click unused bar space for Reload

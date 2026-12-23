@@ -14,8 +14,10 @@
 typedef struct {
     bool show_cpu, show_ram, show_gpu, show_vram, show_temp;
     int padding;
+    int radius;
     int dd_columns;
     char fg[32];
+    char bg[32];
     char label_cpu[16], label_ram[16], label_gpu[16], label_vram[16],
          label_temp[16];
 
@@ -221,6 +223,8 @@ static int sm_measure(Widget *w, int h) {
 static void sm_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     SysmonData *d = w->data;
     if (!d->str[0]) return;
+    draw_widget_bg(cr, d->bg, widget_eff_bg_opacity(w), x, y, w->width, h,
+                   d->radius);
     draw_text(cr, bar_layout(w->bar), d->str, x, y, w->width, h, d->fg, true);
 }
 
@@ -270,7 +274,8 @@ static void sm_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     SysmonData *d = w->data;
     PangoLayout *layout = bar_dd_layout(w->bar);
     double r, g, b, a;
-    if (parse_color("#201b14f2", &r, &g, &b, &a)) {
+    if (parse_color_bg("#201b14f2", bar_dd_bg_opacity(w->bar, w),
+                       &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, 0, 0, width, height, 10);
         cairo_fill(cr);
@@ -346,9 +351,12 @@ Widget *sysmon_widget_create(Bar *bar, const Config *cfg) {
     d->show_vram = strstr(show, "vram") != NULL;
     d->show_temp = strstr(show, "temp") != NULL;
     d->padding = widget_opt_int(cfg, "sysmon", "padding", 10);
+    d->radius = widget_opt_int(cfg, "sysmon", "radius", 4);
     d->dd_columns = widget_opt_int(cfg, "sysmon", "dd_columns", 0);
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, "sysmon", "fg", "#d4d4d4"));
+    snprintf(d->bg, sizeof(d->bg), "%s",
+             widget_opt_str(cfg, "sysmon", "bg", ""));
     snprintf(d->label_cpu, sizeof(d->label_cpu), "%s",
              widget_opt_str(cfg, "sysmon", "label_cpu", "C"));
     snprintf(d->label_ram, sizeof(d->label_ram), "%s",

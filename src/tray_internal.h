@@ -36,6 +36,8 @@
 typedef struct {
     uint64_t id;             /* monotonic ID for stable menu ownership */
     char service[256];       /* D-Bus max name length is 255 + NUL */
+    char owner[256];         /* unique connection name (:1.x) of service */
+    long long owner_retry_at; /* monotonic ms deadline for owner lookup retry */
     char path[256];          /* registered/given object path */
     bool path_form;          /* registered at a custom (non-default) path */
     bool resolved;           /* metadata + activation path confirmed */

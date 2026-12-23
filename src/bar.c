@@ -43,6 +43,20 @@ PangoFontDescription *bar_font(Bar *bar) { return bar->font; }
 PangoFontDescription *bar_icon_font(Bar *bar) { return bar->icon_font; }
 int bar_width(Bar *bar) { return bar->width; }
 int bar_height(Bar *bar) { return bar->height; }
+int bar_dd_opacity(Bar *bar, const Widget *owner) {
+    if (!bar) return 100;
+    if (owner == &bar->menu_widget)
+        return config_quick_menu_opacity(bar->cfg, &bar->bcfg);
+    return config_dropdown_opacity(bar->cfg, &bar->bcfg,
+                                   owner ? owner->dropdown_opacity : OPACITY_UNSET);
+}
+int bar_dd_bg_opacity(Bar *bar, const Widget *owner) {
+    if (!bar) return OPACITY_UNSET;
+    if (owner == &bar->menu_widget)
+        return config_quick_menu_bg_opacity(bar->cfg, &bar->bcfg);
+    return config_dropdown_bg_opacity(bar->cfg, &bar->bcfg,
+                                      owner ? owner->dropdown_bg_opacity : OPACITY_UNSET);
+}
 const BarState *bar_state(Bar *bar) { return &bar->state; }
 void bar_redraw(Bar *bar) {
     if (!bar) return;
@@ -314,13 +328,14 @@ static void menu_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     Bar *bar = w->bar;
     PangoLayout *layout = bar_dd_layout(bar);
     double r, g, b, a;
+    int bg_op = bar_dd_bg_opacity(bar, w);
 
-    if (parse_color("#201b14f2", &r, &g, &b, &a)) {
+    if (parse_color_bg("#201b14f2", bg_op, &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, 0, 0, width, height, 10);
         cairo_fill(cr);
     }
-    if (parse_color("#ffffff18", &r, &g, &b, &a)) {
+    if (bg_op != 0 && parse_color("#ffffff18", &r, &g, &b, &a)) {
         cairo_set_source_rgba(cr, r, g, b, a);
         cairo_set_line_width(cr, 1.0);
         draw_rounded_rect(cr, 0.5, 0.5, width - 1.0, height - 1.0, 10);
@@ -577,7 +592,7 @@ static void bar_compute_layout(Bar *bar) {
 /* Rounded highlight behind the hovered interactive widget. */
 static void bar_draw_hover_pill(Bar *bar, Widget *w) {
     bool hover_on = bar->bcfg.hover_set ? bar->bcfg.hover : true;
-    if (!hover_on || bar->hover != w) return;
+    if (!hover_on || bar->hover != w || w->opacity <= 0) return;
     bool interactive = w->ops->click || w->ops->dropdown_size ||
                        w->ops->scroll;
     if (!interactive) return;
@@ -654,11 +669,29 @@ static void bar_draw_borders_upright(Bar *bar) {
 
 static void bar_fill_background(Bar *bar, int x, int y, int w, int h) {
     double r = 0.12, g = 0.10, b = 0.08, a = 0.90;
-    if (!parse_color(bar->bcfg.background, &r, &g, &b, &a))
-        parse_color("#201b14e6", &r, &g, &b, &a);
+    int bg_op = config_bar_bg_opacity(bar->cfg, &bar->bcfg);
+    if (!parse_color_bg(bar->bcfg.background, bg_op, &r, &g, &b, &a))
+        parse_color_bg("#201b14e6", bg_op, &r, &g, &b, &a);
+    if (a <= 0.0) return;
     cairo_set_source_rgba(bar->cr, r, g, b, a);
     cairo_rectangle(bar->cr, x, y, w, h);
     cairo_fill(bar->cr);
+}
+
+/* Clip and draw one widget, applying its whole-widget opacity (0..100). */
+static void bar_draw_widget(Bar *bar, Widget *w, int clip_x, int clip_y,
+                            int clip_w, int clip_h, int dx, int dy, int dh) {
+    if (!w || !w->ops->draw || w->opacity <= 0) return;
+    cairo_save(bar->cr);
+    cairo_rectangle(bar->cr, clip_x, clip_y, clip_w, clip_h);
+    cairo_clip(bar->cr);
+    if (w->opacity < 100) cairo_push_group(bar->cr);
+    w->ops->draw(w, bar->cr, dx, dy, dh);
+    if (w->opacity < 100) {
+        cairo_pop_group_to_source(bar->cr);
+        cairo_paint_with_alpha(bar->cr, opacity_to_alpha(w->opacity));
+    }
+    cairo_restore(bar->cr);
 }
 
 static void bar_draw_content(Bar *bar) {
@@ -679,6 +712,11 @@ static void bar_draw_content(Bar *bar) {
      * background, no widgets, no visible line. */
     if (bar->ah.hidden) return;
 
+    int bar_op = config_bar_opacity(bar->cfg, &bar->bcfg);
+    if (bar_op <= 0) return;
+    bool use_group = bar_op < 100;
+    if (use_group) cairo_push_group(bar->cr);
+
     bar_fill_background(bar, 0, 0, bar->width, bar->height);
 
     bool vert = bar_is_vertical(bar);
@@ -695,15 +733,15 @@ static void bar_draw_content(Bar *bar) {
             if (w->ops->draw) {
                 int saved_w = w->width;
                 w->width = thick;
-                cairo_save(bar->cr);
-                cairo_rectangle(bar->cr, 0, w->x, thick, extent);
-                cairo_clip(bar->cr);
-                w->ops->draw(w, bar->cr, 0, w->x, row_h);
-                cairo_restore(bar->cr);
+                bar_draw_widget(bar, w, 0, w->x, thick, extent, 0, w->x, row_h);
                 w->width = saved_w;
             }
         }
         bar_draw_borders_upright(bar);
+        if (use_group) {
+            cairo_pop_group_to_source(bar->cr);
+            cairo_paint_with_alpha(bar->cr, opacity_to_alpha(bar_op));
+        }
         return;
     }
 
@@ -718,18 +756,16 @@ static void bar_draw_content(Bar *bar) {
         Widget *w = bar->widgets[i];
         w->height = thick;
         bar_draw_hover_pill(bar, w);
-        if (w->ops->draw) {
-            cairo_save(bar->cr);
-            cairo_rectangle(bar->cr, w->x, 0, w->width, thick);
-            cairo_clip(bar->cr);
-            w->ops->draw(w, bar->cr, w->x, 0, thick);
-            cairo_restore(bar->cr);
-        }
+        bar_draw_widget(bar, w, w->x, 0, w->width, thick, w->x, 0, thick);
     }
 
     bar_draw_borders_region(bar, 0, len);
     cairo_restore(bar->cr);
     if (vert && bar->layout) pango_cairo_update_layout(bar->cr, bar->layout);
+    if (use_group) {
+        cairo_pop_group_to_source(bar->cr);
+        cairo_paint_with_alpha(bar->cr, opacity_to_alpha(bar_op));
+    }
 }
 
 /* Repaint only the widgets subscribed to the dirty topics. Returns false when
@@ -742,6 +778,8 @@ bool bar_draw_topics(Bar *bar) {
     if (bar->ah.hidden) return false; /* hidden bar: full redraw is a cheap clear */
     if (bar->dd.open) return false; /* keep popup/anchor visuals consistent */
     if (bar_is_upright(bar)) return false; /* no partial repaint path */
+    int bar_op = config_bar_opacity(bar->cfg, &bar->bcfg);
+    if (bar_op <= 0) return true; /* fully transparent bar */
 
     bool vert = bar_is_vertical(bar);
     int len = bar_len(bar);
@@ -780,23 +818,24 @@ bool bar_draw_topics(Bar *bar) {
         }
 
         cairo_save(bar->cr);
+        cairo_rectangle(bar->cr, rx, 0, rw, thick);
+        cairo_clip(bar->cr);
+
         cairo_set_operator(bar->cr, CAIRO_OPERATOR_SOURCE);
         cairo_set_source_rgba(bar->cr, 0, 0, 0, 0);
-        cairo_rectangle(bar->cr, rx, 0, rw, thick);
-        cairo_fill(bar->cr);
+        cairo_paint(bar->cr);
         cairo_set_operator(bar->cr, CAIRO_OPERATOR_OVER);
-        bar_fill_background(bar, rx, 0, rw, thick);
-        cairo_restore(bar->cr);
 
+        if (bar_op < 100) cairo_push_group(bar->cr);
+        bar_fill_background(bar, rx, 0, rw, thick);
         bar_draw_hover_pill(bar, w);
-        if (w->ops->draw) {
-            cairo_save(bar->cr);
-            cairo_rectangle(bar->cr, rx, 0, rw, thick);
-            cairo_clip(bar->cr);
-            w->ops->draw(w, bar->cr, w->x, 0, thick);
-            cairo_restore(bar->cr);
-        }
+        bar_draw_widget(bar, w, rx, 0, rw, thick, w->x, 0, thick);
         bar_draw_borders_region(bar, rx, rw);
+        if (bar_op < 100) {
+            cairo_pop_group_to_source(bar->cr);
+            cairo_paint_with_alpha(bar->cr, opacity_to_alpha(bar_op));
+        }
+        cairo_restore(bar->cr);
     }
 
     cairo_restore(bar->cr);
@@ -1068,6 +1107,10 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
     snprintf(bar->menu_widget.name, sizeof(bar->menu_widget.name), "panel-menu");
     bar->menu_widget.bar = bar;
     bar->menu_widget.ops = &g_menu_ops;
+    bar->menu_widget.opacity = 100;
+    bar->menu_widget.bg_opacity = OPACITY_UNSET;
+    bar->menu_widget.dropdown_opacity = OPACITY_UNSET;
+    bar->menu_widget.dropdown_bg_opacity = OPACITY_UNSET;
     bar->menu.hover_idx = -1;
     bar_autohide_init(&bar->ah,
                       bcfg->autohide_set ? bcfg->autohide : cfg->autohide);

@@ -79,15 +79,18 @@ the widget polls `get keyboardlayout` at `interval_ms` and only starts once a
 bar uses it. `format = "short"` compacts `"English (US)"` to `US` (unknown
 layouts to their first two letters), `full` shows the layout string unchanged.
 
-Left click or mouse wheel cycles to the next/previous layout
-(`switch_keyboard_layout,<index>`). Middle or right click opens a drop-down
-listing the known layouts with the active one marked; click a row to select it.
-The layout list comes from `[widget.keyboard] layouts` (comma-separated, e.g.
-`"us,ru"`) or, when empty, is read from MangoWM's config: the last
-`xkb_rules_layout` / `xkb_rules_variant` pair in `mango_config` (default
-`$XDG_CONFIG_HOME/mango/config.conf`, else `~/.config/mango/config.conf`). If
-neither yields a list, the drop-down shows a single "Next layout" entry. Up to
-16 layouts are supported; see [Widget-Options](Widget-Options.md#keyboard).
+Left click or scrolling up cycles to the next layout (`switch_keyboard_layout`,
+handled natively by MangoWM); scrolling down targets the previous layout using
+MangoWM's 1-based index (`switch_keyboard_layout,<1..N>`). Middle or right click
+opens a drop-down listing the known layouts with the active one marked; click a
+row to select it directly (`switch_keyboard_layout,<1..N>`). The layout list
+comes from `[widget.keyboard] layouts` (comma-separated, e.g. `"us,ru"`) or,
+when empty, is read from MangoWM's config: the last `xkb_rules_layout` /
+`xkb_rules_variant` pair in `mango_config` (default
+`$XDG_CONFIG_HOME/mango/config.conf`, else `~/.config/mango/config.conf`),
+following `source` and `source_optional` includes (including globs). If neither
+yields a list, the drop-down shows a single "Next layout" entry. Up to 16
+layouts are supported; see [Widget-Options](Widget-Options.md#keyboard).
 
 ## caffeine
 

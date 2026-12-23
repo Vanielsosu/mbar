@@ -31,7 +31,9 @@ static void tw_dbg(const char *fmt, ...) {
 typedef struct {
     int padding;
     int spacing;
+    int radius;
     int icon_size;
+    char bg[32];
     /* dbusmenu drop-down state */
     bool dd_open;
     uint64_t owner_id;         /* stable tray item ID the menu belongs to */
@@ -85,6 +87,9 @@ static void tw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     bool up = w->upright;
     int row_h = up ? bar_upright_row_height(bar_bcfg(w->bar)) : h;
     int cols = up ? tw_cols(w->width, d, sz) : n;
+    int bg_h = up ? ((n + cols - 1) / cols) * row_h : h;
+    draw_widget_bg(cr, d->bg, widget_eff_bg_opacity(w), x, y, w->width, bg_h,
+                   d->radius);
     for (int i = 0; i < n; i++) {
         int cx, cy;
         if (up) {
@@ -261,7 +266,8 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     PangoLayout *layout = bar_dd_layout(w->bar);
     double r, g, b, a;
 
-    if (parse_color("#1d1a16f5", &r, &g, &b, &a)) {
+    if (parse_color_bg("#1d1a16f5", bar_dd_bg_opacity(w->bar, w),
+                       &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, 0, 0, width, height, 10);
         cairo_fill(cr);
@@ -373,7 +379,10 @@ Widget *tray_widget_create(Bar *bar, const Config *cfg) {
     w->data = d;
     d->padding = widget_opt_int(cfg, "tray", "padding", 6);
     d->spacing = widget_opt_int(cfg, "tray", "spacing", 8);
+    d->radius = widget_opt_int(cfg, "tray", "radius", 4);
     d->icon_size = widget_opt_int(cfg, "tray", "icon_size", 16);
+    snprintf(d->bg, sizeof(d->bg), "%s",
+             widget_opt_str(cfg, "tray", "bg", ""));
     /* Tell the tray backend which pixmap size to prefer when an item offers
      * several IconPixmap variants. */
     tray_set_icon_size(d->icon_size < 16 ? 16 : d->icon_size);

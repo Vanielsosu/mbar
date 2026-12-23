@@ -36,6 +36,10 @@
 #define MAX_STRING 256
 #define MAX_ERROR 512
 
+#ifndef OPACITY_UNSET
+#define OPACITY_UNSET (-1)
+#endif
+
 typedef struct {
     char output[64];                /* monitor name, or "all"/"" = all */
     char position[16];              /* top | bottom | left | right */
@@ -67,6 +71,10 @@ typedef struct {
     int  border_width;              /* edge line thickness in px, 1..8, default 1 */
     bool rotate;                    /* vertical bars: rotate content 90 deg (default true);
                                        false stacks upright full-width rows */
+    int  opacity;                   /* OPACITY_UNSET (inherits [general]) or 0..100 */
+    int  bg_opacity;                /* OPACITY_UNSET (inherits [general]) or 0..100 */
+    int  dropdown_opacity;          /* OPACITY_UNSET (inherits [general]) or 0..100 */
+    int  dropdown_bg_opacity;       /* OPACITY_UNSET (inherits [general]) or 0..100 */
 } BarCfg;
 
 typedef struct {
@@ -118,12 +126,16 @@ typedef struct {
     int margin;
     int width;
     int max_visible;
+    int opacity;                    /* OPACITY_UNSET (inherits [general]) or 0..100 */
+    int bg_opacity;                 /* OPACITY_UNSET (inherits [general]) or 0..100 */
 } ToastCfg;
 
 typedef struct {
     char **items;                   /* arena array of "Label = command" or "---" */
     int  nitems;
     int  items_cap;
+    int  opacity;                   /* OPACITY_UNSET (inherits dropdown) or 0..100 */
+    int  bg_opacity;                /* OPACITY_UNSET (inherits dropdown) or 0..100 */
 } QuickMenuCfg;
 
 enum {
@@ -160,6 +172,10 @@ typedef struct {
     int  refresh_interval_ms;
     bool autohide;
     int  hide_delay_ms;
+    int  opacity;                   /* global whole-element opacity 0..100 (default 100) */
+    int  bg_opacity;                /* global background opacity 0..100, or OPACITY_UNSET */
+    int  dropdown_opacity;          /* global dropdown opacity 0..100, or OPACITY_UNSET */
+    int  dropdown_bg_opacity;       /* global dropdown bg opacity 0..100, or OPACITY_UNSET */
 
     int  nbar;
     BarCfg *bars;                   /* arena array of nbar bars */
@@ -205,6 +221,7 @@ unsigned config_diff(const Config *oldcfg, const Config *newcfg);
 
 const char *config_widget_opt(const Config *cfg, const char *type, const char *key);
 int  config_widget_int(const Config *cfg, const char *type, const char *key, int dflt);
+int  config_widget_opacity(const Config *cfg, const char *type, const char *key, int dflt);
 bool config_widget_bool(const Config *cfg, const char *type, const char *key, bool dflt);
 const char *config_widget_str(const Config *cfg, const char *type, const char *key, const char *dflt);
 
@@ -239,6 +256,59 @@ static inline int bar_upright_row_height(const BarCfg *b) {
     if (h < 8) h = 8;
     if (h > 512) h = 512;
     return h;
+}
+
+/* Effective opacity resolution helpers (pure, unit-tested without Wayland).
+ * Values are integer percentages 0..100; OPACITY_UNSET (-1) means "inherit". */
+static inline int config_bar_opacity(const Config *cfg, const BarCfg *b) {
+    if (b && b->opacity >= 0) return b->opacity;
+    return cfg ? cfg->opacity : 100;
+}
+
+static inline int config_bar_bg_opacity(const Config *cfg, const BarCfg *b) {
+    if (b && b->bg_opacity >= 0) return b->bg_opacity;
+    return cfg ? cfg->bg_opacity : OPACITY_UNSET;
+}
+
+static inline int config_dropdown_opacity(const Config *cfg, const BarCfg *b,
+                                          int widget_dd_opacity) {
+    if (widget_dd_opacity >= 0) return widget_dd_opacity;
+    if (b && b->dropdown_opacity >= 0) return b->dropdown_opacity;
+    if (cfg && cfg->dropdown_opacity >= 0) return cfg->dropdown_opacity;
+    return cfg ? cfg->opacity : 100;
+}
+
+static inline int config_dropdown_bg_opacity(const Config *cfg, const BarCfg *b,
+                                             int widget_dd_bg_opacity) {
+    if (widget_dd_bg_opacity >= 0) return widget_dd_bg_opacity;
+    if (b && b->dropdown_bg_opacity >= 0) return b->dropdown_bg_opacity;
+    if (cfg && cfg->dropdown_bg_opacity >= 0) return cfg->dropdown_bg_opacity;
+    return cfg ? cfg->bg_opacity : OPACITY_UNSET;
+}
+
+static inline int config_quick_menu_opacity(const Config *cfg, const BarCfg *b) {
+    if (cfg && cfg->quick_menu.opacity >= 0) return cfg->quick_menu.opacity;
+    return config_dropdown_opacity(cfg, b, OPACITY_UNSET);
+}
+
+static inline int config_quick_menu_bg_opacity(const Config *cfg, const BarCfg *b) {
+    if (cfg && cfg->quick_menu.bg_opacity >= 0) return cfg->quick_menu.bg_opacity;
+    return config_dropdown_bg_opacity(cfg, b, OPACITY_UNSET);
+}
+
+static inline int config_toast_opacity(const Config *cfg) {
+    if (!cfg) return 100;
+    return cfg->toast.opacity >= 0 ? cfg->toast.opacity : cfg->opacity;
+}
+
+static inline int config_toast_bg_opacity(const Config *cfg) {
+    if (!cfg) return OPACITY_UNSET;
+    return cfg->toast.bg_opacity >= 0 ? cfg->toast.bg_opacity : cfg->bg_opacity;
+}
+
+static inline int config_widget_bg_opacity(const Config *cfg, int widget_bg_opacity) {
+    if (widget_bg_opacity >= 0) return widget_bg_opacity;
+    return cfg ? cfg->bg_opacity : OPACITY_UNSET;
 }
 
 #endif

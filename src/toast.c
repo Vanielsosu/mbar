@@ -37,6 +37,8 @@ typedef struct {
 struct Toast {
     char font[96];      /* copy of cfg->font: no pointer into the config arena */
     ToastCfg tcfg;      /* copy of cfg->toast */
+    int opacity;        /* resolved whole-toast opacity 0..100 */
+    int bg_opacity;     /* resolved toast bg opacity 0..100 or OPACITY_UNSET */
     Wl *wl;
     char output[64]; /* monitor the toasts appear on; "" = compositor default */
     TSlot slots[MAX_TOASTS];
@@ -73,12 +75,31 @@ static void slot_render(Toast *t, TSlot *slot) {
     cairo_set_source_rgba(cr, 0, 0, 0, 0);
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    draw_rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, TOAST_RADIUS);
-    cairo_set_source_rgba(cr, 0.11, 0.09, 0.07, 0.96);
-    cairo_fill_preserve(cr);
-    cairo_set_line_width(cr, 1.0);
-    cairo_set_source_rgba(cr, 0.25, 0.25, 0.25, 0.9);
-    cairo_stroke(cr);
+    if (t->opacity <= 0) {
+        g_object_unref(layout);
+        cairo_destroy(cr);
+        cairo_surface_destroy(surf);
+        wayland_surface_commit(slot->surface, buf);
+        slot->drawn = true;
+        return;
+    }
+    bool use_group = t->opacity < 100;
+    if (use_group) cairo_push_group(cr);
+
+    double bgr = 0.11, bgg = 0.09, bgb = 0.07, bga = 0.96;
+    parse_color_bg("#1d1a16f5", t->bg_opacity, &bgr, &bgg, &bgb, &bga);
+    if (bga > 0.0) {
+        draw_rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, TOAST_RADIUS);
+        cairo_set_source_rgba(cr, bgr, bgg, bgb, bga);
+        cairo_fill(cr);
+    }
+    if (t->bg_opacity != 0) {
+        double ba = t->bg_opacity >= 0 ? 0.9 * opacity_to_alpha(t->bg_opacity) : 0.9;
+        draw_rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, TOAST_RADIUS);
+        cairo_set_line_width(cr, 1.0);
+        cairo_set_source_rgba(cr, 0.25, 0.25, 0.25, ba);
+        cairo_stroke(cr);
+    }
 
     const char *accent = "#83e0f2";
     if (slot->urgency >= 2) accent = "#e06c75";
@@ -115,6 +136,12 @@ static void slot_render(Toast *t, TSlot *slot) {
         draw_text(cr, layout, slot->body, x, 51, tw, 28, "#b8b8b8", false);
     }
 
+    if (use_group) {
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, opacity_to_alpha(t->opacity));
+    }
+
+    g_object_unref(layout);
     cairo_destroy(cr);
     cairo_surface_destroy(surf);
     wayland_surface_commit(slot->surface, buf);
@@ -161,6 +188,8 @@ Toast *toast_init(const Config *cfg, Wl *wl) {
     if (!t) return NULL;
     snprintf(t->font, sizeof(t->font), "%s", cfg->font);
     t->tcfg = cfg->toast;
+    t->opacity = config_toast_opacity(cfg);
+    t->bg_opacity = config_toast_bg_opacity(cfg);
     t->wl = wl;
     for (int i = 0; i < MAX_TOASTS; i++) {
         t->slots[i].height = TOAST_H;
@@ -173,10 +202,14 @@ Toast *toast_init(const Config *cfg, Wl *wl) {
 void toast_reload(Toast *t, const Config *cfg) {
     if (!t || !cfg) return;
     ToastCfg old = t->tcfg;
+    int old_op = t->opacity;
+    int old_bg_op = t->bg_opacity;
     char oldfont[sizeof(t->font)];
     snprintf(oldfont, sizeof(oldfont), "%s", t->font);
     snprintf(t->font, sizeof(t->font), "%s", cfg->font);
     t->tcfg = cfg->toast;
+    t->opacity = config_toast_opacity(cfg);
+    t->bg_opacity = config_toast_bg_opacity(cfg);
     /* Geometry/position/margin changes cannot be applied to existing
      * configured surfaces: drop them and let the next toast_sync() recreate
      * the still-popup notifications with the new layout. */
@@ -190,6 +223,9 @@ void toast_reload(Toast *t, const Config *cfg) {
     if (geom_changed) {
         for (int i = 0; i < MAX_TOASTS; i++)
             if (t->slots[i].surface) slot_destroy(t, &t->slots[i]);
+    } else if (old_op != t->opacity || old_bg_op != t->bg_opacity) {
+        for (int i = 0; i < MAX_TOASTS; i++)
+            if (t->slots[i].surface) t->slots[i].drawn = false;
     }
 }
 

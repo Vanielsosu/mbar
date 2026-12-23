@@ -300,6 +300,8 @@ void bar_redraw(Bar *bar);
 bool bar_configured(Bar *bar);
 int bar_width(Bar *bar);
 int bar_height(Bar *bar);
+int bar_dd_opacity(Bar *bar, const Widget *owner);
+int bar_dd_bg_opacity(Bar *bar, const Widget *owner);
 
 /* Next widget timer deadline (0 when none); main loop uses this for poll(). */
 long long bar_next_deadline(Bar *bar, long long now_ms);

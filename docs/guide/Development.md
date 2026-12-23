@@ -133,7 +133,11 @@ build, `make test`, and the ASan/UBSan suite; see [SPEC](../SPEC.md) section
 layout-picker tests (C 648, core 100, bytebuf 100, Lua 213) and was verified
 locally with a warning-free build, `make test`, the ASan/UBSan suite, and a
 live bar check including the vertical (`left`/`right`) sidebar configuration;
-see [SPEC](../SPEC.md) section 12.19 for the change list.
+see [SPEC](../SPEC.md) section 12.19 for the change list. The 0.8.4 release
+adds transparency controls, upright vertical bars, keyboard-layout includes and
+the review fixes (C 688, core 100, bytebuf 100, Lua 213); it was verified with
+a warning-free build, `make test` and the ASan/UBSan suite; see [SPEC](../SPEC.md)
+section 12.20.
 
 Runtime diagnostics: `--log FILE`, memory reports every 30 min and on
 `SIGUSR1` (see [Configuration](Configuration.md#diagnostics-and-file-logging---log));

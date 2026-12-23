@@ -751,9 +751,11 @@ static void lw_draw(struct Widget *w, cairo_t *cr, int x, int y, int h) {
         txt = ph;
     }
     const char *fg = d->fg_style[0] ? d->fg_style : d->fg;
-    if (d->bg_style[0]) {
+    const char *bg = d->bg_style[0] ? d->bg_style : d->bg;
+    if (bg[0]) {
         double r, g, b, a;
-        if (parse_color(d->bg_style, &r, &g, &b, &a)) {
+        if (parse_color_bg(bg, widget_eff_bg_opacity(w), &r, &g, &b, &a) &&
+            a > 0.0) {
             double bx = x + d->bg_margin_x;
             double by = y + d->bg_margin_y;
             double bw = w->width - 2.0 * d->bg_margin_x;
@@ -894,7 +896,8 @@ static void lw_dd_draw(struct Widget *w, cairo_t *cr, int width, int height) {
     LuaWidgetData *d = w->data;
     if (!d->has_dd) return;
     double r, g, b, a;
-    if (parse_color("#201b14f2", &r, &g, &b, &a)) {
+    if (parse_color_bg("#201b14f2", bar_dd_bg_opacity(w->bar, w),
+                       &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, 0, 0, width, height, 10);
         cairo_fill(cr);
@@ -1231,6 +1234,8 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
     d->padding = 10;
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, d->opt_type, "fg", "#d4d4d4"));
+    snprintf(d->bg, sizeof(d->bg), "%s",
+             widget_opt_str(cfg, d->opt_type, "bg", ""));
     d->padding = widget_opt_int(cfg, d->opt_type, "padding", 10);
     d->icon_size = widget_opt_int(cfg, d->opt_type, "icon_size", 16);
     if (d->icon_size < 8) d->icon_size = 8;

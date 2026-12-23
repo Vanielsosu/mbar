@@ -13,6 +13,8 @@ monitor = ""               # "" = follow the focused window, or "DP-1" etc.
 margin = 8                 # distance from the screen edge, px
 width = 360                # popup width, px
 max_visible = 4            # stack limit, 1..8
+# opacity = 100            # whole-toast opacity (0..100; inherits [general])
+# bg_opacity = 90          # toast card background opacity (0..100; inherits [general])
 ```
 
 - **Position** — six anchors: the popup sticks to the chosen screen corner/edge.

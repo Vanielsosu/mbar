@@ -22,7 +22,8 @@ Other distributions, building and autostart: [Installation](Installation.md).
 
 - **Bars** — any number of `[bar-N]` panels, horizontal or vertical, each on
   one monitor or all, with autohide, hover pills, active-pill insets, edge
-  borders and theme-aware colour palettes.
+  borders, per-element transparency (`opacity` / `bg_opacity`) and theme-aware
+  colour palettes.
 - **Built-in widgets** — tag list (with workspace previews), taskbar (window
   previews and restore/minimise actions), clock/date, weather, system monitor,
   keyboard layout (click/scroll cycling and a layout drop-down), caffeine, tray,
@@ -53,6 +54,7 @@ Other distributions, building and autostart: [Installation](Installation.md).
 | [Widgets](Widgets.md) | behaviour and interactions of every built-in widget |
 | [Widgets and options](Widget-Options.md) | every option of the built-in and bundled Lua widgets: defaults and ranges |
 | [Lua Widgets](Lua-Widgets.md) | module contract, `panel`/`mbar` API, drop-downs, state bus |
+| [Custom IPC (Lua)](Custom-IPC-Lua.md) | custom-IPC Lua widget examples (workspaces, taskbar, layout, keyboard, tray) |
 | [Toasts](Toasts.md) | notification popups: position, monitor, size, expiry |
 | [Notifications](Notifications.md) | notification server, history, centre |
 | [Tray](Tray.md) | StatusNotifierItem support and troubleshooting |

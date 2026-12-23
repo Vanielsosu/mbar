@@ -1555,3 +1555,58 @@ included; tests were extended to **C 648**, core 100, bytebuf 100 and
   pages and SPEC updated to 0.8.3. Release artifacts: source tarball, `.deb`,
   `.rpm`, Arch package and `SHA256SUMS`, built by the tag-triggered workflow on
   `v0.8.3`.
+
+### 12.20 0.8.4 — transparency controls, upright vertical bars, custom IPC Lua and review fixes
+
+Feature, hardening and performance release. All WIP changes from the 0.8.4
+cycle are included; tests pass at **C 688**, core 100, bytebuf 100
+and **Lua 213** with a warning-free build and ASan/UBSan run.
+
+- **Transparency controls**: new `opacity` and `bg_opacity` config keys at
+  `[general]` and `[bar-N]` (inheritance through the config helpers), plus
+  `dropdown_opacity` / `dropdown_bg_opacity` for drop-downs, panel menu and
+  toasts. Built-in widgets accept shared `opacity`, `bg` and `radius` options.
+  `src/render.c` gains `parse_color_bg()` to apply opacity to existing colour
+  alpha; drop-down drawing paths pass the resolved opacity through
+  `bar_dd_opacity()` / `bar_dd_bg_opacity()`. Documentation: Configuration
+  "Transparency" section, Widget-Options shared options and per-widget rows,
+  Toasts and README.
+- **Upright vertical bars**: `[bar-N] rotate = false` keeps widget content
+  upright on `position = "left" | "right"` bars; taskbar, tray, taglist,
+  weather and drop-down geometry follow the orientation without rotated text.
+- **Keyboard layout**: MangoWM config reading follows `source` /
+  `source_optional` includes (including globs); cycling uses 1-based
+  `switch_keyboard_layout,<1..N>` (scroll down selects the previous layout),
+  and the drop-down selects a layout by index. Docs updated in Widgets,
+  Widget-Options and Configuration.
+- **Custom IPC (Lua) guide**: new `docs/guide/Custom-IPC-Lua.md` with
+  workspaces, taskbar, layout, keyboard and tray examples; linked from the
+  guide README.
+- **Review bug fixes**:
+  - clock ticks every second when the format contains `%S`/`%T`/`%X`
+    (`schedule_next_tick`);
+  - weather parses `temp_F` when `unit` is `F`/`f`;
+  - notifications apply `[notifications] history` and `max_items`, strip
+    pseudo-markup from bodies, and keep the drop-down row count in sync;
+  - caffeine persists its active state across reloads/bars;
+  - Wayland output hotplug rebuilds bars (`wayland_set_outputs_callback`,
+    `app_outputs_changed`);
+  - tray resolves SNI service names to unique owners, matches signals against
+    either, and adds per-item match rules with the item path;
+  - `panel.exec` and Lua/weather children reset the inherited blocked signal
+    mask and `SIGCHLD`; capture polls grim's exit instead of flipping the
+    global `SIGCHLD` disposition (no zombie window);
+  - config validation guards `err` buffers and documents `background`; CLI
+    prints argument errors to stderr and rejects a dangling `-c`.
+- **Performance**: removed blocking `dbus_connection_flush()` calls from the
+  D-Bus glue pump, notify and tray dispatch/reply paths (outgoing messages
+  drain through the reactor's writable watches); compact taskbar icon uses
+  `render_icon_fit` (aspect-preserving); duplicate JSON-walker banner and
+  unused/duplicate includes removed.
+- **Version/package metadata**: `Makefile`, `src/version.h`,
+  `config/config.toml`, `PKGBUILD` (including the reproducible tarball
+  checksum), `packaging/nfpm.yaml`, `rpm/mbar.spec` (version + changelog),
+  `debian/changelog`, `README`, `Installation`, `Development`,
+  `Configuration` and SPEC updated to 0.8.4. Release artifacts: source tarball,
+  `.deb`, `.rpm`, Arch package and `SHA256SUMS`, built by the tag-triggered
+  workflow on `v0.8.4`.

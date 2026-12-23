@@ -65,6 +65,25 @@ bool parse_color(const char *str, double *r, double *g, double *b, double *a) {
     return true;
 }
 
+bool parse_color_bg(const char *str, int bg_opacity,
+                    double *r, double *g, double *b, double *a) {
+    if (!parse_color(str, r, g, b, a)) return false;
+    if (bg_opacity >= 0 && *a > 0.0)
+        *a = opacity_to_alpha(bg_opacity);
+    return true;
+}
+
+void draw_widget_bg(cairo_t *cr, const char *bg, int bg_opacity,
+                    int x, int y, int w, int h, int radius) {
+    if (!cr || !bg || !bg[0] || w <= 0 || h <= 0) return;
+    double r, g, b, a;
+    if (!parse_color_bg(bg, bg_opacity, &r, &g, &b, &a) || a <= 0.0) return;
+    if (radius < 0) radius = 0;
+    cairo_set_source_rgba(cr, r, g, b, a);
+    draw_rounded_rect(cr, x, y, w, h, radius);
+    cairo_fill(cr);
+}
+
 void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
                int y, int max_w, int line_h, const char *color, bool center) {
     if (!cr || !layout || !text) return;

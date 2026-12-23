@@ -170,7 +170,8 @@ static void tl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
         const char *fg = active ? d->active_fg
                         : urgent ? d->urgent_fg : d->inactive_fg;
         double r, g, b, a;
-        if (parse_color(bg, &r, &g, &b, &a)) {
+        if (parse_color_bg(bg, widget_eff_bg_opacity(w), &r, &g, &b, &a) &&
+            a > 0.0) {
             cairo_set_source_rgba(cr, r, g, b, a);
             draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
             cairo_fill(cr);
@@ -388,15 +389,18 @@ static void tl_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
     double r, g, b, a;
 
     /* Background + subtle border. */
-    if (parse_color("#1d1a16f5", &r, &g, &b, &a)) {
+    int dd_bg_op = bar_dd_bg_opacity(bar, w);
+    if (parse_color_bg("#1d1a16f5", dd_bg_op, &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, 0, 0, width, height, 6);
         cairo_fill(cr);
     }
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
-    cairo_set_line_width(cr, 1.0);
-    draw_rounded_rect(cr, 0.5, 0.5, width - 1, height - 1, 6);
-    cairo_stroke(cr);
+    if (dd_bg_op != 0) {
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
+        cairo_set_line_width(cr, 1.0);
+        draw_rounded_rect(cr, 0.5, 0.5, width - 1, height - 1, 6);
+        cairo_stroke(cr);
+    }
 
     /* Count clients on this tag. */
     int total_clients = 0;
@@ -447,7 +451,7 @@ static void tl_dropdown_draw(Widget *w, cairo_t *cr, int width, int height) {
     int map_x = 0, map_y = 0, map_w = 0, map_h = 0;
     tl_preview_map_box(bar, width, &map_x, &map_y, &map_w, &map_h);
 
-    if (parse_color("#141210ff", &r, &g, &b, &a)) {
+    if (parse_color_bg("#141210ff", dd_bg_op, &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, map_x, map_y, map_w, map_h, 4);
         cairo_fill(cr);

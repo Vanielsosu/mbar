@@ -15,8 +15,10 @@
 typedef struct {
     char format[32];
     int padding;
+    int radius;
     int first_day; /* 0 sunday, 1 monday */
     char fg[32];
+    char bg[32];
     int view_y, view_m;
     bool daily;    /* true for date widget: tick at midnight */
 } ClockData;
@@ -37,7 +39,12 @@ static void schedule_next_tick(Widget *w, ClockData *d) {
     long long wall = render_wall_ms();
     long long now = render_now_ms();
     long long until;
-    if (d->daily) {
+    /* A format with seconds (e.g. "%H:%M:%S", "%T", "%X") must tick every
+     * second; minute alignment would leave the seconds display stale. */
+    bool has_seconds = d->format[0] &&
+        (strstr(d->format, "%S") || strstr(d->format, "%T") ||
+         strstr(d->format, "%X"));
+    if (d->daily && !has_seconds) {
         time_t t = (time_t)(wall / 1000);
         struct tm tm;
         localtime_r(&t, &tm);
@@ -46,6 +53,8 @@ static void schedule_next_tick(Widget *w, ClockData *d) {
         tm.tm_isdst = -1;
         time_t next = mktime(&tm);
         until = (next > t) ? (long long)(next - t) * 1000 + 50 : 60000;
+    } else if (has_seconds) {
+        until = 1000 - (wall % 1000) + 50;
     } else {
         until = 60000 - (wall % 60000) + 50;
     }
@@ -71,6 +80,8 @@ static int cl_measure(Widget *w, int h) {
 static void cl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     ClockData *d = w->data;
     PangoLayout *layout = bar_layout(w->bar);
+    draw_widget_bg(cr, d->bg, widget_eff_bg_opacity(w), x, y, w->width, h,
+                   d->radius);
     char buf[64];
     clock_text(d, buf, sizeof(buf));
     draw_text(cr, layout, buf, x, y, w->width, h, d->fg, true);
@@ -109,7 +120,8 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     PangoLayout *layout = bar_dd_layout(bar);
     double r, g, b, a;
 
-    if (parse_color("#201b14f2", &r, &g, &b, &a)) {
+    if (parse_color_bg("#201b14f2", bar_dd_bg_opacity(bar, w),
+                       &r, &g, &b, &a) && a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         draw_rounded_rect(cr, 0, 0, width, height, 10);
         cairo_fill(cr);
@@ -208,9 +220,12 @@ static Widget *clock_create_kind(Bar *bar, const Config *cfg, const char *name,
     snprintf(d->format, sizeof(d->format), "%s",
              widget_opt_str(cfg, name, "format", default_fmt));
     d->padding = widget_opt_int(cfg, name, "padding", 10);
+    d->radius = widget_opt_int(cfg, name, "radius", 4);
     d->first_day = widget_opt_bool(cfg, name, "monday_first", false) ? 1 : 0;
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, name, "fg", "#d4d4d4"));
+    snprintf(d->bg, sizeof(d->bg), "%s",
+             widget_opt_str(cfg, name, "bg", ""));
 
     time_t t = (time_t)(render_wall_ms() / 1000);
     struct tm tm;

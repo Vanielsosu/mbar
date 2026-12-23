@@ -28,8 +28,9 @@ not bound to a widget context (see below).
 The options section for `lua:<name>` is `[widget.lua.<name>]` (the colon becomes
 a dot because TOML section names cannot contain `:`); every key/value in it is
 passed to the module as the `opts` table. The host also reads shared options
-(`padding`, `fg`, `icon_size`, `spacing`, `bg_radius`, `bg_margin_x`/`y`,
-`hover_bg`) — defaults and ranges are in
+(`padding`, `fg`, `bg`, `icon_size`, `spacing`, `bg_radius`, `bg_margin_x`/`y`,
+`hover_bg`, `opacity`, `bg_opacity`, `dropdown_opacity`, `dropdown_bg_opacity`)
+— defaults and ranges are in
 [Widget-Options](Widget-Options.md#bundled-lua-widgets). Clickable drop-down
 rows (`{ label = ..., callback = ... }`) are highlighted while the pointer is
 over them; informational rows and separators are not.
@@ -319,7 +320,8 @@ whenever monitor/tag state changes, and `mbar.publish("monitors")` notifies
 subscribers (bars repaint), although it does not replace the monitor/tag data
 itself. To prototype a whole compositor protocol in Lua, publish a custom topic
 from one module and have custom widgets subscribe to it (see
-[Backends](Backends.md)).
+[Backends](Backends.md) and the full five-widget walkthrough in
+[Custom IPC as Lua Widgets](Custom-IPC-Lua.md)).
 
 ## Minimal custom widget
 

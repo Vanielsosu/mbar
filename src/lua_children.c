@@ -18,7 +18,6 @@
 #include <lualib.h>
 #include <lauxlib.h>
 #include <poll.h>
-#include <signal.h>
 #include <unistd.h>
 
 #include "bar.h"
@@ -26,25 +25,41 @@
 #include "widget.h"
 #include "widgets/widget_int.h"
 
+static bool lw_spawn_pipe(const char *cmd, bool new_pgroup,
+                          int *out_fd, pid_t *out_pid, const char *what);
+
 /* panel.exec(cmd) -> string|nil. Runs cmd through /bin/sh -c, reads stdout
  * (capped at LUA_EXEC_MAX bytes), trims trailing CR/LF, returns it as a Lua
- * string. Returns nil on popen failure; never crashes or leaks fds. */
+ * string. Uses the same fork/pipe path as panel.watch() so the child does not
+ * inherit the panel's blocked signal mask or SIGCHLD=SIG_IGN (popen() leaves
+ * both in place and then waits in a context where waitpid() fails). */
 int l_panel_exec(lua_State *ls) {
     const char *cmd = luaL_checkstring(ls, 1);
-    /* popen() already runs the command through /bin/sh -c; pass it verbatim
-     * so commands containing single quotes (e.g. playerctl --format
-     * '{{title}}|{{artist}}') keep working instead of breaking the quoting. */
-    FILE *fp = popen(cmd, "r");
-    if (!fp) { lua_pushnil(ls); return 1; }
+    int fd = -1;
+    pid_t pid = 0;
+    if (!lw_spawn_pipe(cmd, true, &fd, &pid, "exec")) {
+        lua_pushnil(ls);
+        return 1;
+    }
 
     char buf[LUA_EXEC_MAX + 1];
     size_t total = 0;
     while (total < LUA_EXEC_MAX) {
-        size_t n = fread(buf + total, 1, LUA_EXEC_MAX - total, fp);
-        if (n == 0) break;
-        total += n;
+        ssize_t n = read(fd, buf + total, LUA_EXEC_MAX - total);
+        if (n > 0) {
+            total += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd p = { .fd = fd, .events = POLLIN };
+            if (poll(&p, 1, -1) < 0 && errno != EINTR) break;
+        } else {
+            break; /* EOF or read error */
+        }
     }
-    pclose(fp); /* always closes the pipe; no fd leak */
+    /* Output cap reached: stop a chatty command instead of letting it run on. */
+    if (total >= LUA_EXEC_MAX && pid > 0) kill(-pid, SIGTERM);
+    close(fd);
     buf[total] = '\0';
 
     /* Trim trailing CR/LF. */
@@ -89,6 +104,11 @@ static bool lw_spawn_pipe(const char *cmd, bool new_pgroup,
         sigset_t empty;
         sigemptyset(&empty);
         sigprocmask(SIG_SETMASK, &empty, NULL);
+        signal(SIGCHLD, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
+        signal(SIGUSR1, SIG_DFL);
         if (new_pgroup) setpgid(0, 0);
         int devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
         if (devnull >= 0) {

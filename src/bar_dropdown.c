@@ -144,9 +144,16 @@ void bar_dd_draw(Bar *bar) {
     cairo_set_source_rgba(bar->dd.cr, 0, 0, 0, 0);
     cairo_paint(bar->dd.cr);
     cairo_set_operator(bar->dd.cr, CAIRO_OPERATOR_OVER);
-    if (bar->dd.owner->ops->dropdown_draw)
+    int dd_op = bar_dd_opacity(bar, bar->dd.owner);
+    if (dd_op > 0 && bar->dd.owner->ops->dropdown_draw) {
+        if (dd_op < 100) cairo_push_group(bar->dd.cr);
         bar->dd.owner->ops->dropdown_draw(bar->dd.owner, bar->dd.cr,
                                           bar->dd.w, bar->dd.h);
+        if (dd_op < 100) {
+            cairo_pop_group_to_source(bar->dd.cr);
+            cairo_paint_with_alpha(bar->dd.cr, opacity_to_alpha(dd_op));
+        }
+    }
     cairo_restore(bar->dd.cr);
     cairo_surface_flush(bar->dd.cs);
 

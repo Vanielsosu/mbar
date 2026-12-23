@@ -30,11 +30,16 @@ typedef struct {
     int icon_size;
     bool show_text;
     bool active;
+    bool applied;        /* inhibitor created on the current bar surface */
     bool supported;      /* compositor exposes zwp_idle_inhibit_manager_v1 */
     bool warned;         /* printed the unsupported warning once */
     /* Active pill inset (bar-level defaults, overridable per widget). */
     int pill_margin_x, pill_margin_y;
 } CaffeineData;
+
+/* Process-wide inhibition state: survives bar/config reloads so the caffeine
+ * toggle does not silently switch off when bars are recreated. */
+static bool g_caffeine_active;
 
 static int cf_measure(Widget *w, int h) {
     (void)h;
@@ -63,16 +68,20 @@ static void cf_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     CaffeineData *d = w->data;
     double r, g, b, a;
 
+    /* Bars are created before their surface, so the inhibitor can only be
+     * attached once drawing starts; do it here and re-sync across reloads. */
+    if (d->active != g_caffeine_active) {
+        d->active = g_caffeine_active;
+        d->applied = false;
+    }
+    if (d->active && !d->applied) {
+        d->applied = wayland_surface_set_idle_inhibit(bar_surface(w->bar), true);
+    }
+
     /* Rounded background when active, or when bg has any alpha. */
-    bool has_bg = false;
-    if (parse_color(d->bg, &r, &g, &b, &a) && a > 0.0) has_bg = true;
-    if (d->active && parse_color(d->active_bg, &r, &g, &b, &a) && a > 0.0)
-        has_bg = true;
-    if (has_bg) {
-        if (d->active)
-            parse_color(d->active_bg, &r, &g, &b, &a);
-        else
-            parse_color(d->bg, &r, &g, &b, &a);
+    const char *fill_col = d->active ? d->active_bg : d->bg;
+    if (parse_color_bg(fill_col, widget_eff_bg_opacity(w), &r, &g, &b, &a) &&
+        a > 0.0) {
         cairo_set_source_rgba(cr, r, g, b, a);
         /* Pill geometry: the widget rect inset by the pill margins. */
         int pw = w->width - 2 * d->pill_margin_x;
@@ -123,7 +132,8 @@ static bool cf_click(Widget *w, uint32_t button, int x, int y) {
         return false;
     }
     d->active = !d->active;
-    wayland_surface_set_idle_inhibit(bar_surface(w->bar), d->active);
+    g_caffeine_active = d->active;
+    d->applied = wayland_surface_set_idle_inhibit(bar_surface(w->bar), d->active);
     bar_redraw(w->bar);
     return true;
 }
@@ -131,12 +141,13 @@ static bool cf_click(Widget *w, uint32_t button, int x, int y) {
 static void cf_init(Widget *w) {
     CaffeineData *d = w->data;
     d->supported = wayland_has_idle_inhibit(bar_wl(w->bar));
-    d->active = false;
+    d->active = g_caffeine_active;
+    d->applied = false;
 }
 
 static void cf_destroy(Widget *w) {
     CaffeineData *d = w->data;
-    if (d && d->active)
+    if (d && d->applied)
         wayland_surface_set_idle_inhibit(bar_surface(w->bar), false);
     free(w->data);
 }

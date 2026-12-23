@@ -35,7 +35,23 @@ struct Widget *widget_create(const char *name, struct Bar *bar) {
     else
         log_warn("widget: unknown widget '%s' ignored\n", name);
 
-    if (w && w->ops && w->ops->init) w->ops->init(w);
+    if (w) {
+        char opt_type[WIDGET_NAME_MAX];
+        if (strncmp(name, "lua:", 4) == 0)
+            snprintf(opt_type, sizeof(opt_type), "lua.%s", name + 4);
+        else
+            snprintf(opt_type, sizeof(opt_type), "%s", name);
+        w->opacity = widget_opt_opacity(cfg, opt_type, "opacity", 100);
+        w->bg_opacity = widget_opt_opacity(cfg, opt_type, "bg_opacity",
+                                           OPACITY_UNSET);
+        w->dropdown_opacity = widget_opt_opacity(cfg, opt_type,
+                                                 "dropdown_opacity",
+                                                 OPACITY_UNSET);
+        w->dropdown_bg_opacity = widget_opt_opacity(cfg, opt_type,
+                                                    "dropdown_bg_opacity",
+                                                    OPACITY_UNSET);
+        if (w->ops && w->ops->init) w->ops->init(w);
+    }
     return w;
 }
 
@@ -52,6 +68,10 @@ const char *widget_opt_str(const Config *cfg, const char *type, const char *key,
 
 int widget_opt_int(const Config *cfg, const char *type, const char *key, int dflt) {
     return config_widget_int(cfg, type, key, dflt);
+}
+
+int widget_opt_opacity(const Config *cfg, const char *type, const char *key, int dflt) {
+    return config_widget_opacity(cfg, type, key, dflt);
 }
 
 bool widget_opt_bool(const Config *cfg, const char *type, const char *key, bool dflt) {

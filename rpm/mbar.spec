@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.8.3
+Version:        0.8.4
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -48,6 +48,13 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Wed Dec 23 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.4-1
+- Transparency controls (opacity/bg_opacity, dropdown opacity, per-widget bg/radius), upright vertical bars (rotate = false).
+- Keyboard layout config follows MangoWM includes/globs; 1-based layout cycling.
+- Review fixes: clock second ticks, weather unit F, notification history/max_items and markup stripping, caffeine reload persistence, output hotplug, tray SNI owner/path signal matching, child signal masks, capture cleanup, config validation, non-blocking D-Bus, taskbar icon aspect ratio, CLI handling.
+- New Custom IPC (Lua) guide; docs and packaging updated for 0.8.4.
+- Tests: C 688, core 100, bytebuf 100, Lua 213, all passing; sanitizer clean.
+
 * Mon Dec 21 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.3-1
 - Panel menu and quick settings: right-click unused bar space for Reload config, Quick settings (autohide, theme, wallpaper, edit config, reload config & Lua) and `[quick_menu] items` commands.
 - Keyboard layout picker: `[widget.keyboard] layouts` / `mango_config`, auto-read from MangoWM `xkb_rules_layout`; click/scroll cycling and layout drop-down.

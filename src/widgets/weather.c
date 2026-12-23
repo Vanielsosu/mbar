@@ -18,7 +18,9 @@ typedef struct {
     int interval;
     char unit[8];
     int padding;
+    int radius;
     char fg[32];
+    char bg[32];
     bool fetching;
     pid_t pid;
     int fd;
@@ -57,6 +59,11 @@ static void wf_fetch(WeatherData *d) {
         sigset_t empty;
         sigemptyset(&empty);
         sigprocmask(SIG_SETMASK, &empty, NULL);
+        signal(SIGCHLD, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
+        signal(SIGUSR1, SIG_DFL);
         close(pfd[0]);
         if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
         close(pfd[1]);
@@ -81,8 +88,11 @@ static void wf_parse(WeatherData *d) {
 
     int temp = 0;
     bool have_temp = false;
-    const char *p = strstr(buf, "\"temp_C\":");
-    if (!p) p = strstr(buf, "\"temp_F\":");
+    /* Honour the configured unit: wttr.in includes both temp_C and temp_F,
+     * so always preferring temp_C would show Celsius even for unit = "F". */
+    bool want_f = d->unit[0] == 'F' || d->unit[0] == 'f';
+    const char *p = strstr(buf, want_f ? "\"temp_F\":" : "\"temp_C\":");
+    if (!p) p = strstr(buf, want_f ? "\"temp_C\":" : "\"temp_F\":");
     if (p) {
         p = strchr(p, ':');
         if (p) {
@@ -176,6 +186,8 @@ static int wf_measure(Widget *w, int h) {
 static void wf_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     WeatherData *d = w->data;
     if (!d->have) return;
+    draw_widget_bg(cr, d->bg, widget_eff_bg_opacity(w), x, y, w->width, h,
+                   d->radius);
     draw_text(cr, bar_layout(w->bar), d->text, x, y, w->width, h, d->fg, true);
 }
 
@@ -206,8 +218,11 @@ Widget *weather_widget_create(Bar *bar, const Config *cfg) {
     snprintf(d->unit, sizeof(d->unit), "%s",
              widget_opt_str(cfg, "weather", "unit", "C"));
     d->padding = widget_opt_int(cfg, "weather", "padding", 10);
+    d->radius = widget_opt_int(cfg, "weather", "radius", 4);
     snprintf(d->fg, sizeof(d->fg), "%s",
              widget_opt_str(cfg, "weather", "fg", "#d4d4d4"));
+    snprintf(d->bg, sizeof(d->bg), "%s",
+             widget_opt_str(cfg, "weather", "bg", ""));
     static const struct WidgetOps ops = {
         .init = wf_init,
         .measure = wf_measure,

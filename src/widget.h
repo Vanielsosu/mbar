@@ -24,6 +24,10 @@ struct Widget {
     int width;
     int width_min;
     int height;
+    int opacity;             /* 0..100 whole-widget opacity (default 100) */
+    int bg_opacity;          /* OPACITY_UNSET or 0..100 widget background/pill opacity */
+    int dropdown_opacity;    /* OPACITY_UNSET or 0..100 drop-down whole opacity */
+    int dropdown_bg_opacity; /* OPACITY_UNSET or 0..100 drop-down background opacity */
     bool align_center;
     bool upright;          /* vertical bar with rotate=false: rows stack upright */
     bool hovered;          /* pointer is currently over this widget */
@@ -67,6 +71,7 @@ struct Widget *widget_create(const char *name, struct Bar *bar);
 void widget_free(struct Widget *w);
 
 int  widget_opt_int(const Config *cfg, const char *type, const char *key, int dflt);
+int  widget_opt_opacity(const Config *cfg, const char *type, const char *key, int dflt);
 bool widget_opt_bool(const Config *cfg, const char *type, const char *key, bool dflt);
 const char *widget_opt_str(const Config *cfg, const char *type, const char *key,
                            const char *dflt);

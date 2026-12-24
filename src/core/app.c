@@ -52,6 +52,10 @@ typedef struct App {
     Wallpaper *wallpaper;
     DbusGlue *notify_glue;
     DbusGlue *tray_glue;
+    bool notify_dispatch_pending;
+    bool tray_dispatch_pending;
+    bool in_tray_dispatch;
+    long long next_tray_housekeep;
 
     /* Compositor state shared by all bars (fed by watcher streams). */
     IpcMonitor *monitors;
@@ -119,7 +123,32 @@ static void app_outputs_changed(void *ud) {
 }
 
 static void app_notify_changed(void *ud) { app_publish((App *)ud, STATEBUS_TOPIC_NOTIFY); }
-static void app_tray_changed(void *ud) { app_publish((App *)ud, STATEBUS_TOPIC_TRAY); }
+static void app_tray_changed(void *ud) {
+    App *a = ud;
+    if (!a->in_tray_dispatch)
+        a->tray_dispatch_pending = true;
+    app_publish(a, STATEBUS_TOPIC_TRAY);
+}
+
+/* libdbus invokes these whenever incoming messages enter a connection's
+ * queue (from reactor watches, timeouts, or synchronous replies), allowing
+ * app_after() to skip D-Bus dispatch on unrelated wakeups without ever
+ * stranding queued messages. */
+static void app_notify_dbus_status(DBusConnection *conn,
+                                   DBusDispatchStatus status, void *ud) {
+    (void)conn;
+    App *a = ud;
+    if (status == DBUS_DISPATCH_DATA_REMAINS)
+        a->notify_dispatch_pending = true;
+}
+
+static void app_tray_dbus_status(DBusConnection *conn,
+                                 DBusDispatchStatus status, void *ud) {
+    (void)conn;
+    App *a = ud;
+    if (status == DBUS_DISPATCH_DATA_REMAINS)
+        a->tray_dispatch_pending = true;
+}
 
 /* Toasts follow the configured [toast] monitor when set; otherwise they
  * follow the focused window's monitor, then the first monitor, then the
@@ -368,10 +397,14 @@ static void app_notifications_sync(App *a) {
     const Config *cfg = app_cfg(a);
     if (!cfg->notifications.enabled) {
         if (a->notify) {
+            DBusConnection *conn = notify_connection(a->notify);
+            if (conn)
+                dbus_connection_set_dispatch_status_function(conn, NULL, NULL, NULL);
             if (a->notify_glue) {
                 dbus_glue_detach(a->notify_glue);
                 a->notify_glue = NULL;
             }
+            a->notify_dispatch_pending = false;
             notify_set_global(NULL);
             notify_destroy(a->notify);
             a->notify = NULL;
@@ -393,6 +426,11 @@ static void app_notifications_sync(App *a) {
         a->notify_glue = dbus_glue_attach(a->reactor, conn);
         if (!a->notify_glue)
             log_warn("mbar: warning: cannot attach notification D-Bus watches\n");
+        dbus_connection_set_dispatch_status_function(conn,
+                app_notify_dbus_status, a, NULL);
+        if (dbus_connection_get_dispatch_status(conn) ==
+            DBUS_DISPATCH_DATA_REMAINS)
+            a->notify_dispatch_pending = true;
     }
 }
 
@@ -531,6 +569,9 @@ static void app_schedule_tick(App *a, long long now) {
         CONSIDER(bar_next_deadline(a->bars[i], now));
     CONSIDER(wallpaper_next_deadline(a->wallpaper, now));
     if (a->notify) CONSIDER(notify_next_deadline(a->notify));
+    if ((a->notify && a->notify_dispatch_pending) ||
+        (tray_active() && a->tray_dispatch_pending))
+        CONSIDER(now);
     if (log_enabled()) CONSIDER(a->next_mem_log);
 #undef CONSIDER
 
@@ -596,13 +637,62 @@ static void app_after(void *ud) {
         now = app_now();
     }
 
-    /* Pump the D-Bus connections on every iteration, not only when an fd
-     * event was reported: a message can be read from the socket without
-     * being dispatched (leaving it stranded until the next unrelated event),
-     * which makes callers like notification daemons wait for their reply.
-     * read_write_dispatch(...,0) is non-blocking. */
-    if (a->notify) notify_dispatch(a->notify);
-    if (tray_active()) tray_dispatch();
+    /* Dispatch D-Bus connections only when their watches/timeouts/hooks
+     * reported pending data, when libdbus still holds queued messages, when
+     * fallback polling is active (no DbusGlue), or when tray periodic
+     * housekeeping (liveness sweep / bus scan) is due. */
+    if (a->notify) {
+        DBusConnection *conn = notify_connection(a->notify);
+        bool pending = !a->notify_glue || a->notify_dispatch_pending ||
+                       (conn && dbus_connection_get_dispatch_status(conn) ==
+                                DBUS_DISPATCH_DATA_REMAINS);
+        if (pending) {
+            a->notify_dispatch_pending = false;
+            if (!a->notify_glue) {
+                notify_dispatch(a->notify);
+            } else {
+                while (conn &&
+                       dbus_connection_get_dispatch_status(conn) ==
+                       DBUS_DISPATCH_DATA_REMAINS) {
+                    if (dbus_connection_dispatch(conn) !=
+                        DBUS_DISPATCH_DATA_REMAINS)
+                        break;
+                }
+            }
+        }
+    }
+    if (tray_active()) {
+        DBusConnection *conn = tray_connection();
+        bool due = (now >= a->next_tray_housekeep);
+        bool pending = !a->tray_glue || a->tray_dispatch_pending || due ||
+                       (conn && dbus_connection_get_dispatch_status(conn) ==
+                                DBUS_DISPATCH_DATA_REMAINS);
+        if (pending) {
+            a->tray_dispatch_pending = false;
+            if (due) a->next_tray_housekeep = now + 1000;
+            a->in_tray_dispatch = true;
+            tray_dispatch();
+            a->in_tray_dispatch = false;
+            bool drained = false;
+            while (conn &&
+                   dbus_connection_get_dispatch_status(conn) ==
+                   DBUS_DISPATCH_DATA_REMAINS) {
+                drained = true;
+                if (dbus_connection_dispatch(conn) != DBUS_DISPATCH_DATA_REMAINS)
+                    break;
+            }
+            if (drained) {
+                a->tray_dispatch_pending = false;
+                a->in_tray_dispatch = true;
+                tray_dispatch();
+                a->in_tray_dispatch = false;
+            } else {
+                a->tray_dispatch_pending =
+                    conn && dbus_connection_get_dispatch_status(conn) ==
+                            DBUS_DISPATCH_DATA_REMAINS;
+            }
+        }
+    }
 
     if (a->mem_requested) {
         log_mem("signal");
@@ -722,6 +812,16 @@ static void app_cleanup(App *a) {
         *slots[i] = NULL;
     }
     /* D-Bus glue must be detached before their connections die. */
+    if (a->notify) {
+        DBusConnection *conn = notify_connection(a->notify);
+        if (conn)
+            dbus_connection_set_dispatch_status_function(conn, NULL, NULL, NULL);
+    }
+    if (tray_active()) {
+        DBusConnection *conn = tray_connection();
+        if (conn)
+            dbus_connection_set_dispatch_status_function(conn, NULL, NULL, NULL);
+    }
     if (a->notify_glue) {
         dbus_glue_detach(a->notify_glue);
         a->notify_glue = NULL;
@@ -853,7 +953,8 @@ int app_run(ConfigArena *config, const char *config_path) {
         log_warn("mbar: warning: cannot poll compositor fd\n");
 
     /* D-Bus watch/timeout dispatch is bridged onto the reactor for both
-     * connections; tray_dispatch()/notify_dispatch() still pump each pass. */
+     * connections; dispatch status hooks ensure queued messages never stall
+     * without unconditionally polling D-Bus on unrelated wakeups. */
     if (a.notify) {
         DBusConnection *conn = notify_connection(a.notify);
         if (conn) {
@@ -861,6 +962,11 @@ int app_run(ConfigArena *config, const char *config_path) {
             if (!a.notify_glue)
                 log_warn("mbar: warning: cannot attach notification "
                          "D-Bus watches\n");
+            dbus_connection_set_dispatch_status_function(conn,
+                    app_notify_dbus_status, &a, NULL);
+            if (dbus_connection_get_dispatch_status(conn) ==
+                DBUS_DISPATCH_DATA_REMAINS)
+                a.notify_dispatch_pending = true;
         }
     }
     if (tray_active()) {
@@ -869,7 +975,13 @@ int app_run(ConfigArena *config, const char *config_path) {
             a.tray_glue = dbus_glue_attach(a.reactor, conn);
             if (!a.tray_glue)
                 log_warn("mbar: warning: cannot attach tray D-Bus watches\n");
+            dbus_connection_set_dispatch_status_function(conn,
+                    app_tray_dbus_status, &a, NULL);
+            if (dbus_connection_get_dispatch_status(conn) ==
+                DBUS_DISPATCH_DATA_REMAINS)
+                a.tray_dispatch_pending = true;
         }
+        a.next_tray_housekeep = app_now() + 1000;
     }
 
     reactor_set_prepare(a.reactor, app_prepare, &a);

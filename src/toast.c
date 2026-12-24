@@ -30,12 +30,14 @@ typedef struct {
     char summary[256];
     char body[1024];
     int urgency;
-    cairo_surface_t *icon; /* owned copy of the notification icon, or NULL */
+    cairo_surface_t *icon; /* refcounted notification icon surface, or NULL */
     bool icon_round;       /* raw image-data icon: draw clipped to a circle */
 } TSlot;
 
 struct Toast {
     char font[96];      /* copy of cfg->font: no pointer into the config arena */
+    PangoFontDescription *font_desc; /* cached parsed font description */
+    PangoLayout *layout;             /* cached PangoLayout reused across renders */
     ToastCfg tcfg;      /* copy of cfg->toast */
     int opacity;        /* resolved whole-toast opacity 0..100 */
     int bg_opacity;     /* resolved toast bg opacity 0..100 or OPACITY_UNSET */
@@ -43,6 +45,14 @@ struct Toast {
     char output[64]; /* monitor the toasts appear on; "" = compositor default */
     TSlot slots[MAX_TOASTS];
 };
+
+static void toast_update_font(Toast *t) {
+    if (t->font_desc) pango_font_description_free(t->font_desc);
+    t->font_desc = pango_font_description_from_string(
+        t->font[0] ? t->font : "sans 10");
+    if (t->layout && t->font_desc)
+        pango_layout_set_font_description(t->layout, t->font_desc);
+}
 
 /* --- drawing ------------------------------------------------------------ */
 
@@ -64,11 +74,6 @@ static void slot_render(Toast *t, TSlot *slot) {
         return;
     }
     cairo_t *cr = cairo_create(surf);
-    PangoLayout *layout = pango_cairo_create_layout(cr);
-    PangoFontDescription *font =
-        pango_font_description_from_string(t->font[0] ? t->font : "sans 10");
-    pango_layout_set_font_description(layout, font);
-    pango_font_description_free(font);
 
     /* Background + accent stripe. */
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
@@ -76,13 +81,21 @@ static void slot_render(Toast *t, TSlot *slot) {
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     if (t->opacity <= 0) {
-        g_object_unref(layout);
         cairo_destroy(cr);
         cairo_surface_destroy(surf);
         wayland_surface_commit(slot->surface, buf);
         slot->drawn = true;
         return;
     }
+
+    if (!t->layout) {
+        t->layout = pango_cairo_create_layout(cr);
+        if (t->layout && t->font_desc)
+            pango_layout_set_font_description(t->layout, t->font_desc);
+    } else {
+        pango_cairo_update_layout(cr, t->layout);
+    }
+    PangoLayout *layout = t->layout;
     bool use_group = t->opacity < 100;
     if (use_group) cairo_push_group(cr);
 
@@ -132,7 +145,7 @@ static void slot_render(Toast *t, TSlot *slot) {
               18, "#8a8a8a", false);
     draw_text(cr, layout, slot->summary, x, 25, tw, 22, "#f0f0f0", false);
     if (slot->body[0]) {
-        pango_layout_set_width(layout, -1);
+        if (layout) pango_layout_set_width(layout, -1);
         draw_text(cr, layout, slot->body, x, 51, tw, 28, "#b8b8b8", false);
     }
 
@@ -141,7 +154,6 @@ static void slot_render(Toast *t, TSlot *slot) {
         cairo_paint_with_alpha(cr, opacity_to_alpha(t->opacity));
     }
 
-    g_object_unref(layout);
     cairo_destroy(cr);
     cairo_surface_destroy(surf);
     wayland_surface_commit(slot->surface, buf);
@@ -187,6 +199,7 @@ Toast *toast_init(const Config *cfg, Wl *wl) {
     Toast *t = calloc(1, sizeof(*t));
     if (!t) return NULL;
     snprintf(t->font, sizeof(t->font), "%s", cfg->font);
+    toast_update_font(t);
     t->tcfg = cfg->toast;
     t->opacity = config_toast_opacity(cfg);
     t->bg_opacity = config_toast_bg_opacity(cfg);
@@ -210,6 +223,9 @@ void toast_reload(Toast *t, const Config *cfg) {
     t->tcfg = cfg->toast;
     t->opacity = config_toast_opacity(cfg);
     t->bg_opacity = config_toast_bg_opacity(cfg);
+    bool font_changed = strcmp(oldfont, t->font) != 0;
+    if (font_changed || !t->font_desc)
+        toast_update_font(t);
     /* Geometry/position/margin changes cannot be applied to existing
      * configured surfaces: drop them and let the next toast_sync() recreate
      * the still-popup notifications with the new layout. */
@@ -219,7 +235,7 @@ void toast_reload(Toast *t, const Config *cfg) {
                         old.width != t->tcfg.width ||
                         old.max_visible != t->tcfg.max_visible ||
                         strcmp(old.monitor, t->tcfg.monitor) != 0 ||
-                        strcmp(oldfont, t->font) != 0;
+                        font_changed;
     if (geom_changed) {
         for (int i = 0; i < MAX_TOASTS; i++)
             if (t->slots[i].surface) slot_destroy(t, &t->slots[i]);
@@ -248,6 +264,14 @@ void toast_destroy(Toast *t) {
     if (!t) return;
     for (int i = 0; i < MAX_TOASTS; i++)
         slot_destroy(t, &t->slots[i]);
+    if (t->layout) {
+        g_object_unref(t->layout);
+        t->layout = NULL;
+    }
+    if (t->font_desc) {
+        pango_font_description_free(t->font_desc);
+        t->font_desc = NULL;
+    }
     free(t);
 }
 
@@ -274,29 +298,18 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
     snprintf(slot->body, sizeof(slot->body), "%s", nt->body);
     slot->urgency = nt->urgency;
 
-    /* Own a copy of the notification icon: the cached surface belongs to the
-     * Notify history and can be dropped while the toast is still visible. */
+    /* Share the notification's icon surface via Cairo reference counting:
+     * it stays alive even if the Notify history slot or icon cache evicts it
+     * while the toast is still visible, without copying pixels. */
     slot->icon = NULL;
     slot->icon_round = false;
     Notify *n = notify_global();
     cairo_surface_t *src = n ? notify_notification_icon(n, nt) : NULL;
-    if (src) {
-        int iw = cairo_image_surface_get_width(src);
-        int ih = cairo_image_surface_get_height(src);
-        if (iw > 0 && ih > 0) {
-            cairo_surface_t *copy = cairo_image_surface_create(
-                CAIRO_FORMAT_ARGB32, iw, ih);
-            if (cairo_surface_status(copy) == CAIRO_STATUS_SUCCESS) {
-                cairo_t *cr = cairo_create(copy);
-                cairo_set_source_surface(cr, src, 0, 0);
-                cairo_paint(cr);
-                cairo_destroy(cr);
-                slot->icon = copy;
-                slot->icon_round = (nt->icon_data != NULL);
-            } else {
-                cairo_surface_destroy(copy);
-            }
-        }
+    if (src && cairo_surface_status(src) == CAIRO_STATUS_SUCCESS &&
+        cairo_image_surface_get_width(src) > 0 &&
+        cairo_image_surface_get_height(src) > 0) {
+        slot->icon = cairo_surface_reference(src);
+        slot->icon_round = (nt->icon_data != NULL);
     }
 
     int width = t->tcfg.width > 0 ? t->tcfg.width : TOAST_W;

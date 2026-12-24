@@ -144,35 +144,67 @@ void render_icon_fit(cairo_t *cr, cairo_surface_t *sur, double x, double y,
     cairo_restore(cr);
 }
 
+static void pixbuf_blit_to_surface(GdkPixbuf *pb, cairo_surface_t *sur,
+                                   int src_x, int src_y,
+                                   int dst_x, int dst_y,
+                                   int copy_w, int copy_h) {
+    int nch = gdk_pixbuf_get_n_channels(pb);
+    if (nch <= 0 || copy_w <= 0 || copy_h <= 0) return;
+    int src_stride = gdk_pixbuf_get_rowstride(pb);
+    const guchar *px = gdk_pixbuf_get_pixels(pb);
+    unsigned char *dst_base = cairo_image_surface_get_data(sur);
+    int dst_stride = cairo_image_surface_get_stride(sur);
+
+    for (int yy = 0; yy < copy_h; yy++) {
+        const guchar *row = px + (size_t)(src_y + yy) * (size_t)src_stride
+                               + (size_t)src_x * (size_t)nch;
+        unsigned char *dst = dst_base + (size_t)(dst_y + yy) * (size_t)dst_stride
+                                      + (size_t)dst_x * 4;
+        if (nch == 3) {
+            for (int xx = 0; xx < copy_w; xx++) {
+                dst[xx * 4 + 0] = row[xx * 3 + 2];
+                dst[xx * 4 + 1] = row[xx * 3 + 1];
+                dst[xx * 4 + 2] = row[xx * 3 + 0];
+                dst[xx * 4 + 3] = 255;
+            }
+        } else if (nch == 4) {
+            for (int xx = 0; xx < copy_w; xx++) {
+                unsigned char R = row[xx * 4 + 0];
+                unsigned char G = row[xx * 4 + 1];
+                unsigned char B = row[xx * 4 + 2];
+                unsigned char A = row[xx * 4 + 3];
+                dst[xx * 4 + 0] = (unsigned char)((unsigned)B * A / 255);
+                dst[xx * 4 + 1] = (unsigned char)((unsigned)G * A / 255);
+                dst[xx * 4 + 2] = (unsigned char)((unsigned)R * A / 255);
+                dst[xx * 4 + 3] = A;
+            }
+        } else {
+            for (int xx = 0; xx < copy_w; xx++) {
+                unsigned char R = row[xx * nch + 0];
+                unsigned char G = nch > 1 ? row[xx * nch + 1] : R;
+                unsigned char B = nch > 2 ? row[xx * nch + 2] : R;
+                unsigned char A = nch > 3 ? row[xx * nch + 3] : 255;
+                dst[xx * 4 + 0] = (unsigned char)((unsigned)B * A / 255);
+                dst[xx * 4 + 1] = (unsigned char)((unsigned)G * A / 255);
+                dst[xx * 4 + 2] = (unsigned char)((unsigned)R * A / 255);
+                dst[xx * 4 + 3] = A;
+            }
+        }
+    }
+    cairo_surface_mark_dirty(sur);
+}
+
 static cairo_surface_t *pixbuf_to_surface(GdkPixbuf *pb) {
     int sw = gdk_pixbuf_get_width(pb);
     int sh = gdk_pixbuf_get_height(pb);
-    int nch = gdk_pixbuf_get_n_channels(pb);
-    int src_stride = gdk_pixbuf_get_rowstride(pb);
-    const guchar *px = gdk_pixbuf_get_pixels(pb);
+    if (sw <= 0 || sh <= 0) return NULL;
 
     cairo_surface_t *sur = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sw, sh);
     if (cairo_surface_status(sur) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(sur);
         return NULL;
     }
-    unsigned char *dst_base = cairo_image_surface_get_data(sur);
-    int dst_stride = cairo_image_surface_get_stride(sur);
-    for (int yy = 0; yy < sh; yy++) {
-        const guchar *row = px + (size_t)yy * src_stride;
-        unsigned char *dst = dst_base + (size_t)yy * dst_stride;
-        for (int xx = 0; xx < sw; xx++) {
-            unsigned char R = row[xx * nch + 0];
-            unsigned char G = nch > 1 ? row[xx * nch + 1] : R;
-            unsigned char B = nch > 2 ? row[xx * nch + 2] : R;
-            unsigned char A = nch > 3 ? row[xx * nch + 3] : 255;
-            dst[xx * 4 + 0] = (unsigned char)(B * A / 255);
-            dst[xx * 4 + 1] = (unsigned char)(G * A / 255);
-            dst[xx * 4 + 2] = (unsigned char)(R * A / 255);
-            dst[xx * 4 + 3] = A;
-        }
-    }
-    cairo_surface_mark_dirty(sur);
+    pixbuf_blit_to_surface(pb, sur, 0, 0, 0, 0, sw, sh);
     return sur;
 }
 
@@ -215,14 +247,100 @@ static cairo_surface_t *scale_surface(cairo_surface_t *tmp, int sw, int sh,
 cairo_surface_t *render_image_load(const char *path, int target_w, int target_h,
                                    int mode) {
     if (!path || target_w <= 0 || target_h <= 0) return NULL;
+
     GError *err = NULL;
-    GdkPixbuf *pb = gdk_pixbuf_new_from_file(path, &err);
+    GdkPixbuf *pb = NULL;
+    int cover_w = 0, cover_h = 0;
+
+    if (mode == RENDER_MODE_FILL) {
+        gint orig_w = 0, orig_h = 0;
+        if (gdk_pixbuf_get_file_info(path, &orig_w, &orig_h) != NULL &&
+            orig_w > 0 && orig_h > 0) {
+            double sx = (double)target_w / (double)orig_w;
+            double sy = (double)target_h / (double)orig_h;
+            double scale = sx > sy ? sx : sy;
+            double cw_d = ceil((double)orig_w * scale);
+            double ch_d = ceil((double)orig_h * scale);
+            if (cw_d >= 1.0 && ch_d >= 1.0 &&
+                cw_d <= 32768.0 && ch_d <= 32768.0) {
+                cover_w = (int)cw_d;
+                cover_h = (int)ch_d;
+                if (cover_w < target_w) cover_w = target_w;
+                if (cover_h < target_h) cover_h = target_h;
+                pb = gdk_pixbuf_new_from_file_at_scale(path, cover_w, cover_h,
+                                                       TRUE, &err);
+            }
+        }
+        if (!pb && !err)
+            pb = gdk_pixbuf_new_from_file(path, &err);
+    } else if (mode == RENDER_MODE_FIT) {
+        pb = gdk_pixbuf_new_from_file_at_scale(path, target_w, target_h,
+                                               TRUE, &err);
+    } else { /* RENDER_MODE_STRETCH */
+        pb = gdk_pixbuf_new_from_file_at_scale(path, target_w, target_h,
+                                               FALSE, &err);
+    }
+
     if (!pb) {
         if (err) { log_warn("render: %s: %s\n", path, err->message); g_error_free(err); }
         return NULL;
     }
+
     int sw = gdk_pixbuf_get_width(pb);
     int sh = gdk_pixbuf_get_height(pb);
+    if (sw <= 0 || sh <= 0) {
+        g_object_unref(pb);
+        return NULL;
+    }
+
+    /* Direct conversion into the final target-sized Cairo surface without a
+     * full-resolution intermediate surface or redundant Cairo scaling pass. */
+    if (mode == RENDER_MODE_FILL) {
+        if (cover_w > 0 && cover_h > 0 &&
+            sw >= target_w && sh >= target_h &&
+            sw <= cover_w + 1 && sh <= cover_h + 1) {
+            cairo_surface_t *out =
+                cairo_image_surface_create(CAIRO_FORMAT_ARGB32, target_w, target_h);
+            if (cairo_surface_status(out) != CAIRO_STATUS_SUCCESS) {
+                cairo_surface_destroy(out);
+                g_object_unref(pb);
+                return NULL;
+            }
+            int src_x = (sw - target_w) / 2;
+            int src_y = (sh - target_h) / 2;
+            pixbuf_blit_to_surface(pb, out, src_x, src_y, 0, 0, target_w, target_h);
+            g_object_unref(pb);
+            return out;
+        }
+    } else if (mode == RENDER_MODE_FIT) {
+        if (sw == target_w && sh == target_h) {
+            cairo_surface_t *out = pixbuf_to_surface(pb);
+            g_object_unref(pb);
+            return out;
+        }
+        if (sw <= target_w && sh <= target_h) {
+            cairo_surface_t *out =
+                cairo_image_surface_create(CAIRO_FORMAT_ARGB32, target_w, target_h);
+            if (cairo_surface_status(out) != CAIRO_STATUS_SUCCESS) {
+                cairo_surface_destroy(out);
+                g_object_unref(pb);
+                return NULL;
+            }
+            int dst_x = (target_w - sw) / 2;
+            int dst_y = (target_h - sh) / 2;
+            pixbuf_blit_to_surface(pb, out, 0, 0, dst_x, dst_y, sw, sh);
+            g_object_unref(pb);
+            return out;
+        }
+    } else { /* RENDER_MODE_STRETCH */
+        if (sw == target_w && sh == target_h) {
+            cairo_surface_t *out = pixbuf_to_surface(pb);
+            g_object_unref(pb);
+            return out;
+        }
+    }
+
+    /* Fallback when file info was unavailable or a loader ignored scale. */
     cairo_surface_t *tmp = pixbuf_to_surface(pb);
     g_object_unref(pb);
     return scale_surface(tmp, sw, sh, target_w, target_h, mode);

@@ -17,6 +17,11 @@ int icon_available(const char *name, int size);
  * reports). */
 int icon_cache_count(void);
 
+/* Clear all cached icons, negative lookups, resolved theme/directory chains,
+ * desktop entry mappings, and Steam library state. Do not call while callers
+ * still hold borrowed pointers returned by icon_lookup() or icon_named(). */
+void icon_clear_cache(void);
+
 /* Resolve the icon of an application window: tries the app id and title as
  * theme icons, then a matching .desktop entry's Icon=, then Steam library
  * artwork, and finally the generic application icon. Returns a cached

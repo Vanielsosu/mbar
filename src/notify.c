@@ -14,6 +14,7 @@
 
 #define MAX_HISTORY 128
 #define MAX_DROPDOWN_ITEMS 32
+#define NOTIFY_ICON_MAX 96
 
 struct Notify {
     NotificationCfg cfg;
@@ -25,9 +26,6 @@ struct Notify {
     Notification items[MAX_HISTORY];
     int count;
     int next_id;
-
-    cairo_surface_t *icon_cache[MAX_HISTORY];
-    int icon_cache_id[MAX_HISTORY];
 
     void (*cb)(void *ud);
     void *cb_ud;
@@ -98,29 +96,21 @@ static int find_id(Notify *n, int id) {
 }
 
 static void free_icon_data(Notification *nt) {
-    free(nt->icon_data);
-    nt->icon_data = NULL;
+    if (nt->icon_data) {
+        cairo_surface_destroy(nt->icon_data);
+        nt->icon_data = NULL;
+    }
     nt->icon_w = nt->icon_h = 0;
 }
 
 static void remove_at(Notify *n, int idx) {
     free_icon_data(&n->items[idx]);
-    if (n->icon_cache[idx]) {
-        cairo_surface_destroy(n->icon_cache[idx]);
-        n->icon_cache[idx] = NULL;
-        n->icon_cache_id[idx] = 0;
-    }
     if (idx < n->count - 1) {
         size_t tail = (size_t)(n->count - idx - 1);
         memmove(&n->items[idx], &n->items[idx + 1], sizeof(n->items[0]) * tail);
-        memmove(&n->icon_cache[idx], &n->icon_cache[idx + 1],
-                sizeof(n->icon_cache[0]) * tail);
-        memmove(&n->icon_cache_id[idx], &n->icon_cache_id[idx + 1],
-                sizeof(n->icon_cache_id[0]) * tail);
     }
     n->count--;
-    n->icon_cache[n->count] = NULL;
-    n->icon_cache_id[n->count] = 0;
+    memset(&n->items[n->count], 0, sizeof(n->items[0]));
 }
 
 static void emit_closed(Notify *n, int id, uint32_t reason) {
@@ -136,59 +126,183 @@ static void emit_closed(Notify *n, int id, uint32_t reason) {
     dbus_message_unref(sig);
 }
 
-static cairo_surface_t *convert_icon_data(Notify *n, const Notification *nt) {
-    (void)n;
-    if (!nt->icon_data || nt->icon_w <= 0 || nt->icon_h <= 0) return NULL;
-    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
-            nt->icon_w, nt->icon_h);
+static unsigned clamp_u8(double v, unsigned hi) {
+    if (v <= 0.0) return 0;
+    unsigned u = (unsigned)(v + 0.5);
+    return u > hi ? hi : u;
+}
+
+/* Convert raw D-Bus image-data bytes (3-channel RGB or 4-channel RGBA,
+ * arbitrary rowstride) directly into a premultiplied Cairo ARGB32 surface,
+ * area-downscaling to at most NOTIFY_ICON_MAX x NOTIFY_ICON_MAX while
+ * preserving aspect ratio (never upscaling). */
+static cairo_surface_t *decode_icon_data(const unsigned char *data,
+                                         int w, int h, int rs, int ch,
+                                         bool use_alpha) {
+    int tw = w, th = h;
+    if (w > NOTIFY_ICON_MAX || h > NOTIFY_ICON_MAX) {
+        if (w >= h) {
+            tw = NOTIFY_ICON_MAX;
+            th = (int)(((long long)h * NOTIFY_ICON_MAX + w / 2) / w);
+        } else {
+            th = NOTIFY_ICON_MAX;
+            tw = (int)(((long long)w * NOTIFY_ICON_MAX + h / 2) / h);
+        }
+        if (tw < 1) tw = 1;
+        if (th < 1) th = 1;
+        if (tw > NOTIFY_ICON_MAX) tw = NOTIFY_ICON_MAX;
+        if (th > NOTIFY_ICON_MAX) th = NOTIFY_ICON_MAX;
+    }
+
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
     if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(s);
         return NULL;
     }
+
     unsigned char *dst = cairo_image_surface_get_data(s);
-    int stride = cairo_image_surface_get_stride(s);
-    const unsigned char *src = nt->icon_data;
-    for (int y = 0; y < nt->icon_h; y++) {
-        uint32_t *row = (uint32_t *)(dst + (size_t)y * stride);
-        const unsigned char *srow = src + (size_t)y * nt->icon_w * 4;
-        for (int x = 0; x < nt->icon_w; x++) {
-            /* Normalized RGBA bytes -> premultiplied Cairo ARGB32 */
-            unsigned r = srow[x * 4 + 0];
-            unsigned g = srow[x * 4 + 1];
-            unsigned b = srow[x * 4 + 2];
-            unsigned a = srow[x * 4 + 3];
-            if (a != 255) {
-                r = (r * a + 127) / 255;
-                g = (g * a + 127) / 255;
-                b = (b * a + 127) / 255;
+    int dstride = cairo_image_surface_get_stride(s);
+
+    if (tw == w && th == h) {
+        for (int y = 0; y < h; y++) {
+            const unsigned char *srow = data + (size_t)y * (size_t)rs;
+            uint32_t *drow = (uint32_t *)(dst + (size_t)y * (size_t)dstride);
+            for (int x = 0; x < w; x++) {
+                const unsigned char *p = srow + (size_t)x * (size_t)ch;
+                unsigned r = p[0];
+                unsigned g = p[1];
+                unsigned b = p[2];
+                unsigned a = use_alpha ? p[3] : 255u;
+                if (a != 255u) {
+                    r = (r * a + 127u) / 255u;
+                    g = (g * a + 127u) / 255u;
+                    b = (b * a + 127u) / 255u;
+                }
+                drow[x] = (a << 24) | (r << 16) | (g << 8) | b;
             }
-            row[x] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+        cairo_surface_mark_dirty(s);
+        return s;
+    }
+
+    /* Area-averaging box filter directly from the D-Bus byte array into the
+     * bounded thumbnail in premultiplied color space (avoids allocating a
+     * full-resolution intermediate buffer or Cairo surface). */
+    for (int dy = 0; dy < th; dy++) {
+        double fy0 = (double)dy * (double)h / (double)th;
+        double fy1 = (dy + 1 == th) ? (double)h
+                                    : (double)(dy + 1) * (double)h / (double)th;
+        int iy0 = (int)fy0;
+        int iy1 = (int)fy1;
+        if (iy1 >= h) iy1 = h - 1;
+        if ((double)iy1 >= fy1 && iy1 > iy0) iy1--;
+        double yspan = fy1 - fy0;
+
+        uint32_t *drow = (uint32_t *)(dst + (size_t)dy * (size_t)dstride);
+
+        for (int dx = 0; dx < tw; dx++) {
+            double fx0 = (double)dx * (double)w / (double)tw;
+            double fx1 = (dx + 1 == tw) ? (double)w
+                                        : (double)(dx + 1) * (double)w / (double)tw;
+            int ix0 = (int)fx0;
+            int ix1 = (int)fx1;
+            if (ix1 >= w) ix1 = w - 1;
+            if ((double)ix1 >= fx1 && ix1 > ix0) ix1--;
+            double area = (fx1 - fx0) * yspan;
+
+            double acc_r = 0.0, acc_g = 0.0, acc_b = 0.0, acc_a = 0.0;
+            double w_left = (ix0 == ix1) ? (fx1 - fx0)
+                                         : (double)(ix0 + 1) - fx0;
+            double w_right = (ix0 == ix1) ? 0.0
+                                          : fx1 - (double)ix1;
+
+            for (int sy = iy0; sy <= iy1; sy++) {
+                double wy;
+                if (iy0 == iy1)     wy = yspan;
+                else if (sy == iy0) wy = (double)(iy0 + 1) - fy0;
+                else if (sy == iy1) wy = fy1 - (double)iy1;
+                else                wy = 1.0;
+
+                const unsigned char *srow = data + (size_t)sy * (size_t)rs;
+                const unsigned char *pl = srow + (size_t)ix0 * (size_t)ch;
+
+                if (use_alpha) {
+                    unsigned al = pl[3];
+                    double rr = w_left * (double)(pl[0] * al);
+                    double rg = w_left * (double)(pl[1] * al);
+                    double rb = w_left * (double)(pl[2] * al);
+                    double ra = w_left * (double)al;
+
+                    if (ix1 > ix0) {
+                        uint32_t mr = 0, mg = 0, mb = 0, ma = 0;
+                        for (int sx = ix0 + 1; sx < ix1; sx++) {
+                            const unsigned char *p = srow + (size_t)sx * (size_t)ch;
+                            unsigned a = p[3];
+                            mr += p[0] * a;
+                            mg += p[1] * a;
+                            mb += p[2] * a;
+                            ma += a;
+                        }
+                        const unsigned char *pr = srow + (size_t)ix1 * (size_t)ch;
+                        unsigned ar = pr[3];
+                        rr += (double)mr + w_right * (double)(pr[0] * ar);
+                        rg += (double)mg + w_right * (double)(pr[1] * ar);
+                        rb += (double)mb + w_right * (double)(pr[2] * ar);
+                        ra += (double)ma + w_right * (double)ar;
+                    }
+                    acc_r += wy * rr;
+                    acc_g += wy * rg;
+                    acc_b += wy * rb;
+                    acc_a += wy * ra;
+                } else {
+                    double rr = w_left * (double)pl[0];
+                    double rg = w_left * (double)pl[1];
+                    double rb = w_left * (double)pl[2];
+
+                    if (ix1 > ix0) {
+                        uint32_t mr = 0, mg = 0, mb = 0;
+                        for (int sx = ix0 + 1; sx < ix1; sx++) {
+                            const unsigned char *p = srow + (size_t)sx * (size_t)ch;
+                            mr += p[0];
+                            mg += p[1];
+                            mb += p[2];
+                        }
+                        const unsigned char *pr = srow + (size_t)ix1 * (size_t)ch;
+                        rr += (double)mr + w_right * (double)pr[0];
+                        rg += (double)mg + w_right * (double)pr[1];
+                        rb += (double)mb + w_right * (double)pr[2];
+                    }
+                    acc_r += wy * rr;
+                    acc_g += wy * rg;
+                    acc_b += wy * rb;
+                }
+            }
+
+            if (use_alpha) {
+                unsigned a = clamp_u8(acc_a / area, 255u);
+                double inv = 1.0 / (area * 255.0);
+                unsigned r = clamp_u8(acc_r * inv, a);
+                unsigned g = clamp_u8(acc_g * inv, a);
+                unsigned b = clamp_u8(acc_b * inv, a);
+                drow[dx] = (a << 24) | (r << 16) | (g << 8) | b;
+            } else {
+                double inv = 1.0 / area;
+                unsigned r = clamp_u8(acc_r * inv, 255u);
+                unsigned g = clamp_u8(acc_g * inv, 255u);
+                unsigned b = clamp_u8(acc_b * inv, 255u);
+                drow[dx] = (255u << 24) | (r << 16) | (g << 8) | b;
+            }
         }
     }
+
     cairo_surface_mark_dirty(s);
     return s;
 }
 
 cairo_surface_t *notify_notification_icon(Notify *n, const Notification *nt) {
-    if (nt->icon_data) {
-        for (int i = 0; i < n->count; i++) {
-            if (n->items[i].id == nt->id && n->icon_cache[i]) {
-                if (n->icon_cache_id[i] == nt->id) return n->icon_cache[i];
-            }
-        }
-        cairo_surface_t *s = convert_icon_data(n, nt);
-        if (s) {
-            for (int i = 0; i < n->count; i++) {
-                if (n->items[i].id == nt->id) {
-                    if (n->icon_cache[i]) cairo_surface_destroy(n->icon_cache[i]);
-                    n->icon_cache[i] = s;
-                    n->icon_cache_id[i] = nt->id;
-                    break;
-                }
-            }
-        }
-        return s;
-    }
+    (void)n;
+    if (!nt) return NULL;
+    if (nt->icon_data) return nt->icon_data;
     if (nt->icon[0])
         return icon_lookup(nt->icon, 24);
     return NULL;
@@ -199,6 +313,7 @@ static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
     if (dbus_message_iter_get_arg_type(iter) != DBUS_TYPE_ARRAY) return false;
     DBusMessageIter arr;
     dbus_message_iter_recurse(iter, &arr);
+    bool have_image_data = false;
     while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_DICT_ENTRY) {
         DBusMessageIter entry, var;
         dbus_message_iter_recurse(&arr, &entry);
@@ -222,7 +337,8 @@ static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
             const char *p = NULL;
             dbus_message_iter_get_basic(&var, &p);
             if (p) snprintf(nt->icon, sizeof(nt->icon), "%s", p);
-        } else if ((!strcmp(key, "image-data") || !strcmp(key, "icon_data")) &&
+        } else if ((!strcmp(key, "image-data") ||
+                    (!strcmp(key, "icon_data") && !have_image_data)) &&
                    type == DBUS_TYPE_STRUCT) {
             DBusMessageIter st;
             dbus_message_iter_recurse(&var, &st);
@@ -250,23 +366,18 @@ static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
                         (bits == 0 || bits == 8) && data && len > 0) {
                         int min_row = w * ch;
                         int rs = (stride >= min_row) ? stride : min_row;
-                        size_t need = (size_t)(h - 1) * (size_t)rs + (size_t)min_row;
-                        if ((size_t)len >= need) {
-                            free_icon_data(nt);
-                            nt->icon_data = malloc((size_t)w * (size_t)h * 4);
-                            if (nt->icon_data) {
-                                for (int y = 0; y < h; y++) {
-                                    const unsigned char *sr = data + (size_t)y * (size_t)rs;
-                                    unsigned char *dr = nt->icon_data + (size_t)y * (size_t)w * 4;
-                                    for (int x = 0; x < w; x++) {
-                                        dr[x * 4 + 0] = sr[x * ch + 0];
-                                        dr[x * 4 + 1] = sr[x * ch + 1];
-                                        dr[x * 4 + 2] = sr[x * ch + 2];
-                                        dr[x * 4 + 3] = (ch == 4 && has_alpha) ? sr[x * ch + 3] : 255;
-                                    }
-                                }
-                                nt->icon_w = w;
-                                nt->icon_h = h;
+                        uint64_t need = (uint64_t)(h - 1) * (uint64_t)rs +
+                                        (uint64_t)min_row;
+                        if ((uint64_t)len >= need) {
+                            cairo_surface_t *s = decode_icon_data(
+                                data, w, h, rs, ch, ch == 4 && has_alpha);
+                            if (s) {
+                                free_icon_data(nt);
+                                nt->icon_data = s;
+                                nt->icon_w = cairo_image_surface_get_width(s);
+                                nt->icon_h = cairo_image_surface_get_height(s);
+                                if (!strcmp(key, "image-data"))
+                                    have_image_data = true;
                             }
                         }
                     }
@@ -341,21 +452,13 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
             idx = find_id(n, (int)replaces);
             if (idx >= 0) {
                 free_icon_data(&n->items[idx]);
-                if (n->icon_cache[idx]) {
-                    cairo_surface_destroy(n->icon_cache[idx]);
-                    n->icon_cache[idx] = NULL;
-                    n->icon_cache_id[idx] = 0;
-                }
                 replaced = true;
             }
         }
         if (idx < 0) {
-            if (n->count >= history_limit(n)) {
+            while (n->count >= history_limit(n))
                 remove_at(n, 0);
-                idx = n->count;
-            } else {
-                idx = n->count++;
-            }
+            idx = n->count++;
         }
         nt.id = replaced ? (int)replaces : n->next_id++;
         if (expire < 0) expire = 5000;
@@ -491,8 +594,6 @@ Notify *notify_init(const NotificationCfg *cfg, char *err, size_t errlen) {
 void notify_destroy(Notify *n) {
     if (!n) return;
     for (int i = 0; i < n->count; i++) free_icon_data(&n->items[i]);
-    for (int i = 0; i < MAX_HISTORY; i++)
-        if (n->icon_cache[i]) cairo_surface_destroy(n->icon_cache[i]);
     if (n->conn) {
         dbus_connection_unregister_object_path(n->conn,
                 "/org/freedesktop/Notifications");

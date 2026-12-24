@@ -117,6 +117,15 @@ static cairo_surface_t *load_scaled(const char *path, int w, int h,
     return render_image_load(path, w, h, mode_id);
 }
 
+/* Static wallpapers never run multi-frame transitions (single image, cycling
+ * disabled, or instant-cut switches). Use single-buffered Wayland SHM and drop
+ * the decoded Cairo copy right after committing to SHM. Animated slideshows
+ * keep double-buffered SHM and cur_img resident for stutter-free transitions. */
+static bool wp_is_static(const WpMonitor *m) {
+    return m->nfiles <= 1 || m->interval_sec <= 0 || m->animation_ms <= 0 ||
+           strcmp(m->effect, "none") == 0;
+}
+
 static void drop_images(WpMonitor *m) {
     if (m->cur_img) cairo_surface_destroy(m->cur_img);
     if (m->next_img) cairo_surface_destroy(m->next_img);
@@ -224,8 +233,19 @@ static void wp_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     m->height = h;
     m->configured = true;
     if (size_changed) {
+        if (m->animating) {
+            m->animating = false;
+            if (m->frame_pending) {
+                wayland_surface_cancel_frame(m->surface);
+                m->frame_pending = false;
+            }
+        }
+        bool is_static = wp_is_static(m);
+        wayland_surface_set_single_buffer(m->surface, is_static);
         load_current(m);
         wp_draw(m, 0);
+        if (is_static)
+            drop_images(m);
         /* Start the cycle clock after the first image is on screen: the
          * animation path sets next_cycle once a fade finishes, but the very
          * first image is drawn directly, so without this the wallpaper would
@@ -271,20 +291,25 @@ static void wp_frame(WlSurface *s, void *ud) {
 }
 
 static void start_cycle(WpMonitor *m, long long now_ms) {
-    if (m->nfiles <= 1) return;
+    if (m->nfiles <= 1 || m->interval_sec <= 0) return;
+    if (m->next_img) {
+        cairo_surface_destroy(m->next_img);
+        m->next_img = NULL;
+    }
     m->next = (m->cur + 1) % m->nfiles;
     m->next_img = load_scaled(m->files[m->next], m->width, m->height, m->mode);
     if (!m->next_img) {
         m->next_cycle = now_ms + (long long)m->interval_sec * 1000;
         return;
     }
-    if (m->animation_ms <= 0 || !strcmp(m->effect, "none")) {
+    if (wp_is_static(m)) {
         if (m->cur_img) cairo_surface_destroy(m->cur_img);
         m->cur_img = m->next_img;
         m->next_img = NULL;
         m->cur = m->next;
         m->next_cycle = now_ms + (long long)m->interval_sec * 1000;
         wp_draw(m, 0);
+        drop_images(m);
     } else {
         m->animating = true;
         m->anim_start = now_ms;
@@ -397,6 +422,7 @@ Wallpaper *wallpaper_init(const Config *cfg, Wl *wl, char *err, size_t errlen) {
             .margin_x = 0,
             .margin_y = 0,
             .keyboard = false,
+            .single_buffer = wp_is_static(m),
         };
         WlCallbacks cb = {
             .configure = wp_configure,

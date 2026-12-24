@@ -10,6 +10,12 @@
 #include "widget_int.h"
 
 #define MAX_CPU 32
+#define SYSMON_MAX_TEMPS 4
+
+typedef struct {
+    char path[320];
+    char label[32];
+} TempSensor;
 
 typedef struct {
     bool show_cpu, show_ram, show_gpu, show_vram, show_temp;
@@ -32,9 +38,18 @@ typedef struct {
     unsigned long long vram_used, vram_total;
     int temp_c;
     bool has_temp;
-    char temps[4][48];
+    char temps[SYSMON_MAX_TEMPS][48];
     int ntemps;
     char str[256];
+
+    /* Cached sysfs paths (probed once, re-probed only on read failure). */
+    bool gpu_probed;
+    char gpu_busy_path[128];
+    char vram_used_path[128];
+    char vram_total_path[128];
+    bool hwmon_probed;
+    TempSensor sensors[SYSMON_MAX_TEMPS];
+    int nsensors;
 } SysmonData;
 
 static void read_cpu(SysmonData *d) {
@@ -95,78 +110,175 @@ static void read_mem(SysmonData *d) {
     if (total) d->ram_pct = (int)((total - avail) * 100 / total);
 }
 
-static void read_gpu(SysmonData *d) {
-    d->has_gpu = false;
-    d->has_temp = false;
-    d->ntemps = 0;
+static bool read_int_file(const char *path, int *out) {
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    bool ok = fscanf(f, "%d", out) == 1;
+    fclose(f);
+    return ok;
+}
 
-    for (int card = 0; card < 8 && !d->has_gpu; card++) {
+static bool read_ull_file(const char *path, unsigned long long *out) {
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    bool ok = fscanf(f, "%llu", out) == 1;
+    fclose(f);
+    return ok;
+}
+
+/* Discover DRM GPU sysfs files once across card0..card7; re-probed only on
+ * read failure (e.g. driver reload or hotplug). */
+static void probe_drm_gpu(SysmonData *d) {
+    d->gpu_probed = true;
+    d->gpu_busy_path[0] = '\0';
+    d->vram_used_path[0] = '\0';
+    d->vram_total_path[0] = '\0';
+    d->vram_total = 0;
+
+    for (int card = 0; card < 8; card++) {
         char path[128];
-        snprintf(path, sizeof(path),
-                 "/sys/class/drm/card%d/device/gpu_busy_percent", card);
-        FILE *f = fopen(path, "r");
-        if (f) {
+        if (!d->gpu_busy_path[0]) {
+            snprintf(path, sizeof(path),
+                     "/sys/class/drm/card%d/device/gpu_busy_percent", card);
             int pct = 0;
-            if (fscanf(f, "%d", &pct) == 1) {
+            if (read_int_file(path, &pct))
+                snprintf(d->gpu_busy_path, sizeof(d->gpu_busy_path), "%s", path);
+        }
+        if (!d->vram_used_path[0]) {
+            snprintf(path, sizeof(path),
+                     "/sys/class/drm/card%d/device/mem_info_vram_used", card);
+            unsigned long long used = 0;
+            if (read_ull_file(path, &used)) {
+                snprintf(d->vram_used_path, sizeof(d->vram_used_path), "%s", path);
+                snprintf(path, sizeof(path),
+                         "/sys/class/drm/card%d/device/mem_info_vram_total", card);
+                unsigned long long tot = 0;
+                if (read_ull_file(path, &tot)) {
+                    snprintf(d->vram_total_path, sizeof(d->vram_total_path),
+                             "%s", path);
+                    d->vram_total = tot;
+                }
+            }
+        }
+        if (d->gpu_busy_path[0]) break;
+    }
+}
+
+static bool read_drm_gpu_cached(SysmonData *d, bool want_gpu, bool want_vram) {
+    bool ok = true;
+    if (want_gpu) {
+        d->has_gpu = false;
+        if (d->gpu_busy_path[0]) {
+            int pct = 0;
+            if (read_int_file(d->gpu_busy_path, &pct)) {
                 d->gpu_pct = pct;
                 d->has_gpu = true;
-            }
-            fclose(f);
-        }
-        char vp[128];
-        snprintf(vp, sizeof(vp), "/sys/class/drm/card%d/device/mem_info_vram_used",
-                 card);
-        FILE *vf = fopen(vp, "r");
-        if (vf) {
-            unsigned long long used = 0;
-            if (fscanf(vf, "%llu", &used) == 1) d->vram_used = used;
-            fclose(vf);
-            snprintf(vp, sizeof(vp),
-                     "/sys/class/drm/card%d/device/mem_info_vram_total", card);
-            vf = fopen(vp, "r");
-            if (vf) {
-                unsigned long long tot = 0;
-                if (fscanf(vf, "%llu", &tot) == 1) d->vram_total = tot;
-                fclose(vf);
+            } else {
+                ok = false;
             }
         }
     }
+    if (want_vram) {
+        if (d->vram_used_path[0]) {
+            unsigned long long used = 0;
+            if (read_ull_file(d->vram_used_path, &used)) {
+                d->vram_used = used;
+            } else {
+                ok = false;
+            }
+            if (!d->vram_total && d->vram_total_path[0]) {
+                unsigned long long tot = 0;
+                if (read_ull_file(d->vram_total_path, &tot))
+                    d->vram_total = tot;
+                else
+                    ok = false;
+            }
+        }
+    }
+    return ok;
+}
 
-    /* hwmon temperatures */
+static void read_drm_gpu(SysmonData *d, bool want_gpu, bool want_vram) {
+    if (!d->gpu_probed) probe_drm_gpu(d);
+    if (!read_drm_gpu_cached(d, want_gpu, want_vram)) {
+        probe_drm_gpu(d);
+        (void)read_drm_gpu_cached(d, want_gpu, want_vram);
+    }
+}
+
+/* Discover up to SYSMON_MAX_TEMPS valid hwmon temperature sensors once;
+ * re-probed only if a cached sensor path fails to read. */
+static void probe_hwmon_temps(SysmonData *d) {
+    d->hwmon_probed = true;
+    d->nsensors = 0;
+
     DIR *dir = opendir("/sys/class/hwmon");
     if (!dir) return;
     struct dirent *de;
-    while ((de = readdir(dir)) && d->ntemps < 4) {
+    while ((de = readdir(dir)) && d->nsensors < SYSMON_MAX_TEMPS) {
         if (de->d_name[0] == '.') continue;
         char namep[320], name[64] = "";
         snprintf(namep, sizeof(namep), "/sys/class/hwmon/%.200s/name",
                  de->d_name);
         FILE *nf = fopen(namep, "r");
-        if (nf) { if (!fgets(name, sizeof(name), nf)) name[0] = '\0'; fclose(nf); }
+        if (nf) {
+            if (!fgets(name, sizeof(name), nf)) name[0] = '\0';
+            fclose(nf);
+        }
         char *nl = strchr(name, '\n');
         if (nl) *nl = '\0';
-        for (int i = 1; i <= 4; i++) {
+        for (int i = 1; i <= 4 && d->nsensors < SYSMON_MAX_TEMPS; i++) {
             char tp[320];
             snprintf(tp, sizeof(tp), "/sys/class/hwmon/%.200s/temp%d_input",
                      de->d_name, i);
-            FILE *tf = fopen(tp, "r");
-            if (!tf) continue;
             int milli = 0;
-            if (fscanf(tf, "%d", &milli) == 1) {
-                int c = milli / 1000;
-                if (c > 0 && c < 150) {
-                    if (!d->has_temp || c > d->temp_c) d->temp_c = c;
-                    d->has_temp = true;
-                    snprintf(d->temps[d->ntemps], sizeof(d->temps[0]),
-                             "%s %d°C", name[0] ? name : "temp", c);
-                    d->ntemps++;
-                    if (d->ntemps >= 4) { fclose(tf); break; }
-                }
+            if (!read_int_file(tp, &milli)) continue;
+            int c = milli / 1000;
+            if (c > 0 && c < 150) {
+                TempSensor *s = &d->sensors[d->nsensors++];
+                memcpy(s->path, tp, sizeof(s->path));
+                snprintf(s->label, sizeof(s->label), "%s",
+                         name[0] ? name : "temp");
             }
-            fclose(tf);
         }
     }
     closedir(dir);
+}
+
+static bool read_hwmon_temps_cached(SysmonData *d) {
+    d->has_temp = false;
+    d->ntemps = 0;
+    bool all_ok = true;
+    for (int i = 0; i < d->nsensors; i++) {
+        int milli = 0;
+        if (!read_int_file(d->sensors[i].path, &milli)) {
+            all_ok = false;
+            continue;
+        }
+        int c = milli / 1000;
+        if (c > 0 && c < 150) {
+            if (!d->has_temp || c > d->temp_c) d->temp_c = c;
+            d->has_temp = true;
+            snprintf(d->temps[d->ntemps], sizeof(d->temps[0]),
+                     "%s %d°C", d->sensors[i].label, c);
+            d->ntemps++;
+        }
+    }
+    return all_ok;
+}
+
+static void read_hwmon_temps(SysmonData *d) {
+    if (!d->hwmon_probed) probe_hwmon_temps(d);
+    if (!read_hwmon_temps_cached(d)) {
+        probe_hwmon_temps(d);
+        (void)read_hwmon_temps_cached(d);
+    }
+}
+
+static void read_gpu(SysmonData *d, bool want_gpu, bool want_vram,
+                     bool want_temp) {
+    if (want_gpu || want_vram) read_drm_gpu(d, want_gpu, want_vram);
+    if (want_temp) read_hwmon_temps(d);
 }
 
 static void build_str(SysmonData *d) {
@@ -191,18 +303,32 @@ static void build_str(SysmonData *d) {
 #undef APP
 }
 
+static bool sm_dropdown_open(Widget *w) {
+    return w && w->bar && bar_dropdown_is_open(w->bar) &&
+           bar_dropdown_owner(w->bar) == w;
+}
+
 static void sm_update(Widget *w) {
     SysmonData *d = w->data;
+    bool dd_open = sm_dropdown_open(w);
     read_cpu(d);
     read_mem(d);
-    read_gpu(d);
+    bool want_gpu = d->show_gpu || dd_open;
+    bool want_vram = d->show_vram || dd_open;
+    bool want_temp = d->show_temp || dd_open;
+    if (want_gpu || want_vram || want_temp)
+        read_gpu(d, want_gpu, want_vram, want_temp);
     build_str(d);
 }
 
 static void sm_tick(Widget *w, long long now_ms) {
+    SysmonData *d = w->data;
+    char prev_str[sizeof(d->str)];
+    memcpy(prev_str, d->str, sizeof(prev_str));
     sm_update(w);
     w->next_tick = now_ms + 1000;
-    bar_redraw(w->bar);
+    if (strcmp(prev_str, d->str) != 0 || sm_dropdown_open(w))
+        bar_redraw(w->bar);
 }
 
 static int sm_measure(Widget *w, int h) {
@@ -263,6 +389,10 @@ static int sm_dd_cols(SysmonData *d) {
 
 static void sm_dd_size(Widget *w, int *width, int *height) {
     SysmonData *d = w->data;
+    /* Populate GPU/VRAM/temp metrics when the drop-down opens even if they
+     * are hidden from the bar label (so ticks skipped read_gpu()). */
+    if (!d->show_gpu || !d->show_vram || !d->show_temp)
+        read_gpu(d, true, true, true);
     int cols = sm_dd_cols(d);
     int rows = d->ncpu > 0 ? (d->ncpu + cols - 1) / cols : 0;
     *width = cols == 1 ? 300 : 300 + 160 * (cols - 1);

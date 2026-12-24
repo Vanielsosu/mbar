@@ -50,6 +50,7 @@ typedef struct {
     int32_t margin_x;      /* left/right margin */
     int32_t margin_y;      /* top or bottom margin depending on anchor */
     bool keyboard;         /* keyboard interactivity on demand */
+    bool single_buffer;    /* allocate 1 SHM buffer instead of 2 (for static surfaces) */
 } WlSurfaceCfg;
 
 Wl *wayland_init(char *err, unsigned errlen);
@@ -79,6 +80,9 @@ void wayland_surface_destroy(WlSurface *s);
 void wayland_surface_set_exclusive(WlSurface *s, int32_t zone);
 void wayland_surface_set_margin(WlSurface *s, int32_t margin_x, int32_t margin_y);
 void wayland_surface_set_size(WlSurface *s, int32_t width, int32_t height);
+/* Switch between single-buffered (1 SHM buffer) and double-buffered (2 SHM
+ * buffers, default) allocation. Takes effect on the next acquire. */
+void wayland_surface_set_single_buffer(WlSurface *s, bool single);
 struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
                                           uint32_t height, void **pixels,
                                           int32_t *stride);

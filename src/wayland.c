@@ -46,7 +46,9 @@ struct WlSurface {
     uint32_t buffer_w, buffer_h;
     struct wl_buffer *buffers[2];
     bool busy[2];
+    int buffer_count;
     int next;
+    bool single_buffer;
 
     struct wl_callback *frame_cb;
     struct zwp_idle_inhibitor_v1 *inhibitor;
@@ -706,7 +708,7 @@ const WlOutputInfo *wayland_output(Wl *wl, int idx) {
 
 static void buffer_release(void *data, struct wl_buffer *buf) {
     WlSurface *s = data;
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < s->buffer_count; i++)
         if (s->buffers[i] == buf) { s->busy[i] = false; return; }
 }
 
@@ -717,44 +719,49 @@ static const struct wl_buffer_listener buffer_listener = {
 static void free_buffers(WlSurface *s) {
     for (int i = 0; i < 2; i++) {
         if (s->buffers[i]) { wl_buffer_destroy(s->buffers[i]); s->buffers[i] = NULL; }
+        s->busy[i] = false;
     }
     if (s->buffer_data) { munmap(s->buffer_data, s->buffer_size); s->buffer_data = NULL; }
     if (s->shm_fd >= 0) { close(s->shm_fd); s->shm_fd = -1; }
     s->buffer_size = 0;
     s->buffer_w = s->buffer_h = 0;
+    s->buffer_count = 0;
+    s->next = 0;
 }
 
 static bool alloc_buffers(WlSurface *s, uint32_t width, uint32_t height) {
     Wl *wl = s->wl;
     free_buffers(s);
+    int nbuf = s->single_buffer ? 1 : 2;
     if (width == 0 || height == 0 || width > (uint32_t)(INT32_MAX / 8))
         return false;
     size_t stride = (size_t)width * 4;
-    if (height > (size_t)(INT32_MAX / 2) / stride)
+    if (height > (size_t)(INT32_MAX / nbuf) / stride)
         return false;
     size_t size = stride * (size_t)height;
     if (size == 0)
         return false;
+    size_t total = size * (size_t)nbuf;
     s->shm_fd = memfd_create("mbar", MFD_CLOEXEC);
     if (s->shm_fd < 0) { perror("memfd_create"); return false; }
-    if (ftruncate(s->shm_fd, (off_t)(size * 2)) < 0) {
+    if (ftruncate(s->shm_fd, (off_t)total) < 0) {
         perror("ftruncate");
         free_buffers(s);
         return false;
     }
-    void *ptr = mmap(NULL, size * 2, PROT_READ | PROT_WRITE, MAP_SHARED,
+    void *ptr = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED,
                      s->shm_fd, 0);
     if (ptr == MAP_FAILED) { perror("mmap"); free_buffers(s); return false; }
     struct wl_shm_pool *pool = wl_shm_create_pool(wl->shm, s->shm_fd,
-                                                  (int32_t)(size * 2));
-    if (!pool) { munmap(ptr, size * 2); free_buffers(s); return false; }
-    for (int i = 0; i < 2; i++) {
-        s->buffers[i] = wl_shm_pool_create_buffer(pool, (int32_t)(size * i),
+                                                  (int32_t)total);
+    if (!pool) { munmap(ptr, total); free_buffers(s); return false; }
+    for (int i = 0; i < nbuf; i++) {
+        s->buffers[i] = wl_shm_pool_create_buffer(pool, (int32_t)(size * (size_t)i),
                         (int32_t)width, (int32_t)height, (int32_t)stride,
                         WL_SHM_FORMAT_ARGB8888);
         if (!s->buffers[i]) {
             wl_shm_pool_destroy(pool);
-            munmap(ptr, size * 2);
+            munmap(ptr, total);
             free_buffers(s);
             return false;
         }
@@ -763,20 +770,42 @@ static bool alloc_buffers(WlSurface *s, uint32_t width, uint32_t height) {
     }
     wl_shm_pool_destroy(pool);
     s->buffer_data = ptr;
-    s->buffer_size = size * 2;
+    s->buffer_size = total;
     s->buffer_w = width;
     s->buffer_h = height;
+    s->buffer_count = nbuf;
     s->next = 0;
     return true;
+}
+
+void wayland_surface_set_single_buffer(WlSurface *s, bool single) {
+    if (!s || s->single_buffer == single) return;
+    s->single_buffer = single;
+    if (s->buffer_count != 0)
+        free_buffers(s);
 }
 
 struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
                                           uint32_t height, void **pixels,
                                           int32_t *stride) {
     if (!s || !s->wl->shm) return NULL;
+    int want = s->single_buffer ? 1 : 2;
     if (s->buffer_w != width || s->buffer_h != height ||
-        !s->buffers[0] || !s->buffers[1]) {
+        s->buffer_count != want || !s->buffers[0] ||
+        (want == 2 && !s->buffers[1])) {
         if (!alloc_buffers(s, width, height)) return NULL;
+    }
+    if (s->single_buffer) {
+        /* If the compositor still holds our sole buffer (e.g. a software
+         * renderer that delays wl_buffer.release until another buffer is
+         * attached), allocate a fresh single buffer rather than mutating a
+         * busy buffer or dropping the update. */
+        if (s->busy[0]) {
+            if (!alloc_buffers(s, width, height)) return NULL;
+        }
+        if (pixels) *pixels = s->buffer_data;
+        if (stride) *stride = (int32_t)((size_t)s->buffer_w * 4);
+        return s->buffers[0];
     }
     for (int k = 0; k < 2; k++) {
         int i = (s->next + k) % 2;
@@ -795,7 +824,7 @@ struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
 void wayland_surface_commit_damage(WlSurface *s, struct wl_buffer *buf,
                                    int32_t x, int32_t y, int32_t w, int32_t h) {
     if (!s || !buf) return;
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < s->buffer_count; i++)
         if (s->buffers[i] == buf) s->busy[i] = true;
     wl_surface_attach(s->surface, buf, 0, 0);
     if (w > 0 && h > 0)
@@ -866,6 +895,7 @@ WlSurface *wayland_surface_create(Wl *wl, const WlSurfaceCfg *cfg,
     s->cfg = *cfg;
     s->cb = *cb;
     s->shm_fd = -1;
+    s->single_buffer = cfg->single_buffer;
     s->exclusive = cfg->exclusive;
     s->margin_x = cfg->margin_x;
     s->margin_y = cfg->margin_y;

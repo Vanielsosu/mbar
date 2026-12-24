@@ -97,12 +97,12 @@ enum {
     MENU_ROW_QUICK_CMD,
 };
 
-typedef struct {
+struct MenuRow {
     int kind;
     char label[128];
     char value[32];
     char cmd[512];
-} MenuRow;
+};
 
 static void menu_spawn_exec(const char *cmd, const char *arg1) {
     if (!cmd || !cmd[0]) return;
@@ -299,10 +299,27 @@ static int menu_row_at(const MenuRow *rows, int n, int y) {
     return -1;
 }
 
-static void menu_dd_size(Widget *w, int *width, int *height) {
-    Bar *bar = w->bar;
+static void menu_free_rows(Bar *bar) {
+    if (!bar) return;
+    free(bar->menu.rows);
+    bar->menu.rows = NULL;
+    bar->menu.nrows = 0;
+}
+
+static void menu_rebuild_rows(Bar *bar) {
+    if (!bar) return;
     MenuRow *rows = NULL;
     int n = menu_build_rows(bar, &rows);
+    free(bar->menu.rows);
+    bar->menu.rows = rows;
+    bar->menu.nrows = n;
+}
+
+static void menu_dd_size(Widget *w, int *width, int *height) {
+    Bar *bar = w->bar;
+    menu_rebuild_rows(bar);
+    const MenuRow *rows = bar->menu.rows;
+    int n = bar->menu.nrows;
     int max_w = 0;
     int h = MENU_PAD_Y * 2;
     for (int i = 0; i < n; i++) {
@@ -316,7 +333,6 @@ static void menu_dd_size(Widget *w, int *width, int *height) {
             rw += 24 + menu_measure_text(bar, rows[i].value);
         if (rw > max_w) max_w = rw;
     }
-    free(rows);
     int dw = max_w + 28;
     if (dw < MENU_MIN_W) dw = MENU_MIN_W;
     if (dw > MENU_MAX_W) dw = MENU_MAX_W;
@@ -343,8 +359,9 @@ static void menu_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     }
 
     pango_layout_set_font_description(layout, bar_font(bar));
-    MenuRow *rows = NULL;
-    int n = menu_build_rows(bar, &rows);
+    if (!bar->menu.rows) menu_rebuild_rows(bar);
+    const MenuRow *rows = bar->menu.rows;
+    int n = bar->menu.nrows;
     int y = MENU_PAD_Y;
     for (int i = 0; i < n; i++) {
         if (rows[i].kind == MENU_ROW_SEP) {
@@ -380,7 +397,6 @@ static void menu_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
                   lcol, false);
         y += MENU_ROW_H;
     }
-    free(rows);
 }
 
 static const char *menu_next_theme(const char *cur) {
@@ -394,15 +410,10 @@ static bool menu_dd_click(Widget *w, uint32_t button, int x, int y) {
     (void)x;
     if (button != BTN_LEFT) return false;
     Bar *bar = w->bar;
-    MenuRow *rows = NULL;
-    int n = menu_build_rows(bar, &rows);
-    int idx = menu_row_at(rows, n, y);
-    if (idx < 0 || idx >= n) {
-        free(rows);
-        return false;
-    }
-    MenuRow chosen = rows[idx];
-    free(rows);
+    if (!bar->menu.rows) menu_rebuild_rows(bar);
+    int idx = menu_row_at(bar->menu.rows, bar->menu.nrows, y);
+    if (idx < 0 || idx >= bar->menu.nrows) return false;
+    MenuRow chosen = bar->menu.rows[idx];
 
     switch (chosen.kind) {
     case MENU_ROW_OPEN_SETTINGS:
@@ -425,6 +436,7 @@ static bool menu_dd_click(Widget *w, uint32_t button, int x, int y) {
                     bar->bcfg.exclusive ? thick : 0);
             bar_redraw(bar);
         }
+        menu_rebuild_rows(bar);
         bar_dd_draw(bar);
         return true;
     case MENU_ROW_THEME:
@@ -434,6 +446,7 @@ static bool menu_dd_click(Widget *w, uint32_t button, int x, int y) {
                                   : "none";
             bar->panel_ops.set_theme(bar->panel_ops_ud, menu_next_theme(cur));
         }
+        menu_rebuild_rows(bar);
         bar_dd_draw(bar);
         return true;
     case MENU_ROW_WALLPAPER:
@@ -442,6 +455,7 @@ static bool menu_dd_click(Widget *w, uint32_t button, int x, int y) {
                        bar->panel_ops.wallpaper_enabled(bar->panel_ops_ud);
             bar->panel_ops.set_wallpaper_enabled(bar->panel_ops_ud, !cur);
         }
+        menu_rebuild_rows(bar);
         bar_dd_draw(bar);
         return true;
     case MENU_ROW_EDIT_CONFIG: {
@@ -472,10 +486,7 @@ static void menu_dd_motion(Widget *w, int x, int y) {
         bar->menu.hover_idx = -1;
         return;
     }
-    MenuRow *rows = NULL;
-    int n = menu_build_rows(bar, &rows);
-    bar->menu.hover_idx = menu_row_at(rows, n, y);
-    free(rows);
+    bar->menu.hover_idx = menu_row_at(bar->menu.rows, bar->menu.nrows, y);
 }
 
 static void menu_dd_close(Widget *w) {
@@ -483,6 +494,7 @@ static void menu_dd_close(Widget *w) {
     if (!bar) return;
     bar->menu.settings_view = false;
     bar->menu.hover_idx = -1;
+    menu_free_rows(bar);
 }
 
 static const struct WidgetOps g_menu_ops = {
@@ -768,31 +780,118 @@ static void bar_draw_content(Bar *bar) {
     }
 }
 
-/* Repaint only the widgets subscribed to the dirty topics. Returns false when
- * the layout would change (measured width differs) and a full redraw is
- * required. Sets bar->dmg_* to the union of repainted widget rectangles. */
+static void bar_mark_widget_dirty_idx(Bar *bar, int idx) {
+    if (!bar || idx < 0 || idx >= bar->nwidgets) return;
+    bar->dirty = true;
+    if (!bar->dirty_widgets || !bar->configured) {
+        bar->dirty_all = true;
+        return;
+    }
+    bar->dirty_widgets[idx] = true;
+    bar->has_dirty_widgets = true;
+}
+
+static void bar_mark_widget_dirty_ptr(Bar *bar, Widget *w) {
+    if (!bar || !w) return;
+    for (int i = 0; i < bar->nwidgets; i++) {
+        if (bar->widgets[i] == w) {
+            bar_mark_widget_dirty_idx(bar, i);
+            return;
+        }
+    }
+    bar->dirty = true;
+    bar->dirty_all = true;
+}
+
+static void bar_clear_dirty_widgets(Bar *bar) {
+    if (!bar) return;
+    if (bar->has_dirty_widgets && bar->dirty_widgets && bar->nwidgets > 0)
+        memset(bar->dirty_widgets, 0, (size_t)bar->nwidgets * sizeof(bool));
+    bar->has_dirty_widgets = false;
+}
+
+static bool bar_widget_is_dirty(const Bar *bar, int idx) {
+    const Widget *w = bar->widgets[idx];
+    if (w->ops->topics & bar->dirty_topics) return true;
+    return bar->has_dirty_widgets && bar->dirty_widgets && bar->dirty_widgets[idx];
+}
+
+/* Repaint only the widgets matched by dirty_topics or dirty_widgets. Returns
+ * false when the layout would change (measured width differs) and a full
+ * redraw is required. Sets bar->dmg_* to the surface-coordinate union of
+ * repainted widget rectangles. */
 bool bar_draw_topics(Bar *bar) {
     bar->dmg_w = 0;
     bar->dmg_h = 0;
-    if (!bar->dirty_topics) return true;
+    if (!bar->dirty_topics && !bar->has_dirty_widgets) return true;
     if (bar->ah.hidden) return false; /* hidden bar: full redraw is a cheap clear */
-    if (bar->dd.open) return false; /* keep popup/anchor visuals consistent */
-    if (bar_is_upright(bar)) return false; /* no partial repaint path */
     int bar_op = config_bar_opacity(bar->cfg, &bar->bcfg);
     if (bar_op <= 0) return true; /* fully transparent bar */
 
     bool vert = bar_is_vertical(bar);
+    bool upright = bar_is_upright(bar);
     int len = bar_len(bar);
     int thick = bar_thick(bar);
 
-    /* Geometry check first: any subscribed widget that changed width moves
-     * its neighbours, so the whole bar must be laid out again. */
+    /* Geometry check first: any dirty widget that changed width moves its
+     * neighbours, so the whole bar must be laid out again. */
     for (int i = 0; i < bar->nwidgets; i++) {
+        if (!bar_widget_is_dirty(bar, i)) continue;
         Widget *w = bar->widgets[i];
-        if (!(w->ops->topics & bar->dirty_topics)) continue;
         int mw = w->ops->measure ? w->ops->measure(w, thick) : 0;
         if (mw < w->width_min) mw = w->width_min;
         if (mw != w->width) return false;
+    }
+
+    if (upright) {
+        int row_h = bar_upright_row_height(&bar->bcfg);
+        int dy0 = -1, dy1 = -1;
+        for (int i = 0; i < bar->nwidgets; i++) {
+            if (!bar_widget_is_dirty(bar, i)) continue;
+            Widget *w = bar->widgets[i];
+            int ry = w->x;
+            int rh = w->width;
+            if (ry < 0) { rh += ry; ry = 0; }
+            if (ry + rh > bar->height) rh = bar->height - ry;
+            if (rh <= 0) continue;
+            if (dy1 < 0) { dy0 = ry; dy1 = ry + rh; }
+            else {
+                if (ry < dy0) dy0 = ry;
+                if (ry + rh > dy1) dy1 = ry + rh;
+            }
+
+            cairo_save(bar->cr);
+            cairo_rectangle(bar->cr, 0, ry, bar->width, rh);
+            cairo_clip(bar->cr);
+
+            cairo_set_operator(bar->cr, CAIRO_OPERATOR_SOURCE);
+            cairo_set_source_rgba(bar->cr, 0, 0, 0, 0);
+            cairo_paint(bar->cr);
+            cairo_set_operator(bar->cr, CAIRO_OPERATOR_OVER);
+
+            if (bar_op < 100) cairo_push_group(bar->cr);
+            bar_fill_background(bar, 0, ry, bar->width, rh);
+            w->height = row_h;
+            bar_draw_hover_pill(bar, w);
+            if (w->ops->draw) {
+                int saved_w = w->width;
+                w->width = thick;
+                bar_draw_widget(bar, w, 0, ry, thick, rh, 0, w->x, row_h);
+                w->width = saved_w;
+            }
+            bar_draw_borders_upright(bar);
+            if (bar_op < 100) {
+                cairo_pop_group_to_source(bar->cr);
+                cairo_paint_with_alpha(bar->cr, opacity_to_alpha(bar_op));
+            }
+            cairo_restore(bar->cr);
+        }
+        if (dy1 < 0) return true;
+        bar->dmg_x = 0;
+        bar->dmg_y = dy0;
+        bar->dmg_w = bar->width;
+        bar->dmg_h = dy1 - dy0;
+        return true;
     }
 
     cairo_save(bar->cr);
@@ -804,8 +903,8 @@ bool bar_draw_topics(Bar *bar) {
 
     int dx0 = -1, dx1 = -1;
     for (int i = 0; i < bar->nwidgets; i++) {
+        if (!bar_widget_is_dirty(bar, i)) continue;
         Widget *w = bar->widgets[i];
-        if (!(w->ops->topics & bar->dirty_topics)) continue;
         int rx = w->x;
         int rw = w->width;
         if (rx < 0) { rw += rx; rx = 0; }
@@ -848,30 +947,133 @@ bool bar_draw_topics(Bar *bar) {
     return true;
 }
 
+static bool rect_empty(BarRect r) { return r.w <= 0 || r.h <= 0; }
+
+static BarRect rect_clamp(BarRect r, int max_w, int max_h) {
+    if (r.x < 0) { r.w += r.x; r.x = 0; }
+    if (r.y < 0) { r.h += r.y; r.y = 0; }
+    if (r.x + r.w > max_w) r.w = max_w - r.x;
+    if (r.y + r.h > max_h) r.h = max_h - r.y;
+    if (r.w <= 0 || r.h <= 0) return (BarRect){0, 0, 0, 0};
+    return r;
+}
+
+static BarRect rect_union(BarRect a, BarRect b) {
+    if (rect_empty(a)) return b;
+    if (rect_empty(b)) return a;
+    int x0 = a.x < b.x ? a.x : b.x;
+    int y0 = a.y < b.y ? a.y : b.y;
+    int ax1 = a.x + a.w, bx1 = b.x + b.w;
+    int ay1 = a.y + a.h, by1 = b.y + b.h;
+    int x1 = ax1 > bx1 ? ax1 : bx1;
+    int y1 = ay1 > by1 ? ay1 : by1;
+    return (BarRect){x0, y0, x1 - x0, y1 - y0};
+}
+
+static bool rect_overlaps(BarRect a, BarRect b) {
+    if (rect_empty(a) || rect_empty(b)) return false;
+    return a.x <= b.x + b.w && b.x <= a.x + a.w &&
+           a.y <= b.y + b.h && b.y <= a.y + a.h;
+}
+
+static void bar_copy_rect(unsigned char *dst, int dst_stride,
+                          const unsigned char *src, int src_stride,
+                          int surf_w, BarRect r) {
+    if (rect_empty(r)) return;
+    if (r.x == 0 && r.w == surf_w &&
+        dst_stride == src_stride && dst_stride == surf_w * 4) {
+        memcpy(dst + (size_t)r.y * (size_t)dst_stride,
+               src + (size_t)r.y * (size_t)src_stride,
+               (size_t)r.h * (size_t)dst_stride);
+        return;
+    }
+    size_t xoff = (size_t)r.x * 4;
+    size_t row_bytes = (size_t)r.w * 4;
+    for (int row = r.y; row < r.y + r.h; row++) {
+        memcpy(dst + (size_t)row * (size_t)dst_stride + xoff,
+               src + (size_t)row * (size_t)src_stride + xoff,
+               row_bytes);
+    }
+}
+
 static bool bar_blit_damage(Bar *bar, int x, int y, int w, int h) {
     if (!bar->cs || cairo_surface_status(bar->cs) != CAIRO_STATUS_SUCCESS)
         return false;
+    BarRect full_rect = {0, 0, bar->width, bar->height};
+    BarRect dmg = rect_clamp((BarRect){x, y, w, h}, bar->width, bar->height);
+    bool full_frame = rect_empty(dmg) ||
+                      (dmg.x == 0 && dmg.y == 0 &&
+                       dmg.w == bar->width && dmg.h == bar->height);
+    if (full_frame) dmg = full_rect;
+
     void *pixels = NULL;
     int32_t stride = 0;
     struct wl_buffer *buf = wayland_surface_acquire(bar->surface,
             (uint32_t)bar->width, (uint32_t)bar->height, &pixels, &stride);
-    if (!buf || !pixels) return false;
+    if (!buf || !pixels) {
+        /* bar->cs was already updated; propagate this damage to any tracked
+         * SHM buffers so a subsequent partial blit stays coherent. */
+        for (int i = 0; i < 2; i++) {
+            if (!bar->shm_slots[i].buf) continue;
+            if (full_frame)
+                bar->shm_slots[i].full_sync = true;
+            else if (!bar->shm_slots[i].full_sync)
+                bar->shm_slots[i].dirty =
+                    rect_union(bar->shm_slots[i].dirty, dmg);
+        }
+        return false;
+    }
     unsigned char *src = cairo_image_surface_get_data(bar->cs);
     int src_stride = cairo_image_surface_get_stride(bar->cs);
     if (!src || src_stride <= 0) return false;
-    if (stride == src_stride && stride == bar->width * 4) {
-        memcpy(pixels, src, (size_t)bar->height * (size_t)stride);
-    } else {
-        for (int row = 0; row < bar->height; row++)
-            memcpy((unsigned char *)pixels + (size_t)row * stride,
-                   src + (size_t)row * src_stride, (size_t)bar->width * 4);
+
+    /* Track each of Wayland's double-buffered SHM buffers independently: a
+     * newly seen buffer requires a full initial copy, while a reused buffer
+     * only needs its missed damage (from prior frame(s) on the other buffer)
+     * plus the current frame's damage rect. */
+    int idx = -1;
+    for (int i = 0; i < 2; i++) {
+        if (bar->shm_slots[i].buf == buf) { idx = i; break; }
     }
-    if (x < 0) { w += x; x = 0; }
-    if (y < 0) { h += y; y = 0; }
-    if (x + w > bar->width) w = bar->width - x;
-    if (y + h > bar->height) h = bar->height - y;
-    if (w > 0 && h > 0)
-        wayland_surface_commit_damage(bar->surface, buf, x, y, w, h);
+    if (idx < 0) {
+        idx = bar->shm_slots[0].buf == NULL ? 0
+            : bar->shm_slots[1].buf == NULL ? 1 : 0;
+        bar->shm_slots[idx].buf = buf;
+        bar->shm_slots[idx].full_sync = true;
+        bar->shm_slots[idx].dirty = (BarRect){0, 0, 0, 0};
+    }
+
+    unsigned char *dst = (unsigned char *)pixels;
+    if (full_frame || bar->shm_slots[idx].full_sync) {
+        bar_copy_rect(dst, stride, src, src_stride, bar->width, full_rect);
+    } else {
+        BarRect missed = rect_clamp(bar->shm_slots[idx].dirty,
+                                    bar->width, bar->height);
+        if (rect_empty(missed)) {
+            bar_copy_rect(dst, stride, src, src_stride, bar->width, dmg);
+        } else if (rect_overlaps(missed, dmg)) {
+            bar_copy_rect(dst, stride, src, src_stride, bar->width,
+                          rect_union(missed, dmg));
+        } else {
+            bar_copy_rect(dst, stride, src, src_stride, bar->width, missed);
+            bar_copy_rect(dst, stride, src, src_stride, bar->width, dmg);
+        }
+    }
+
+    bar->shm_slots[idx].full_sync = false;
+    bar->shm_slots[idx].dirty = (BarRect){0, 0, 0, 0};
+    int other = 1 - idx;
+    if (bar->shm_slots[other].buf) {
+        if (full_frame)
+            bar->shm_slots[other].full_sync = true;
+        else if (!bar->shm_slots[other].full_sync)
+            bar->shm_slots[other].dirty =
+                rect_union(bar->shm_slots[other].dirty, dmg);
+    }
+
+    if (!rect_empty(dmg))
+        wayland_surface_commit_damage(bar->surface, buf,
+                                      dmg.x, dmg.y, dmg.w, dmg.h);
     else
         wayland_surface_commit(bar->surface, buf);
     bar->dirty = false;
@@ -879,29 +1081,48 @@ static bool bar_blit_damage(Bar *bar, int x, int y, int w, int h) {
 }
 
 void bar_render_if_dirty(Bar *bar) {
-    if (!bar || !bar->configured || !bar->dirty) return;
-    bool full = bar->dirty_all || bar->dirty_topics == 0;
-    if (!full) {
-        if (!bar_draw_topics(bar)) full = true;
+    if (!bar) return;
+    bool bar_painted = false;
+    if (bar->configured && bar->dirty) {
+        bool full = bar->dirty_all ||
+                    (bar->dirty_topics == 0 && !bar->has_dirty_widgets);
+        if (!full) {
+            if (!bar_draw_topics(bar)) full = true;
+        }
+        if (full) bar_draw_content(bar);
+        if (!full && (bar->dmg_w <= 0 || bar->dmg_h <= 0)) {
+            /* No widget on this bar matched the dirty set: skip blit/commit. */
+            bar->dirty = false;
+            bar->dirty_all = false;
+            bar->dirty_topics = 0;
+            bar_clear_dirty_widgets(bar);
+        } else {
+            cairo_surface_flush(bar->cs);
+            bool committed;
+            if (!full && bar->dmg_w > 0 && bar->dmg_h > 0) {
+                committed = bar_blit_damage(bar, bar->dmg_x, bar->dmg_y,
+                                            bar->dmg_w, bar->dmg_h);
+            } else {
+                committed = bar_blit_damage(bar, 0, 0, bar->width, bar->height);
+            }
+            if (committed) {
+                bar->dirty = false;
+                bar->dirty_all = false;
+                bar->dirty_topics = 0;
+                bar_clear_dirty_widgets(bar);
+                bar_painted = true;
+            }
+        }
     }
-    if (full) bar_draw_content(bar);
-    cairo_surface_flush(bar->cs);
-    bool committed;
-    if (!full && bar->dmg_w > 0 && bar->dmg_h > 0) {
-        committed = bar_blit_damage(bar, bar->dmg_x, bar->dmg_y,
-                                    bar->dmg_w, bar->dmg_h);
-    } else {
-        committed = bar_blit_damage(bar, 0, 0, bar->width, bar->height);
+    /* Repaint an open drop-down either in lockstep with a bar repaint or when
+     * pointer motion marked it dirty (paced to wl_surface.frame). */
+    if (bar->dd.open && bar->dd.configured && (bar_painted || bar->dd.dirty)) {
+        bool motion_only = !bar_painted && bar->dd.motion_dirty;
+        if (!motion_only || !bar->dd.frame_pending ||
+            render_now_ms() - bar->dd.last_draw_ms >= 33) {
+            bar_dd_draw(bar);
+        }
     }
-    if (committed) {
-        bar->dirty = false;
-        bar->dirty_all = false;
-        bar->dirty_topics = 0;
-    }
-    /* Repaint an open drop-down in the same frame as the bar so interactive
-     * widgets (calendar navigation, sysmon, notification list) update at the
-     * speed of the click instead of the bar refresh interval. */
-    if (bar->dd.open) bar_dd_draw(bar);
 }
 
 /* ------------------------------------------------------------------ */
@@ -936,6 +1157,7 @@ static void bar_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     bar->configured = true;
     bar->dirty = true;
     bar->dirty_all = true;
+    memset(bar->shm_slots, 0, sizeof(bar->shm_slots));
     /* Autohide bars start visible, then hide after hide_delay_ms even if the
      * pointer never enters them (the first leave event would otherwise be
      * required to arm the timer). */
@@ -1004,10 +1226,15 @@ static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
      * repaint a hover highlight. */
     Widget *hit = widget_at(bar, lx);
     if (hit != bar->hover) {
-        if (bar->hover) {
-            bar->hover->hovered = false;
-            if (bar->hover->ops->hover_leave)
-                bar->hover->ops->hover_leave(bar->hover);
+        Widget *prev = bar->hover;
+        bool prev_dirty = bar->dirty;
+        bool prev_dirty_all = bar->dirty_all;
+        bar->dirty = false;
+        bar->dirty_all = false;
+        if (prev) {
+            prev->hovered = false;
+            if (prev->ops->hover_leave)
+                prev->ops->hover_leave(prev);
         }
         bar->hover = hit;
         if (hit) {
@@ -1018,14 +1245,25 @@ static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
                 hit->ops->hover_enter(hit, wx, wy);
             }
         }
-        bar->dirty = true;
-        bar->dirty_all = true;
+        bar->dirty = prev_dirty;
+        bar->dirty_all = prev_dirty_all;
+        if (prev) bar_mark_widget_dirty_ptr(bar, prev);
+        if (hit) bar_mark_widget_dirty_ptr(bar, hit);
     }
     /* Every motion inside the widget, with widget-local coordinates. */
     if (hit && hit->ops->motion) {
         int wx = 0, wy = 0;
         bar_widget_local(bar, hit, x, y, lx, ly, &wx, &wy);
+        bool prev_dirty = bar->dirty;
+        bool prev_dirty_all = bar->dirty_all;
+        bar->dirty = false;
+        bar->dirty_all = false;
         hit->ops->motion(hit, wx, wy);
+        bool motion_dirty = bar->dirty;
+        bar->dirty = prev_dirty;
+        bar->dirty_all = prev_dirty_all;
+        if (motion_dirty)
+            bar_mark_widget_dirty_ptr(bar, hit);
     }
 }
 
@@ -1061,11 +1299,17 @@ static void bar_leave(WlSurface *s, void *ud) {
     Bar *bar = ud;
     bar->ptr_inside = false;
     if (bar->hover) {
-        bar->hover->hovered = false;
-        if (bar->hover->ops->hover_leave) bar->hover->ops->hover_leave(bar->hover);
+        Widget *prev = bar->hover;
+        bool prev_dirty = bar->dirty;
+        bool prev_dirty_all = bar->dirty_all;
+        bar->dirty = false;
+        bar->dirty_all = false;
+        prev->hovered = false;
+        if (prev->ops->hover_leave) prev->ops->hover_leave(prev);
         bar->hover = NULL;
-        bar->dirty = true;
-        bar->dirty_all = true;
+        bar->dirty = prev_dirty;
+        bar->dirty_all = prev_dirty_all;
+        bar_mark_widget_dirty_ptr(bar, prev);
     }
     /* Do not arm hiding while the pointer has only moved into this bar's open
      * drop-down: the drop-down itself keeps the bar visible, and
@@ -1087,8 +1331,18 @@ static void bar_add_widget(Bar *bar, Widget *w) {
         Widget **nw = realloc(bar->widgets, (size_t)nc * sizeof(Widget *));
         if (!nw) return;
         bar->widgets = nw;
+        bool *nd = realloc(bar->dirty_widgets, (size_t)nc * sizeof(bool));
+        if (nd) {
+            memset(nd + bar->widgets_cap, 0,
+                   (size_t)(nc - bar->widgets_cap) * sizeof(bool));
+            bar->dirty_widgets = nd;
+        } else {
+            free(bar->dirty_widgets);
+            bar->dirty_widgets = NULL;
+        }
         bar->widgets_cap = nc;
     }
+    if (bar->dirty_widgets) bar->dirty_widgets[bar->nwidgets] = false;
     bar->widgets[bar->nwidgets++] = w;
 }
 
@@ -1197,8 +1451,10 @@ void bar_destroy(Bar *bar) {
     bar->state_sub = 0;
     bar_dropdown_close(bar);
     bar_dd_destroy(bar);
+    menu_free_rows(bar);
     for (int i = 0; i < bar->nwidgets; i++) widget_free(bar->widgets[i]);
     free(bar->widgets);
+    free(bar->dirty_widgets);
     free(bar->state.monitors);
     free(bar->state.clients);
     bar_layout_free(&bar->lay);
@@ -1303,13 +1559,34 @@ void bar_tick(Bar *bar, long long now_ms) {
         if (w->next_tick && now_ms >= w->next_tick) {
             w->next_tick = 0;
             /* Only redraw when the widget's tick actually requests one
-             * (widgets call bar_redraw() when their content changed). */
+             * (widgets call bar_redraw() when their content changed).
+             * Measure the ticked widget first so unchanged-width ticks
+             * (clock, sysmon, Lua) only repaint their own slot instead of
+             * forcing a full-bar relayout and full-surface SHM blit. */
             bool prev_dirty = bar->dirty;
+            bool prev_dirty_all = bar->dirty_all;
             bar->dirty = false;
+            bar->dirty_all = false;
             if (w->ops->tick) w->ops->tick(w, now_ms);
             bool tick_dirty = bar->dirty;
-            if (tick_dirty) bar->dirty_all = true;
-            bar->dirty = prev_dirty || tick_dirty;
+            bar->dirty = prev_dirty;
+            bar->dirty_all = prev_dirty_all;
+            if (tick_dirty) {
+                if (!bar->configured || prev_dirty_all) {
+                    bar->dirty = true;
+                    bar->dirty_all = true;
+                } else {
+                    int thick = bar_thick(bar);
+                    int mw = w->ops->measure ? w->ops->measure(w, thick) : 0;
+                    if (mw < w->width_min) mw = w->width_min;
+                    if (mw != w->width) {
+                        bar->dirty = true;
+                        bar->dirty_all = true;
+                    } else {
+                        bar_mark_widget_dirty_idx(bar, i);
+                    }
+                }
+            }
         }
     }
     if (bar->dd.open && bar->dd.close_at && now_ms >= bar->dd.close_at) {
@@ -1342,6 +1619,10 @@ long long bar_next_deadline(Bar *bar, long long now_ms) {
     }
     if (bar->dd.open && bar->dd.close_at &&
         (!best || bar->dd.close_at < best)) best = bar->dd.close_at;
+    if (bar->dd.open && bar->dd.dirty && bar->dd.frame_pending) {
+        long long fb = bar->dd.last_draw_ms + 33;
+        if (!best || fb < best) best = fb;
+    }
     if (bar->ah.enabled && !bar->ah.hidden && bar->ah.hide_at &&
         (!best || bar->ah.hide_at < best)) best = bar->ah.hide_at;
     return best;

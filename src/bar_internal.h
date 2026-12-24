@@ -15,6 +15,19 @@
 #include "core/statebus.h"
 #include "widget.h"
 
+typedef struct MenuRow MenuRow;
+struct wl_buffer;
+
+typedef struct {
+    int x, y, w, h;
+} BarRect;
+
+typedef struct {
+    struct wl_buffer *buf;
+    bool full_sync;
+    BarRect dirty;
+} BarShmSlot;
+
 struct Bar {
     const Config *cfg;
     BarCfg bcfg;
@@ -45,10 +58,13 @@ struct Bar {
     PangoFontDescription *icon_font;
     int width, height;
     bool configured;
-    bool dirty;       /* any repaint pending */
-    bool dirty_all;   /* full repaint (layout/geometry/hover change) */
+    bool dirty;          /* any repaint pending */
+    bool dirty_all;      /* full repaint (layout/geometry/configure/autohide) */
     uint32_t dirty_topics; /* state topics whose widgets need repainting */
+    bool *dirty_widgets; /* per-widget partial dirty flags (len widgets_cap) */
+    bool has_dirty_widgets; /* true when any dirty_widgets[i] is set */
     int dmg_x, dmg_y, dmg_w, dmg_h; /* damage of the pending partial frame */
+    BarShmSlot shm_slots[2]; /* double-buffer SHM sync tracking */
 
     /* drop-down (owned by bar_dropdown.c) */
     struct {
@@ -65,6 +81,11 @@ struct Bar {
         int autohide_delay_ms;
         int px, py;      /* last pointer position in drop-down-local coords */
         bool ptr_inside; /* pointer is currently over the drop-down surface */
+        int hover_row;   /* cached hover row for motion dedup (-1 none, -2 unknown) */
+        bool dirty;      /* pending drop-down redraw */
+        bool motion_dirty; /* true when dirty came only from pointer motion */
+        bool frame_pending; /* waiting for compositor wl_surface.frame */
+        long long last_draw_ms; /* timestamp of last drop-down commit */
     } dd;
 
     /* auto-hide state machine (bar_autohide.c) */
@@ -75,6 +96,8 @@ struct Bar {
     struct {
         bool settings_view;
         int hover_idx;
+        MenuRow *rows;   /* cached rows built on open / view switch / toggle */
+        int nrows;
     } menu;
     BarPanelOps panel_ops;
     void *panel_ops_ud;

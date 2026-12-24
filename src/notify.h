@@ -22,7 +22,7 @@ typedef struct {
     bool popup;          /* a toast should currently be shown */
     long long popup_until; /* absolute monotonic ms to hide toast; 0 = never */
     int icon_w, icon_h;
-    unsigned char *icon_data; /* cairo ARGB32, owned */
+    cairo_surface_t *icon_data; /* downscaled ARGB32 thumbnail (<= 96x96), owned */
 } Notification;
 
 typedef struct Notify Notify;

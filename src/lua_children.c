@@ -72,12 +72,67 @@ int l_panel_exec(lua_State *ls) {
 }
 
 /* ------------------------------------------------------------------ */
-/* panel.watch(cmd, callback) — event-driven child processes           */
+/* panel.watch(cmd, callback) — deduplicated event-driven children    */
 /* ------------------------------------------------------------------ */
 
-static void lw_watch_kill(LuaWatch *w) {
-    if (w->pid > 0) kill(-w->pid, SIGTERM);
-    w->pid = 0;
+static void lw_shared_watch_close_child(SharedWatch *sw) {
+    if (sw->fd >= 0) {
+        close(sw->fd);
+        sw->fd = -1;
+    }
+    if (sw->pid > 0) {
+        kill(-sw->pid, SIGTERM);
+        sw->pid = 0;
+    }
+    sw->len = 0;
+}
+
+static void lw_shared_watch_destroy(LuaHost *h, SharedWatch *sw) {
+    if (!sw) return;
+    if (h) {
+        for (int i = 0; i < h->nshared_watches; i++) {
+            if (h->shared_watches[i] == sw) {
+                h->shared_watches[i] = h->shared_watches[h->nshared_watches - 1];
+                h->shared_watches[h->nshared_watches - 1] = NULL;
+                h->nshared_watches--;
+                break;
+            }
+        }
+    }
+    lw_shared_watch_close_child(sw);
+    if (h && h->L) {
+        for (int i = 0; i < sw->nsubs; i++) {
+            if (sw->subs[i].cb_ref != LUA_NOREF)
+                luaL_unref(h->L, LUA_REGISTRYINDEX, sw->subs[i].cb_ref);
+        }
+    }
+    free(sw->subs);
+    free(sw->cmd);
+    free(sw);
+}
+
+static SharedWatch *lw_shared_watch_find(LuaHost *h, const char *cmd) {
+    for (int i = 0; i < h->nshared_watches; i++) {
+        SharedWatch *sw = h->shared_watches[i];
+        if (sw && !sw->dead_pending && sw->cmd && strcmp(sw->cmd, cmd) == 0)
+            return sw;
+    }
+    return NULL;
+}
+
+static bool lw_shared_watch_add_sub(SharedWatch *sw, LuaWidgetData *owner,
+                                    int cb_ref) {
+    if (sw->nsubs >= sw->subs_cap) {
+        int nc = sw->subs_cap ? sw->subs_cap * 2 : 4;
+        SharedWatchSub *ns = realloc(sw->subs, (size_t)nc * sizeof(*ns));
+        if (!ns) return false;
+        sw->subs = ns;
+        sw->subs_cap = nc;
+    }
+    sw->subs[sw->nsubs].owner = owner;
+    sw->subs[sw->nsubs].cb_ref = cb_ref;
+    sw->nsubs++;
+    return true;
 }
 
 /* Spawn `/bin/sh -c cmd` with stdout connected to a non-blocking CLOEXEC pipe.
@@ -134,19 +189,20 @@ static bool lw_spawn_pipe(const char *cmd, bool new_pgroup,
     return true;
 }
 
-static bool lw_watch_spawn(LuaWatch *w) {
-    if (!lw_spawn_pipe(w->cmd, true, &w->fd, &w->pid, "watch"))
+static bool lw_watch_spawn(SharedWatch *sw) {
+    if (!lw_spawn_pipe(sw->cmd, true, &sw->fd, &sw->pid, "watch"))
         return false;
-    w->len = 0;
-    w->respawn_at = 0;
+    sw->len = 0;
+    sw->respawn_at = 0;
     return true;
 }
 
 /* panel.watch(cmd, callback) -> true | nil.
- * Runs cmd as `/bin/sh -c <cmd>` with stdout piped back; callback is invoked
- * with one line (string, no trailing '\n') per stdout line. The host refreshes
- * the owning widget's text after each batch of lines. The owning widget comes
- * from the closure upvalue (per-widget environment); returns nil without one. */
+ * Runs cmd as `/bin/sh -c <cmd>` with stdout piped back, deduplicated across
+ * all widgets watching the exact same `cmd` string. Every attached callback is
+ * invoked with one line (string, no trailing '\n') per stdout line, and every
+ * notified widget's text is refreshed after each batch of lines. The owning
+ * widget comes from the closure upvalue; returns nil without one. */
 int l_panel_watch(lua_State *ls) {
     const char *cmd = luaL_checkstring(ls, 1);
     luaL_checktype(ls, 2, LUA_TFUNCTION);
@@ -156,41 +212,65 @@ int l_panel_watch(lua_State *ls) {
         lua_pushnil(ls);
         return 1;
     }
-    if (d->nwatches >= d->watches_cap) {
-        int nc = d->watches_cap ? d->watches_cap * 2 : 4;
-        LuaWatch *nw = realloc(d->watches, (size_t)nc * sizeof(*nw));
-        if (!nw) {
-            log_warn("[lua] widget '%s': panel.watch(): out of memory\n", d->name);
+    LuaHost *h = lua_host();
+    SharedWatch *sw = lw_shared_watch_find(h, cmd);
+    if (sw) {
+        lua_pushvalue(ls, 2);
+        int cb_ref = luaL_ref(ls, LUA_REGISTRYINDEX);
+        if (!lw_shared_watch_add_sub(sw, d, cb_ref)) {
+            luaL_unref(ls, LUA_REGISTRYINDEX, cb_ref);
+            log_warn("[lua] widget '%s': panel.watch(): out of memory\n",
+                     d->name);
             lua_pushnil(ls);
             return 1;
         }
-        d->watches = nw;
-        d->watches_cap = nc;
+        lua_pushboolean(ls, 1);
+        return 1;
     }
-    LuaWatch *w = &d->watches[d->nwatches];
-    memset(w, 0, sizeof(*w));
-    w->fd = -1;
-    w->pid = 0;
-    w->ref = LUA_NOREF;
-    w->cmd = strdup(cmd);
-    w->len = 0;
-    w->respawn_at = 0;
-    if (!w->cmd) {
+
+    if (h->nshared_watches >= h->shared_watches_cap) {
+        int nc = h->shared_watches_cap ? h->shared_watches_cap * 2 : 8;
+        SharedWatch **nw = realloc(h->shared_watches, (size_t)nc * sizeof(*nw));
+        if (!nw) {
+            log_warn("[lua] widget '%s': panel.watch(): out of memory\n",
+                     d->name);
+            lua_pushnil(ls);
+            return 1;
+        }
+        h->shared_watches = nw;
+        h->shared_watches_cap = nc;
+    }
+
+    sw = calloc(1, sizeof(*sw));
+    if (!sw) {
+        log_warn("[lua] widget '%s': panel.watch(): out of memory\n", d->name);
+        lua_pushnil(ls);
+        return 1;
+    }
+    sw->fd = -1;
+    sw->cmd = strdup(cmd);
+    if (!sw->cmd) {
+        free(sw);
         log_warn("[lua] widget '%s': panel.watch(): out of memory\n", d->name);
         lua_pushnil(ls);
         return 1;
     }
     lua_pushvalue(ls, 2);
-    w->ref = luaL_ref(ls, LUA_REGISTRYINDEX);
-    if (!lw_watch_spawn(w)) {
-        luaL_unref(ls, LUA_REGISTRYINDEX, w->ref);
-        w->ref = LUA_NOREF;
-        free(w->cmd);
-        w->cmd = NULL;
+    int cb_ref = luaL_ref(ls, LUA_REGISTRYINDEX);
+    if (!lw_shared_watch_add_sub(sw, d, cb_ref)) {
+        luaL_unref(ls, LUA_REGISTRYINDEX, cb_ref);
+        free(sw->cmd);
+        free(sw);
+        log_warn("[lua] widget '%s': panel.watch(): out of memory\n", d->name);
         lua_pushnil(ls);
         return 1;
     }
-    d->nwatches++;
+    if (!lw_watch_spawn(sw)) {
+        lw_shared_watch_destroy(h, sw);
+        lua_pushnil(ls);
+        return 1;
+    }
+    h->shared_watches[h->nshared_watches++] = sw;
     lua_pushboolean(ls, 1);
     return 1;
 }
@@ -265,58 +345,121 @@ static void lw_watch_refresh(LuaWidgetData *d) {
     /* Module callbacks resolve panel.* and mbar.* through their per-widget
      * environment, so a text/watch callback that calls panel.watch() keeps
      * registering against the same widget. */
-    if (refresh_text(d) && d->widget) bar_redraw(d->widget->bar);
+    if (refresh_text(d) && d->bar) bar_redraw(d->bar);
 }
 
 /* Close a dead pipe and schedule a lazy respawn. */
-static void lw_watch_mark_dead(LuaWatch *w) {
-    if (w->fd >= 0) close(w->fd);
-    w->fd = -1;
-    w->len = 0;
-    lw_watch_kill(w);
-    w->respawn_at = render_now_ms() + LUA_WATCH_RESPAWN_MS;
+static void lw_watch_mark_dead(SharedWatch *sw) {
+    lw_shared_watch_close_child(sw);
+    sw->respawn_at = render_now_ms() + LUA_WATCH_RESPAWN_MS;
 }
 
-/* Invoke the stored callback for one complete line; errors are logged and
- * do not stop the loop. */
-static void lw_watch_call(LuaWidgetData *d, LuaWatch *w,
+/* Invoke one subscriber's stored callback for one complete line; errors are
+ * logged and do not stop fan-out or the loop. */
+static void lw_watch_call(LuaWidgetData *d, int cb_ref,
                           const char *line, size_t len) {
     lua_State *ls = lua_host()->L;
-    if (w->ref == LUA_NOREF || !ls) return;
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, w->ref);
+    if (!d || cb_ref == LUA_NOREF || !ls) return;
+    lua_rawgeti(ls, LUA_REGISTRYINDEX, cb_ref);
     if (!lua_isfunction(ls, -1)) { lua_pop(ls, 1); return; }
     lua_pushlstring(ls, line, len);
     int rc = lua_pcall(ls, 1, 0, 0);
     if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
-        lua_pop(ls, 1);
         lw_log(d, "watch callback", err);
+        lua_pop(ls, 1);
     }
 }
 
-/* Drain one ready watch pipe: read up to 4096 bytes, split into lines, call
- * the callback per line, then refresh the widget once. */
-static void lw_watch_drain(LuaWidgetData *d, int wi) {
-    LuaWatch *w = &d->watches[wi];
+static bool lw_owner_alive(const LuaHost *h, const LuaWidgetData *owner) {
+    if (!owner) return false;
+    for (int i = 0; i < h->nwidgets; i++)
+        if (h->widgets[i] == owner) return true;
+    return false;
+}
+
+/* Fan out one complete line to every subscriber attached to sw. Snapshots the
+ * subscriber list before calling into Lua so callbacks may safely add watches
+ * or detach widgets without invalidating iteration. */
+static void lw_watch_fanout_line(SharedWatch *sw, const char *line, size_t len) {
+    int snap_n = sw->nsubs;
+    if (snap_n <= 0) return;
+    SharedWatchSub stack_snap[16];
+    SharedWatchSub *snap = stack_snap;
+    if (snap_n > (int)(sizeof(stack_snap) / sizeof(stack_snap[0]))) {
+        snap = malloc((size_t)snap_n * sizeof(*snap));
+        if (!snap) return;
+    }
+    memcpy(snap, sw->subs, (size_t)snap_n * sizeof(*snap));
+    for (int si = 0; si < snap_n; si++) {
+        bool still_attached = false;
+        for (int k = 0; k < sw->nsubs; k++) {
+            if (sw->subs[k].owner == snap[si].owner &&
+                sw->subs[k].cb_ref == snap[si].cb_ref) {
+                still_attached = true;
+                break;
+            }
+        }
+        if (!still_attached) continue;
+        lw_watch_call(snap[si].owner, snap[si].cb_ref, line, len);
+    }
+    if (snap != stack_snap) free(snap);
+}
+
+/* Refresh each unique widget owner still attached to sw once after a batch. */
+static void lw_watch_refresh_owners(LuaHost *h, SharedWatch *sw) {
+    int max_owners = sw->nsubs;
+    if (max_owners <= 0) return;
+    LuaWidgetData *stack_owners[16];
+    LuaWidgetData **owners = stack_owners;
+    if (max_owners > (int)(sizeof(stack_owners) / sizeof(stack_owners[0]))) {
+        owners = malloc((size_t)max_owners * sizeof(*owners));
+        if (!owners) return;
+    }
+    int nowners = 0;
+    for (int i = 0; i < sw->nsubs; i++) {
+        LuaWidgetData *o = sw->subs[i].owner;
+        if (!o) continue;
+        bool dup = false;
+        for (int j = 0; j < nowners; j++) {
+            if (owners[j] == o) { dup = true; break; }
+        }
+        if (!dup) owners[nowners++] = o;
+    }
+    for (int i = 0; i < nowners; i++) {
+        if (lw_owner_alive(h, owners[i]))
+            lw_watch_refresh(owners[i]);
+    }
+    if (owners != stack_owners) free(owners);
+}
+
+/* Drain one ready SharedWatch pipe: read up to 4096 bytes, split into lines,
+ * fan each line out to every attached subscriber, then refresh each notified
+ * widget once. */
+static void lw_watch_drain(SharedWatch *sw) {
+    if (!sw || sw->in_drain || sw->dead_pending || sw->fd < 0) return;
+    LuaHost *h = lua_host();
+    sw->in_drain = true;
     bool dead = false;
     bool any = false;
     char buf[1024];
     size_t total = 0;
-    while (total < 4096) {
-        w = &d->watches[wi]; /* a watch callback may grow the array */
-        ssize_t n = read(w->fd, buf, sizeof(buf));
+    while (total < 4096 && !sw->dead_pending && sw->fd >= 0) {
+        ssize_t n = read(sw->fd, buf, sizeof(buf));
         if (n > 0) {
             total += (size_t)n;
-            for (ssize_t i = 0; i < n; i++) {
+            for (ssize_t i = 0; i < n && !sw->dead_pending; i++) {
                 char c = buf[i];
                 if (c == '\n') {
-                    w->buf[w->len] = '\0';
-                    lw_watch_call(d, w, w->buf, w->len);
-                    w = &d->watches[wi];
-                    w->len = 0;
+                    char line[LUA_WATCH_BUF];
+                    size_t llen = sw->len;
+                    memcpy(line, sw->buf, llen);
+                    line[llen] = '\0';
+                    sw->len = 0;
+                    lw_watch_fanout_line(sw, line, llen);
                     any = true;
-                } else if (w->len < sizeof(w->buf) - 1) {
-                    w->buf[w->len++] = c;
+                } else if (sw->len < sizeof(sw->buf) - 1) {
+                    sw->buf[sw->len++] = c;
                 }
             }
             continue;
@@ -325,8 +468,11 @@ static void lw_watch_drain(LuaWidgetData *d, int wi) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) { dead = true; break; }
         break;                                      /* would block: done */
     }
-    if (dead) lw_watch_mark_dead(&d->watches[wi]);
-    if (any) lw_watch_refresh(d);
+    if (dead && !sw->dead_pending) lw_watch_mark_dead(sw);
+    if (any && !sw->dead_pending) lw_watch_refresh_owners(h, sw);
+    sw->in_drain = false;
+    if (sw->dead_pending || sw->nsubs == 0)
+        lw_shared_watch_destroy(h, sw);
 }
 
 /* ------------------------------------------------------------------ */
@@ -350,8 +496,8 @@ static void lw_exec_invoke(LuaWidgetData *d, int ref,
         int rc = lua_pcall(ls, 1, 0, 0);
         if (rc != LUA_OK) {
             const char *err = lua_tostring(ls, -1);
-            lua_pop(ls, 1);
             lw_log(d, "exec_async callback", err);
+            lua_pop(ls, 1);
         }
     } else {
         lua_pop(ls, 1); /* non-function callback value */
@@ -429,26 +575,39 @@ static void lw_exec_drain(LuaWidgetData *d, int idx) {
     lw_watch_refresh(d);
 }
 
-/* Stop and free all panel.watch()/panel.exec_async() children of d. */
+/* Detach all of d's panel.watch() subscriptions (tearing down any shared
+ * child process whose last subscriber left) and stop d's exec_async() jobs. */
 void lua_children_stop(LuaWidgetData *d) {
-    for (int i = 0; i < d->nwatches; i++) {
-        LuaWatch *w = &d->watches[i];
-        if (w->fd >= 0) close(w->fd);
-        if (w->pid > 0) kill(-w->pid, SIGTERM);
-        if (w->ref != LUA_NOREF && lua_host()->L)
-            luaL_unref(lua_host()->L, LUA_REGISTRYINDEX, w->ref);
-        free(w->cmd);
+    LuaHost *h = lua_host();
+    for (int si = h->nshared_watches - 1; si >= 0; si--) {
+        SharedWatch *sw = h->shared_watches[si];
+        if (!sw) continue;
+        int dst = 0;
+        for (int i = 0; i < sw->nsubs; i++) {
+            if (sw->subs[i].owner == d) {
+                if (sw->subs[i].cb_ref != LUA_NOREF && h->L)
+                    luaL_unref(h->L, LUA_REGISTRYINDEX, sw->subs[i].cb_ref);
+            } else {
+                if (dst != i) sw->subs[dst] = sw->subs[i];
+                dst++;
+            }
+        }
+        sw->nsubs = dst;
+        if (sw->nsubs == 0) {
+            if (sw->in_drain) {
+                lw_shared_watch_close_child(sw);
+                sw->dead_pending = true;
+            } else {
+                lw_shared_watch_destroy(h, sw);
+            }
+        }
     }
-    free(d->watches);
-    d->watches = NULL;
-    d->nwatches = 0;
-    d->watches_cap = 0;
     for (int i = 0; i < d->nexecs; i++) {
         LuaExecAsync *e = &d->execs[i];
         if (e->fd >= 0) close(e->fd);
         if (e->pid > 0) kill(e->pid, SIGTERM);
-        if (e->ref != LUA_NOREF && lua_host()->L)
-            luaL_unref(lua_host()->L, LUA_REGISTRYINDEX, e->ref);
+        if (e->ref != LUA_NOREF && h->L)
+            luaL_unref(h->L, LUA_REGISTRYINDEX, e->ref);
         free(e->cmd);
         bytebuf_free(&e->out);
     }
@@ -458,14 +617,27 @@ void lua_children_stop(LuaWidgetData *d) {
     d->execs_cap = 0;
 }
 
+/* Destroy all remaining shared watches and free the pool array on shutdown. */
+void lua_children_shutdown(void) {
+    LuaHost *h = lua_host();
+    while (h->nshared_watches > 0)
+        lw_shared_watch_destroy(h, h->shared_watches[h->nshared_watches - 1]);
+    free(h->shared_watches);
+    h->shared_watches = NULL;
+    h->nshared_watches = 0;
+    h->shared_watches_cap = 0;
+}
+
 int lua_widget_watch_fd_count(void) {
     int n = 0;
     LuaHost *h = lua_host();
+    for (int si = 0; si < h->nshared_watches; si++) {
+        SharedWatch *sw = h->shared_watches[si];
+        if (sw && !sw->dead_pending && sw->fd >= 0) n++;
+    }
     for (int di = 0; di < h->nwidgets; di++) {
         LuaWidgetData *d = h->widgets[di];
         if (!d) continue;
-        for (int wi = 0; wi < d->nwatches; wi++)
-            if (d->watches[wi].fd >= 0) n++;
         for (int ei = 0; ei < d->nexecs; ei++)
             if (d->execs[ei].fd >= 0) n++;
     }
@@ -477,25 +649,26 @@ int lua_widget_watch_fds(struct pollfd *fds, int start, int max) {
     long long now = render_now_ms();
     int added = 0;
     LuaHost *h = lua_host();
+    for (int si = 0; si < h->nshared_watches && added < max; si++) {
+        SharedWatch *sw = h->shared_watches[si];
+        if (!sw || sw->dead_pending || sw->nsubs <= 0) continue;
+        if (sw->fd < 0 && sw->cmd && now >= sw->respawn_at) {
+            if (lw_watch_spawn(sw))
+                log_info("[lua] shared watch respawned (%d subscribers)\n",
+                         sw->nsubs);
+            else
+                sw->respawn_at = now + LUA_WATCH_RESPAWN_MS;
+        }
+        if (sw->fd >= 0) {
+            fds[start + added].fd = sw->fd;
+            fds[start + added].events = POLLIN;
+            fds[start + added].revents = 0;
+            added++;
+        }
+    }
     for (int di = 0; di < h->nwidgets && added < max; di++) {
         LuaWidgetData *d = h->widgets[di];
         if (!d) continue;
-        for (int wi = 0; wi < d->nwatches && added < max; wi++) {
-            LuaWatch *w = &d->watches[wi];
-            if (w->fd < 0 && w->cmd && now >= w->respawn_at) {
-                if (lw_watch_spawn(w))
-                    log_info("[lua] watch respawned for widget '%s'\n",
-                             d->name);
-                else
-                    w->respawn_at = now + LUA_WATCH_RESPAWN_MS;
-            }
-            if (w->fd >= 0) {
-                fds[start + added].fd = w->fd;
-                fds[start + added].events = POLLIN;
-                fds[start + added].revents = 0;
-                added++;
-            }
-        }
         /* Pending panel.exec_async() pipes: polled like watch pipes; the
          * callback fires from lua_widget_watch_handle() at EOF. */
         for (int ei = 0; ei < d->nexecs && added < max; ei++) {
@@ -513,16 +686,18 @@ int lua_widget_watch_fds(struct pollfd *fds, int start, int max) {
 
 void lua_widget_watch_handle(int fd, short revents) {
     (void)revents; /* POLLIN/POLLHUP/POLLERR all funnel through read() */
+    if (fd < 0) return;
     LuaHost *h = lua_host();
+    for (int si = 0; si < h->nshared_watches; si++) {
+        SharedWatch *sw = h->shared_watches[si];
+        if (sw && !sw->dead_pending && sw->fd == fd) {
+            lw_watch_drain(sw);
+            return;
+        }
+    }
     for (int di = 0; di < h->nwidgets; di++) {
         LuaWidgetData *d = h->widgets[di];
-        for (int wi = 0; wi < d->nwatches; wi++) {
-            LuaWatch *w = &d->watches[wi];
-            if (w->fd == fd) {
-                lw_watch_drain(d, wi);
-                return;
-            }
-        }
+        if (!d) continue;
         for (int ei = 0; ei < d->nexecs; ei++) {
             LuaExecAsync *e = &d->execs[ei];
             if (e->fd == fd) {

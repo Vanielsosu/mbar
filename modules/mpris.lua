@@ -1,122 +1,88 @@
 -- mpris.lua — MPRIS media player widget (playerctl preferred, gdbus fallback).
--- Active-player selection: with several MPRIS players on the bus, a bare
--- `playerctl status` reports the *default* (first) player, which may be
--- Stopped while another one is Playing. refresh() therefore lists players
--- (`playerctl -l`) and queries each one, preferring the player selected in
--- the drop-down (state.player / opts.player) but falling back to the first
--- Playing (then Paused) player when the preferred one is Stopped. Without
--- playerctl the gdbus path iterates all MPRIS bus names the same way.
--- Bar text: "<title> — <artist>" (truncated to max_chars, default 28) or
--- opts.label / "Nothing playing" when nothing is playing.
--- Icon: "play"/"pause" named icons when show_icon is set (host falls back
--- to text gracefully when the icon file is missing).
--- Click: left toggles play/pause; right returns false (bar opens dropdown).
--- Scroll: up -> next track, down -> previous track.
--- Drop-down: Play/Pause, Next, Previous, per-player switch rows, Stop.
--- Events: when the host provides panel.watch, `playerctl -F status` drives
--- refreshes; tick_ms polling stays as a fallback.
+-- Events: `playerctl -F status` drives coalesced async refreshes via
+-- `panel.exec_async`, so M.text() and M.icon() read cached state with zero
+-- blocking forks. Active player selection prefers Playing > Paused and honours
+-- opts.player / dropdown-selected player.
 -- Requires: playerctl OR gdbus (glib2) + a session D-Bus with MPRIS players.
+
+local U = require("_util")
 
 local M = {}
 
-local BUS = "org.mpris.MediaPlayer2."
-local OBJ = "/org/mpris/MediaPlayer2"
-local IFACE = "org.mpris.MediaPlayer2.Player"
+local BUS      = "org.mpris.MediaPlayer2."
+local BUS_PAT  = BUS:gsub("%.", "%%.")
+local OBJ      = "/org/mpris/MediaPlayer2"
+local IFACE    = "org.mpris.MediaPlayer2.Player"
+local STALE_MS = 12000
 
--- Module-level state: cached refresh + the player selected from the
--- drop-down (callbacks cannot persist opts, so we keep it here).
--- state.player holds a playerctl name (e.g. "firefox.instance_1_2599") on
--- the playerctl path, or a full bus name on the gdbus path; both forms are
--- accepted everywhere and normalised on use.
-local state = {
-    player = nil,   -- playerctl name or full bus name
-    status = nil,   -- "Playing" | "Paused" | "Stopped" | nil
-    title = nil,
-    artist = nil,
-    dirty = false,  -- set by on_event(); the host refreshes after callbacks
+local GDBUS_METHODS = {
+    ["play-pause"] = "PlayPause",
+    play           = "Play",
+    pause          = "Pause",
+    next           = "Next",
+    previous       = "Previous",
+    stop           = "Stop",
 }
 
--- Run a shell command and return trimmed stdout, or "" on failure.
--- panel.exec is provided by the host (src/lua_widget.c); fall back to
--- io.popen so the module also works in a bare lua5.3 interpreter.
-local function run(cmd)
-    if panel and panel.exec then
-        local out = panel.exec(cmd)
-        if out == nil then return "" end
-        return out
-    end
-    local p = io.popen(cmd, "r")
-    if not p then return "" end
-    local out = p:read("*a") or ""
-    p:close()
-    return (out:gsub("[\r\n]+$", ""))
+local state = {
+    player          = nil,
+    status          = nil,
+    title           = nil,
+    artist          = nil,
+    initialized     = false,
+    inflight        = false,
+    pending_refresh = false,
+    pending_opts    = nil,
+    last_opts       = nil,
+    last_opt_player = nil,
+    last_refresh_ms = nil,
+    waiters         = {},
+}
+
+local function now_ms()
+    return (panel and panel.now) and panel.now() or 0
 end
 
--- Single-quote a shell argument; embedded ' becomes '\''.
-local function shq(s)
-    return "'" .. (tostring(s):gsub("'", "'\\''")) .. "'"
+local function is_stale()
+    if not state.last_refresh_ms then return true end
+    local elapsed = now_ms() - state.last_refresh_ms
+    return elapsed < 0 or elapsed >= STALE_MS
 end
 
--- Strip the bus prefix: "org.mpris.MediaPlayer2.vlc" -> "vlc"; anything
--- else (a playerctl name) is returned unchanged.
 local function strip_bus(p)
     if not p then return nil end
-    local name = p:gsub("^" .. BUS:gsub("%.", "%%."), "")
-    return name
+    return (p:gsub("^" .. BUS_PAT, ""))
 end
 
--- Display name for titles/rows: playerctl name as-is, bus name without
--- the org.mpris.MediaPlayer2. prefix.
 local function display_name(p)
     if not p then return "no player" end
     local n = strip_bus(p)
     return (n ~= "" and n) or p
 end
 
--- Truncate to max_chars UTF-8-safely: never cut a multibyte sequence.
-local function truncate(s, max)
-    if not s or max == nil then return s end
-    if #s <= max then return s end
-    -- Walk back from the cut point to a UTF-8 lead byte.
-    local cut = max + 1
-    while cut > 1 do
-        local b = s:byte(cut)
-        if b == nil or b < 0x80 or b >= 0xC0 then break end
-        cut = cut - 1
-    end
-    -- cut now points at a lead byte (or 1); keep bytes up to cut-1 only if
-    -- the sequence starting at cut does not fit.
-    local head = s:sub(1, cut - 1)
-    if #head > max then head = s:sub(1, max) end
-    return head
+local function gdbus_get_cmd(busname, prop)
+    return "gdbus call --session --dest " .. U.shq(busname) ..
+        " --object-path " .. OBJ ..
+        " --method org.freedesktop.DBus.Properties.Get " .. IFACE .. " " ..
+        prop .. " 2>/dev/null"
 end
 
--- gdbus Properties.Get of a
--- Player property; returns trimmed string or nil.
-local function gdbus_get(busname, prop)
-    local out = run("gdbus call --session --dest " .. shq(busname) ..
-        " --object-path " .. OBJ .. " --method " ..
-        "org.freedesktop.DBus.Properties.Get org.mpris.MediaPlayer2.Player " ..
-        prop .. " 2>/dev/null")
-    if out == "" then return nil end
-    return out
-end
+local GDBUS_LIST_CMD =
+    "gdbus call --session --dest org.freedesktop.DBus " ..
+    "--object-path /org/freedesktop/DBus " ..
+    "--method org.freedesktop.DBus.ListNames 2>/dev/null"
 
--- Parse PlaybackStatus from gdbus output: ('Playing',) etc.
-local function parse_status(out)
+local function parse_gdbus_status(out)
     if not out then return nil end
     return out:match("'(Playing)'") or out:match("'(Paused)'")
         or out:match("'(Stopped)'")
 end
 
--- Strip minimal GVariant escaping from a quoted string value.
 local function unescape(s)
-    s = s:gsub("\\'", "'"):gsub('\\"', '"'):gsub("\\\\", "\\")
-    return s
+    return (s:gsub("\\'", "'"):gsub('\\"', '"'):gsub("\\\\", "\\"))
 end
 
--- Parse a title out of gdbus Metadata output: 'xesam:title': <'...'>.
-local function parse_title(out)
+local function parse_gdbus_title(out)
     if not out then return nil end
     local t = out:match("'xesam:title':%s*<'([^']*)'>")
     if not t then return nil end
@@ -124,9 +90,7 @@ local function parse_title(out)
     return t ~= "" and t or nil
 end
 
--- Parse the first artist out of gdbus Metadata output:
--- 'xesam:artist': <['Artist Name', ...]>.
-local function parse_artist(out)
+local function parse_gdbus_artist(out)
     if not out then return nil end
     local a = out:match("'xesam:artist':%s*<%['([^']*)'")
     if not a then return nil end
@@ -134,42 +98,31 @@ local function parse_artist(out)
     return a ~= "" and a or nil
 end
 
--- playerctl player names (one per line), or nil when playerctl is
--- unavailable/has no players.
-local function playerctl_list()
-    local out = run("playerctl -l 2>/dev/null")
-    if out == "" then return nil end
+local function parse_playerctl_list(out)
+    if not out or out == "" then return nil end
     local list = {}
     for line in out:gmatch("[^\r\n]+") do
-        local name = line:gsub("^%s+", ""):gsub("%s+$", "")
+        local name = U.trim(line)
         if name ~= "" then list[#list + 1] = name end
     end
-    if #list == 0 then return nil end
-    return list
+    return (#list > 0) and list or nil
 end
 
--- All MPRIS bus names from gdbus ListNames (may be empty).
-local function gdbus_list()
-    local out = run("gdbus call --session --dest org.freedesktop.DBus " ..
-        "--object-path /org/freedesktop/DBus --method " ..
-        "org.freedesktop.DBus.ListNames 2>/dev/null")
+local function parse_gdbus_list(out)
     local list = {}
-    if out == "" then return list end
-    for name in out:gmatch("(" .. BUS:gsub("%.", "%%.") .. "[%w%._%-]+)") do
+    if not out or out == "" then return list end
+    for name in out:gmatch("(" .. BUS_PAT .. "[%w%._%-]+)") do
         list[#list + 1] = name
     end
     return list
 end
 
--- Candidate order: preferred player first (when known), then the rest in
--- discovery order. Names are compared after stripping the bus prefix.
 local function order_candidates(preferred, list)
-    local out = {}
-    local seen = {}
+    local out, seen = {}, {}
     if preferred then
         local p = strip_bus(preferred)
         for _, name in ipairs(list) do
-            if not seen[name] and name == p then
+            if not seen[name] and strip_bus(name) == p then
                 out[#out + 1] = name
                 seen[name] = true
             end
@@ -184,184 +137,221 @@ local function order_candidates(preferred, list)
     return out
 end
 
--- Refresh the module-level state table. Nothing is cached between calls
--- (like audio.lua), so tests can swap canned panel.exec output freely.
-local function refresh(opts)
-    opts = opts or {}
-    local preferred = opts.player or state.player
+local refresh_async
 
-    -- playerctl path: list players, query each one. The preferred player
-    -- wins when it is Playing or Paused; otherwise the first Playing (then
-    -- first Paused) player takes over.
-    local pc_list = playerctl_list()
-    if pc_list then
-        local candidates = order_candidates(preferred, pc_list)
-        local chosen, chosen_status, paused_fallback = nil, nil, nil
-        for _, name in ipairs(candidates) do
-            local st = run("playerctl -p " .. shq(name) ..
-                " status 2>/dev/null")
-            local status = st:match("(Playing)") or st:match("(Paused)")
-            if status == "Playing" and not chosen then
-                -- Keep the preferred player when it is active; otherwise
-                -- the first Playing player wins.
-                if preferred and strip_bus(preferred) == name then
-                    chosen, chosen_status = name, "Playing"
-                    break
-                elseif not chosen then
-                    chosen, chosen_status = name, "Playing"
+local function finish_refresh(player, status, title, artist)
+    state.player = player
+    state.status = status
+    state.title = title
+    state.artist = artist
+    state.initialized = true
+    state.last_refresh_ms = now_ms()
+    state.inflight = false
+
+    local waiters = state.waiters
+    state.waiters = {}
+    for _, fn in ipairs(waiters) do fn() end
+
+    if state.pending_refresh then
+        local next_opts = state.pending_opts
+        state.pending_refresh = false
+        state.pending_opts = nil
+        refresh_async(next_opts)
+    end
+end
+
+-- Async gdbus fallback: scan bus names (Playing > Paused), then fetch Metadata.
+local function refresh_gdbus_async(preferred, explicit_player)
+    U.exec_async(panel, GDBUS_LIST_CMD, function(list_out)
+        local bus_list = parse_gdbus_list(list_out)
+        local candidates = order_candidates(preferred, bus_list)
+        local paused_fallback = nil
+
+        local function scan(i)
+            if i > #candidates then
+                if paused_fallback then
+                    U.exec_async(panel, gdbus_get_cmd(paused_fallback, "Metadata"), function(meta)
+                        finish_refresh(paused_fallback, "Paused",
+                                       parse_gdbus_title(meta), parse_gdbus_artist(meta))
+                    end)
+                elseif #bus_list > 0 then
+                    finish_refresh(preferred or bus_list[1], "Stopped", nil, nil)
+                elseif explicit_player then
+                    finish_refresh(explicit_player, "Stopped", nil, nil)
+                else
+                    finish_refresh(nil, nil, nil, nil)
                 end
-            elseif status == "Paused" and not paused_fallback then
-                paused_fallback = name
+                return
             end
-        end
-        if not chosen and paused_fallback then
-            chosen, chosen_status = paused_fallback, "Paused"
+            local busname = candidates[i]
+            U.exec_async(panel, gdbus_get_cmd(busname, "PlaybackStatus"), function(st_out)
+                local st = parse_gdbus_status(st_out)
+                if st == "Playing" then
+                    U.exec_async(panel, gdbus_get_cmd(busname, "Metadata"), function(meta)
+                        finish_refresh(busname, "Playing",
+                                       parse_gdbus_title(meta), parse_gdbus_artist(meta))
+                    end)
+                else
+                    if st == "Paused" and not paused_fallback then
+                        paused_fallback = busname
+                    end
+                    scan(i + 1)
+                end
+            end)
         end
 
-        state.status = nil
-        state.title = nil
-        state.artist = nil
-        if chosen then
-            state.player = chosen
-            state.status = chosen_status
-            local meta = run("playerctl -p " .. shq(chosen) ..
-                " metadata --format " .. shq("{{title}}|{{artist}}") ..
-                " 2>/dev/null")
-            local title, artist = meta:match("^([^|]*)|(.*)$")
-            if title and title ~= "" then
-                state.title = title
-                if artist and artist ~= "" then state.artist = artist end
-            end
-        else
-            -- All players Stopped (or nothing usable): keep the preferred
-            -- (or first) player for control(), with no title.
-            state.player = preferred and strip_bus(preferred) or pc_list[1]
-            state.status = "Stopped"
-        end
-        return state
-    end
-
-    -- gdbus fallback: iterate ALL MPRIS bus names, first Playing then
-    -- first Paused; Stopped players are ignored.
-    local bus_list = gdbus_list()
-    local candidates = order_candidates(preferred, bus_list)
-    local chosen, chosen_status, paused_fallback = nil, nil, nil
-    for _, busname in ipairs(candidates) do
-        local st = parse_status(gdbus_get(busname, "PlaybackStatus"))
-        if st == "Playing" then
-            chosen, chosen_status = busname, "Playing"
-            break
-        elseif st == "Paused" and not paused_fallback then
-            paused_fallback, chosen_status = busname, "Paused"
-        end
-    end
-    if not chosen and paused_fallback then
-        chosen, chosen_status = paused_fallback, "Paused"
-    end
-
-    state.status = nil
-    state.title = nil
-    state.artist = nil
-    if chosen then
-        state.player = chosen
-        state.status = chosen_status
-        local meta = gdbus_get(chosen, "Metadata")
-        state.title = parse_title(meta)
-        state.artist = parse_artist(meta)
-    elseif preferred then
-        state.player = preferred
-        state.status = "Stopped"
-    end
-    return state
+        scan(1)
+    end)
 end
 
--- Send a control command to the chosen active player.
--- action: play-pause|play|pause|next|previous|stop.
-local function control(action)
-    local player = state.player
-    if not player then return "" end
-    -- playerctl path: state.player holds a playerctl name (no bus prefix).
+-- Async playerctl path (preferred) with gdbus fallback when playerctl returns
+-- no players. Coalesces concurrent requests via inflight/pending_refresh.
+refresh_async = function(opts, on_done)
+    opts = opts or state.last_opts or {}
+    if on_done then
+        state.waiters[#state.waiters + 1] = on_done
+    end
+    if state.inflight then
+        state.pending_refresh = true
+        state.pending_opts = opts
+        return
+    end
+    state.inflight = true
+    local explicit_player = opts.player
+    local preferred = explicit_player or state.player
+
+    U.exec_async(panel, "playerctl -l 2>/dev/null", function(list_out)
+        local pc_list = parse_playerctl_list(list_out)
+        if not pc_list then
+            refresh_gdbus_async(preferred, explicit_player)
+            return
+        end
+
+        local candidates = order_candidates(preferred, pc_list)
+        local paused_fallback = nil
+
+        local function fetch_meta(chosen, chosen_status)
+            U.exec_async(panel,
+                "playerctl -p " .. U.shq(chosen) .. " metadata --format " ..
+                U.shq("{{title}}|{{artist}}") .. " 2>/dev/null",
+                function(meta)
+                    local title, artist = (meta or ""):match("^([^|]*)|(.*)$")
+                    if title and title ~= "" then
+                        if not artist or artist == "" then artist = nil end
+                    else
+                        title, artist = nil, nil
+                    end
+                    finish_refresh(chosen, chosen_status, title, artist)
+                end)
+        end
+
+        local function scan(i)
+            if i > #candidates then
+                if paused_fallback then
+                    fetch_meta(paused_fallback, "Paused")
+                else
+                    local fallback_player = preferred and strip_bus(preferred) or pc_list[1]
+                    finish_refresh(fallback_player, "Stopped", nil, nil)
+                end
+                return
+            end
+            local name = candidates[i]
+            U.exec_async(panel,
+                "playerctl -p " .. U.shq(name) .. " status 2>/dev/null",
+                function(st_out)
+                    local status = (st_out or ""):match("(Playing)") or (st_out or ""):match("(Paused)")
+                    if status == "Playing" then
+                        fetch_meta(name, "Playing")
+                    else
+                        if status == "Paused" and not paused_fallback then
+                            paused_fallback = name
+                        end
+                        scan(i + 1)
+                    end
+                end)
+        end
+
+        scan(1)
+    end)
+end
+
+local function control_cmd(player, action)
+    if not player then return nil end
     if not player:find("^org%.") then
-        return run("playerctl -p " .. shq(player) .. " " .. action ..
-            " 2>/dev/null")
+        return "playerctl -p " .. U.shq(player) .. " " .. action .. " 2>/dev/null"
     end
-    -- gdbus path: full bus name.
-    local method
-    if action == "play-pause" then method = "PlayPause"
-    elseif action == "play" then method = "Play"
-    elseif action == "pause" then method = "Pause"
-    elseif action == "next" then method = "Next"
-    elseif action == "previous" then method = "Previous"
-    elseif action == "stop" then method = "Stop"
-    else return "" end
-    return run("gdbus call --session --dest " .. shq(player) ..
+    local method = GDBUS_METHODS[action]
+    if not method then return nil end
+    return "gdbus call --session --dest " .. U.shq(player) ..
         " --object-path " .. OBJ .. " --method " .. IFACE .. "." ..
-        method .. " 2>/dev/null")
+        method .. " 2>/dev/null"
 end
 
--- UTF-8-safe truncate with an ellipsis when cut.
-local function truncate_ellipsis(s, max)
-    max = tonumber(max)
-    if not s or not max or max <= 0 or #s <= max then return s end
-    return truncate(s, max - 1) .. "…"
+local function control_async(action, opts)
+    local function send()
+        local cmd = control_cmd(state.player, action)
+        if not cmd then return end
+        U.exec_async(panel, cmd, function()
+            refresh_async(opts)
+        end)
+    end
+    if state.player then
+        send()
+    else
+        refresh_async(opts, send)
+    end
 end
 
 function M.text(opts)
     opts = opts or {}
-    local st = refresh(opts)
-    if st.status == nil or st.status == "Stopped" or not st.title then
+    state.last_opts = opts
+    local opt_player = opts.player
+    local player_changed = (opt_player ~= nil and opt_player ~= state.last_opt_player)
+    if player_changed then
+        state.last_opt_player = opt_player
+    end
+    if not state.inflight and (not state.initialized or player_changed or is_stale()) then
+        refresh_async(opts)
+    end
+    if state.status == nil or state.status == "Stopped" or not state.title then
         return opts.label or "Nothing playing"
     end
-    local s = st.title
-    if st.artist then s = s .. " — " .. st.artist end
-    return truncate_ellipsis(s, opts.max_chars or 28)
-end
-
-local function opt_bool(v, default)
-    if v == nil then return default end
-    if type(v) == "boolean" then return v end
-    local s = tostring(v):lower()
-    if s == "true" or s == "1" or s == "yes" or s == "on" then return true end
-    if s == "false" or s == "0" or s == "no" or s == "off" then return false end
-    return default
+    local s = state.title
+    if state.artist then s = s .. " — " .. state.artist end
+    return U.truncate_utf8(s, opts.max_chars or 28, true)
 end
 
 function M.icon(opts)
     opts = opts or {}
-    if not opt_bool(opts.show_icon, false) then return nil end
-    local st = refresh(opts)
-    if st.status == "Playing" then
+    if not U.opt_bool(opts.show_icon, false) then return nil end
+    if state.status == "Playing" then
         return opts.icon_play or opts.icon or "play"
-    elseif st.status == "Paused" then
+    elseif state.status == "Paused" then
         return opts.icon_pause or opts.icon or "pause"
     end
     return nil
 end
 
 function M.tick_ms()
-    return 1500
+    return 15000
 end
 
--- Event-driven refresh: the host runs `playerctl -F status` and calls this
--- callback with one status line per change; the host refreshes the widget
--- right after the callback, and M.text() re-reads the player state then.
-function M.on_event(line)
-    state.dirty = true
+function M.on_event(_line)
+    refresh_async(state.last_opts)
 end
 
 function M.init(opts)
-    -- Watch the playerctl event stream when the host provides panel.watch;
-    -- the polling tick_ms stays as a fallback.
+    state.last_opts = opts or {}
     if panel and panel.watch then
         panel.watch("playerctl -F status", function(line) M.on_event(line) end)
     end
+    refresh_async(state.last_opts)
 end
 
-function M.click(button, x, y, opts)
+function M.click(button, _x, _y, opts)
     opts = opts or {}
-    refresh(opts)
     if button == 0x110 or button == 1 then
-        control("play-pause")
+        control_async("play-pause", opts)
         return true
     end
     return false
@@ -369,43 +359,47 @@ end
 
 function M.scroll(delta, opts)
     opts = opts or {}
-    refresh(opts)
     if delta > 0 then
-        control("next")
+        control_async("next", opts)
     elseif delta < 0 then
-        control("previous")
+        control_async("previous", opts)
     end
     return true
 end
 
--- List of MPRIS players for the drop-down: playerctl names when playerctl
--- is available, else full bus names from gdbus ListNames.
-local function list_players()
-    local pc = playerctl_list()
+local function list_players_sync()
+    local pc = parse_playerctl_list(U.exec(panel, "playerctl -l 2>/dev/null"))
     if pc then return pc end
-    return gdbus_list()
+    return parse_gdbus_list(U.exec(panel, GDBUS_LIST_CMD))
 end
 
 function M.dropdown(opts)
     opts = opts or {}
-    local st = refresh(opts)
-    local items = {}
+    local players = list_players_sync()
+    if #players == 0 then
+        state.player = nil
+        state.status = nil
+        state.title = nil
+        state.artist = nil
+    elseif not state.player then
+        state.player = opts.player or players[1]
+    end
 
+    local items = {}
     items[#items + 1] = {
         label = "Play/Pause",
-        callback = function() control("play-pause") end,
+        callback = function() control_async("play-pause", opts) end,
     }
     items[#items + 1] = {
         label = "Next",
-        callback = function() control("next") end,
+        callback = function() control_async("next", opts) end,
     }
     items[#items + 1] = {
         label = "Previous",
-        callback = function() control("previous") end,
+        callback = function() control_async("previous", opts) end,
     }
     items[#items + 1] = { sep = true }
 
-    local players = list_players()
     if #players == 0 then
         items[#items + 1] = { label = "No media player running" }
     else
@@ -414,7 +408,7 @@ function M.dropdown(opts)
                 label = "Switch to " .. display_name(name),
                 callback = function()
                     state.player = name
-                    refresh({})
+                    refresh_async({})
                 end,
             }
         end
@@ -423,12 +417,12 @@ function M.dropdown(opts)
     items[#items + 1] = { sep = true }
     items[#items + 1] = {
         label = "Stop",
-        callback = function() control("stop") end,
+        callback = function() control_async("stop", opts) end,
     }
 
     return {
         width = 280,
-        title = "Media — " .. display_name(st.player),
+        title = "Media — " .. display_name(state.player),
         items = items,
     }
 end

@@ -85,6 +85,11 @@ void lua_widget_set_backend(CompositorBackend *backend) {
     g_lua_backend = backend;
 }
 
+void lua_widget_set_monitors(const IpcMonitor *monitors, int count) {
+    g_host.monitors = (monitors && count > 0) ? monitors : NULL;
+    g_host.monitor_count = (monitors && count > 0) ? count : 0;
+}
+
 static void lua_host_on_statebus(void *ud, uint32_t topics);
 
 /* Bridge app StateBus events to Lua mbar.subscribe() callbacks. */
@@ -134,25 +139,36 @@ static void lw_invoke_sub(LuaWidgetData *d, int ref, const char *topic,
     int rc = lua_pcall(ls, 2, 0, 0);
     if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
-        lua_pop(ls, 1);
         lw_log(d, "subscribe callback", err);
+        lua_pop(ls, 1);
     }
 }
 
 /* Dispatch a topic to every Lua subscriber on every widget. Lua callbacks
- * are invoked synchronously on the main loop. */
+ * are invoked synchronously on the main loop, and notified widgets refresh
+ * immediately so event-driven widgets (tick_ms = 0) update without waiting. */
 static void lw_dispatch_topic(const char *topic, uint32_t bit,
                               bool has_payload, int payload_idx) {
     for (int wi = 0; wi < g_host.nwidgets; wi++) {
         LuaWidgetData *d = g_host.widgets[wi];
         if (!d) continue;
-        for (int si = 0; si < d->nsubs; si++) {
-            LuaSub *sub = &d->subs[si];
-            bool match = (bit && (sub->bit & bit)) ||
-                         (topic && sub->topic && strcmp(sub->topic, topic) == 0);
-            if (match)
-                lw_invoke_sub(d, sub->ref, topic ? topic : sub->topic,
+        bool notified = false;
+        int nsubs = d->nsubs;
+        for (int si = 0; si < nsubs && si < d->nsubs; si++) {
+            uint32_t sbit = d->subs[si].bit;
+            const char *stopic = d->subs[si].topic;
+            int sref = d->subs[si].ref;
+            bool match = (bit && (sbit & bit)) ||
+                         (topic && stopic && strcmp(stopic, topic) == 0);
+            if (match) {
+                lw_invoke_sub(d, sref, topic ? topic : stopic,
                               has_payload, payload_idx);
+                notified = true;
+            }
+        }
+        if (notified && !d->broken && !d->refreshing && d->ref != LUA_NOREF) {
+            if (refresh_text(d) && d->bar)
+                bar_redraw(d->bar);
         }
     }
 }
@@ -166,10 +182,19 @@ static void lua_host_on_statebus(void *ud, uint32_t topics) {
     for (int wi = 0; wi < g_host.nwidgets; wi++) {
         LuaWidgetData *d = g_host.widgets[wi];
         if (!d) continue;
-        for (int si = 0; si < d->nsubs; si++) {
-            LuaSub *sub = &d->subs[si];
-            if (sub->bit && (sub->bit & topics))
-                lw_invoke_sub(d, sub->ref, sub->topic, false, 0);
+        bool notified = false;
+        int nsubs = d->nsubs;
+        for (int si = 0; si < nsubs && si < d->nsubs; si++) {
+            if (d->subs[si].bit && (d->subs[si].bit & topics)) {
+                int sref = d->subs[si].ref;
+                const char *stopic = d->subs[si].topic;
+                lw_invoke_sub(d, sref, stopic, false, 0);
+                notified = true;
+            }
+        }
+        if (notified && !d->broken && !d->refreshing && d->ref != LUA_NOREF) {
+            if (refresh_text(d) && d->bar)
+                bar_redraw(d->bar);
         }
     }
 }
@@ -273,14 +298,125 @@ static int l_panel_now(lua_State *ls) {
     return 1;
 }
 
+/* panel.monitors() -> array of monitor tables | nil.
+ * Read-only view of the host's current MangoWM monitor/tag/layout snapshot. */
+static int l_panel_monitors(lua_State *ls) {
+    if (!g_host.monitors || g_host.monitor_count <= 0) {
+        lua_pushnil(ls);
+        return 1;
+    }
+    lua_createtable(ls, g_host.monitor_count, 0);
+    for (int i = 0; i < g_host.monitor_count; i++) {
+        const IpcMonitor *m = &g_host.monitors[i];
+        lua_createtable(ls, 0, 4);
+
+        lua_pushstring(ls, m->name);
+        lua_setfield(ls, -2, "name");
+
+        lua_pushboolean(ls, m->active);
+        lua_setfield(ls, -2, "is_active");
+
+        lua_pushstring(ls, m->layout_symbol);
+        lua_setfield(ls, -2, "layout_symbol");
+
+        int ntags = m->tag_count;
+        if (ntags < 0) ntags = 0;
+        if (ntags > 32) ntags = 32;
+        lua_createtable(ls, ntags, 0);
+        for (int j = 0; j < ntags; j++) {
+            const IpcTag *t = &m->tags[j];
+            lua_createtable(ls, 0, 5);
+
+            lua_pushinteger(ls, t->index);
+            lua_setfield(ls, -2, "index");
+
+            lua_pushboolean(ls, t->is_active);
+            lua_setfield(ls, -2, "is_active");
+
+            lua_pushboolean(ls, t->is_urgent);
+            lua_setfield(ls, -2, "is_urgent");
+
+            lua_pushstring(ls, t->layout);
+            lua_setfield(ls, -2, "layout");
+
+            lua_pushinteger(ls, t->client_count);
+            lua_setfield(ls, -2, "client_count");
+
+            lua_rawseti(ls, -2, j + 1);
+        }
+        lua_setfield(ls, -2, "tags");
+
+        lua_rawseti(ls, -2, i + 1);
+    }
+    return 1;
+}
+
+/* panel.active_layout([monitor_name]) -> symbol|nil, tag_idx|nil, mon_name
+ * (or nil when no monitor state is available or monitor_name is not found). */
+static int l_panel_active_layout(lua_State *ls) {
+    const char *mon_name = luaL_optstring(ls, 1, NULL);
+    if (!g_host.monitors || g_host.monitor_count <= 0) {
+        lua_pushnil(ls);
+        return 1;
+    }
+    const IpcMonitor *chosen = NULL;
+    if (mon_name && mon_name[0]) {
+        for (int i = 0; i < g_host.monitor_count; i++) {
+            if (strcmp(g_host.monitors[i].name, mon_name) == 0) {
+                chosen = &g_host.monitors[i];
+                break;
+            }
+        }
+        if (!chosen) {
+            lua_pushnil(ls);
+            return 1;
+        }
+    } else {
+        for (int i = 0; i < g_host.monitor_count; i++) {
+            if (g_host.monitors[i].active) {
+                chosen = &g_host.monitors[i];
+                break;
+            }
+        }
+        if (!chosen) chosen = &g_host.monitors[0];
+    }
+
+    const char *symbol = NULL;
+    bool has_tag = false;
+    int tag_idx = 0;
+    int ntags = chosen->tag_count;
+    if (ntags < 0) ntags = 0;
+    if (ntags > 32) ntags = 32;
+    for (int j = 0; j < ntags; j++) {
+        if (chosen->tags[j].is_active) {
+            tag_idx = chosen->tags[j].index;
+            has_tag = true;
+            if (chosen->tags[j].layout[0])
+                symbol = chosen->tags[j].layout;
+            break;
+        }
+    }
+    if (!symbol && chosen->layout_symbol[0])
+        symbol = chosen->layout_symbol;
+
+    if (symbol) lua_pushstring(ls, symbol);
+    else        lua_pushnil(ls);
+    if (has_tag) lua_pushinteger(ls, tag_idx);
+    else         lua_pushnil(ls);
+    lua_pushstring(ls, chosen->name);
+    return 3;
+}
+
 static const luaL_Reg panel_funcs[] = {
-    {"dispatch", l_panel_dispatch},
-    {"query",    l_panel_query},
-    {"exec",     l_panel_exec},
-    {"log",      l_panel_log},
-    {"now",      l_panel_now},
-    {"watch",    l_panel_watch},
-    {"exec_async", l_panel_exec_async},
+    {"dispatch",      l_panel_dispatch},
+    {"query",         l_panel_query},
+    {"exec",          l_panel_exec},
+    {"log",           l_panel_log},
+    {"now",           l_panel_now},
+    {"watch",         l_panel_watch},
+    {"exec_async",    l_panel_exec_async},
+    {"monitors",      l_panel_monitors},
+    {"active_layout", l_panel_active_layout},
     {NULL, NULL},
 };
 
@@ -397,6 +533,7 @@ bool lua_widget_init(const Config *cfg, char *err, size_t errlen) {
 void lua_widget_shutdown(void) {
     if (g_host.bus && g_host.bus_sub)
         statebus_unsubscribe(g_host.bus, g_host.bus_sub);
+    lua_children_shutdown();
     if (g_host.L) {
         lua_close(g_host.L);
         g_host.L = NULL;
@@ -404,6 +541,8 @@ void lua_widget_shutdown(void) {
     g_host.bus = NULL;
     g_host.bus_sub = 0;
     g_host.publishing_lua = false;
+    g_host.monitors = NULL;
+    g_host.monitor_count = 0;
     free(g_host.widgets);
     g_host.widgets = NULL;
     g_host.nwidgets = 0;
@@ -444,15 +583,76 @@ static void lw_fail(LuaWidgetData *d, const char *what, const char *err) {
     d->retry_at = render_now_ms() + lw_backoff_ms(d->fail_count);
 }
 
-/* Push the opts table rebuilt from [widget.lua.<name>] config keys. */
-static void push_opts(lua_State *ls, const LuaWidgetData *d) {
-    lua_newtable(ls);
-    const WidgetTypeCfg *wt = config_widget_type(d->cfg, d->opt_type);
-    if (!wt) return;
-    for (int i = 0; i < wt->nkeys; i++) {
-        lua_pushstring(ls, wt->vals[i] ? wt->vals[i] : "");
-        lua_setfield(ls, -2, wt->keys[i]);
+/* Build and cache the widget's opts table once in the Lua registry from
+ * [widget.lua.<name>] config keys (every value pushed as a string). */
+static void lw_build_opts(LuaWidgetData *d) {
+    lua_State *ls = g_host.L;
+    if (!ls || !d) return;
+    if (d->opts_ref != LUA_NOREF) {
+        luaL_unref(ls, LUA_REGISTRYINDEX, d->opts_ref);
+        d->opts_ref = LUA_NOREF;
     }
+    const WidgetTypeCfg *wt = config_widget_type(d->cfg, d->opt_type);
+    lua_createtable(ls, 0, wt ? wt->nkeys : 0);
+    if (wt) {
+        for (int i = 0; i < wt->nkeys; i++) {
+            lua_pushstring(ls, wt->vals[i] ? wt->vals[i] : "");
+            lua_setfield(ls, -2, wt->keys[i]);
+        }
+    }
+    d->opts_ref = luaL_ref(ls, LUA_REGISTRYINDEX);
+}
+
+/* Push the widget's cached opts table (empty fallback if opts_ref is unset). */
+static void push_opts(lua_State *ls, const LuaWidgetData *d) {
+    if (d && d->opts_ref != LUA_NOREF)
+        lua_rawgeti(ls, LUA_REGISTRYINDEX, d->opts_ref);
+    else
+        lua_newtable(ls);
+}
+
+typedef enum {
+    LW_CALL_OK = 0,       /* hook ran cleanly; `nres` values left on stack */
+    LW_CALL_MISSING = 1,  /* hook field absent or not a function; stack clean */
+    LW_CALL_ERR = -1,     /* lua_pcall errored (logged/failed); stack clean */
+} LwCallStatus;
+
+/* Unified module-hook caller: looks up M[method], checks lua_isfunction,
+ * places it beneath any `nargs` arguments already pushed by the caller,
+ * optionally appends the cached opts table, runs lua_pcall(..., nres, 0),
+ * and cleans the stack on missing/error. On LW_CALL_OK exactly `nres`
+ * results remain on top of the stack (no stray module table). */
+static LwCallStatus lw_call_hook(LuaWidgetData *d, const char *method,
+                                 int nargs, bool with_opts, int nres,
+                                 bool fail_on_err) {
+    lua_State *ls = g_host.L;
+    if (!ls || !d || d->ref == LUA_NOREF) {
+        if (ls && nargs > 0) lua_pop(ls, nargs);
+        return LW_CALL_MISSING;
+    }
+    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
+    lua_getfield(ls, -1, method);
+    lua_remove(ls, -2); /* drop module table; stack: [args..., fn] */
+    if (!lua_isfunction(ls, -1)) {
+        lua_pop(ls, nargs + 1);
+        return LW_CALL_MISSING;
+    }
+    if (nargs > 0)
+        lua_insert(ls, -(nargs + 1)); /* stack: [fn, args...] */
+    int total_args = nargs;
+    if (with_opts) {
+        push_opts(ls, d);
+        total_args++;
+    }
+    int rc = lua_pcall(ls, total_args, nres, 0);
+    if (rc != LUA_OK) {
+        const char *err = lua_tostring(ls, -1);
+        if (fail_on_err) lw_fail(d, method, err);
+        else             lw_log(d, method, err);
+        lua_pop(ls, 1);
+        return LW_CALL_ERR;
+    }
+    return LW_CALL_OK;
 }
 
 static void refresh_icon(LuaWidgetData *d);
@@ -461,6 +661,7 @@ static void lw_retry(LuaWidgetData *d, struct Widget *w, long long now_ms);
 /* Call M.text(opts); cache the result in d->text. Returns true when any
  * rendered field (text, icon, fg/bg style, broken) changed. */
 bool refresh_text(LuaWidgetData *d) {
+    if (!d || d->refreshing) return false;
     char prev_text[sizeof(d->text)];
     char prev_icon[sizeof(d->icon)];
     char prev_fg[sizeof(d->fg_style)];
@@ -475,26 +676,22 @@ bool refresh_text(LuaWidgetData *d) {
         d->text[0] = '\0';
         return prev_text[0] != '\0';
     }
+    d->refreshing = true;
     d->fg_style[0] = '\0';
     d->bg_style[0] = '\0';
-    lua_State *ls = g_host.L;
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
-    lua_getfield(ls, -1, "text");
-    if (!lua_isfunction(ls, -1)) {
-        lua_pop(ls, 2);
+    LwCallStatus st = lw_call_hook(d, "text", 0, true, 1, true);
+    if (st == LW_CALL_MISSING) {
         lw_fail(d, "text", "missing or not a function");
         d->text[0] = '\0';
+        d->refreshing = false;
         return true;
     }
-    push_opts(ls, d);
-    int rc = lua_pcall(ls, 1, 1, 0);
-    if (rc != LUA_OK) {
-        const char *err = lua_tostring(ls, -1);
-        lua_pop(ls, 2);
-        lw_fail(d, "text", err);
+    if (st != LW_CALL_OK) {
         d->text[0] = '\0';
+        d->refreshing = false;
         return true;
     }
+    lua_State *ls = g_host.L;
     bool got_text = false;
     if (lua_isstring(ls, -1)) {
         snprintf(d->text, sizeof(d->text), "%s", lua_tostring(ls, -1));
@@ -528,14 +725,14 @@ bool refresh_text(LuaWidgetData *d) {
     if (!got_text) {
         lw_fail(d, "text", "did not return a string or {text=...} table");
         d->text[0] = '\0';
-    }
-    if (got_text) {
+    } else {
         d->broken = false;
         d->fail_count = 0;
         d->retry_at = 0;
     }
-    lua_pop(ls, 2); /* result + module table */
+    lua_pop(ls, 1); /* result */
     refresh_icon(d);
+    d->refreshing = false;
     return prev_broken != d->broken ||
            strcmp(prev_text, d->text) != 0 ||
            strcmp(prev_icon, d->icon) != 0 ||
@@ -547,26 +744,14 @@ bool refresh_text(LuaWidgetData *d) {
 static void refresh_icon(LuaWidgetData *d) {
     d->icon[0] = '\0';
     if (d->broken) return;
+    if (lw_call_hook(d, "icon", 0, true, 1, false) != LW_CALL_OK)
+        return;
     lua_State *ls = g_host.L;
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
-    lua_getfield(ls, -1, "icon");
-    if (!lua_isfunction(ls, -1)) {
-        lua_pop(ls, 2);
-        return;
-    }
-    push_opts(ls, d);
-    int rc = lua_pcall(ls, 1, 1, 0);
-    if (rc != LUA_OK) {
-        const char *err = lua_tostring(ls, -1);
-        lua_pop(ls, 2);
-        lw_log(d, "icon", err);
-        return;
-    }
     if (lua_isstring(ls, -1)) {
         const char *s = lua_tostring(ls, -1);
         if (s && s[0]) snprintf(d->icon, sizeof(d->icon), "%s", s);
     }
-    lua_pop(ls, 2); /* result + module table */
+    lua_pop(ls, 1); /* result */
 }
 
 static int lw_icon_width(LuaWidgetData *d) {
@@ -615,18 +800,9 @@ static void refresh_dropdown(LuaWidgetData *d) {
     d->dd_title[0] = '\0';
     d->dd_hover = -1; /* rows are rebuilt below; drop any old hover row */
     if (d->broken || d->ref == LUA_NOREF) return;
-    lua_State *ls = g_host.L;
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
-    lua_getfield(ls, -1, "dropdown");
-    if (!lua_isfunction(ls, -1)) { lua_pop(ls, 2); return; }
-    push_opts(ls, d);
-    int rc = lua_pcall(ls, 1, 1, 0);
-    if (rc != LUA_OK) {
-        const char *err = lua_tostring(ls, -1);
-        lua_pop(ls, 2);
-        lw_log(d, "dropdown", err);
+    if (lw_call_hook(d, "dropdown", 0, true, 1, false) != LW_CALL_OK)
         return; /* keep the widget alive; just no drop-down */
-    }
+    lua_State *ls = g_host.L;
     if (lua_istable(ls, -1)) {
         int w = 0, h = 0;
         lua_getfield(ls, -1, "width");
@@ -717,7 +893,7 @@ static void refresh_dropdown(LuaWidgetData *d) {
             d->has_dd = true;
         }
     }
-    lua_pop(ls, 2); /* result + module table */
+    lua_pop(ls, 1); /* result */
 }
 
 static int lw_measure_op(struct Widget *w, int h) {
@@ -782,32 +958,21 @@ static void lw_draw(struct Widget *w, cairo_t *cr, int x, int y, int h) {
 
 static bool lw_click(struct Widget *w, uint32_t button, int x, int y) {
     LuaWidgetData *d = w->data;
-    if (d->broken || d->ref == LUA_NOREF) return false;
+    if (d->broken || d->ref == LUA_NOREF || !g_host.L) return false;
     lua_State *ls = g_host.L;
-    bool handled = false;
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
-    lua_getfield(ls, -1, "click");
-    if (lua_isfunction(ls, -1)) {
-        lua_pushinteger(ls, (lua_Integer)button);
-        lua_pushinteger(ls, x);
-        lua_pushinteger(ls, y);
-        push_opts(ls, d);
-        int rc = lua_pcall(ls, 4, 1, 0);
-        if (rc != LUA_OK) {
-            const char *err = lua_tostring(ls, -1);
-            lua_pop(ls, 2);
-            lw_fail(d, "click", err);
-            return false;
-        }
-        handled = lua_toboolean(ls, -1);
-        lua_pop(ls, 2); /* result + module table */
+    lua_pushinteger(ls, (lua_Integer)button);
+    lua_pushinteger(ls, x);
+    lua_pushinteger(ls, y);
+    LwCallStatus st = lw_call_hook(d, "click", 3, true, 1, true);
+    if (st == LW_CALL_ERR) return false;
+    if (st == LW_CALL_OK) {
+        bool handled = lua_toboolean(ls, -1);
+        lua_pop(ls, 1); /* result */
         if (handled) {
             refresh_text(d);
-            bar_redraw(w->bar);
+            if (w->bar) bar_redraw(w->bar);
             return true;
         }
-    } else {
-        lua_pop(ls, 2);
     }
     /* No click handler (or it declined): a widget with M.dropdown() behaves
      * like the built-in clock — clicking toggles its drop-down. */
@@ -815,29 +980,21 @@ static bool lw_click(struct Widget *w, uint32_t button, int x, int y) {
      * and volume labels are current; the dd_known flag only avoids a second
      * refresh within the same open (lw_dd_size refreshes as before). */
     refresh_dropdown(d);
-    if (d->has_dd) { bar_dropdown_toggle(w->bar, w); return true; }
+    if (d->has_dd) {
+        if (w->bar) bar_dropdown_toggle(w->bar, w);
+        return true;
+    }
     return false;
 }
 
 static void lw_scroll(struct Widget *w, int axis, int delta) {
     (void)axis;
     LuaWidgetData *d = w->data;
-    if (d->broken || d->ref == LUA_NOREF) return;
-    lua_State *ls = g_host.L;
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
-    lua_getfield(ls, -1, "scroll");
-    if (!lua_isfunction(ls, -1)) { lua_pop(ls, 2); return; }
-    lua_pushinteger(ls, delta);
-    push_opts(ls, d);
-    int rc = lua_pcall(ls, 2, 0, 0);
-    if (rc != LUA_OK) {
-        const char *err = lua_tostring(ls, -1);
-        lua_pop(ls, 2);
-        lw_fail(d, "scroll", err);
-    } else {
-        lua_pop(ls, 1); /* module table */
+    if (d->broken || d->ref == LUA_NOREF || !g_host.L) return;
+    lua_pushinteger(g_host.L, delta);
+    if (lw_call_hook(d, "scroll", 1, true, 0, true) == LW_CALL_OK) {
         refresh_text(d);
-        bar_redraw(w->bar);
+        if (w->bar) bar_redraw(w->bar);
     }
 }
 
@@ -973,8 +1130,8 @@ static bool lw_dd_click(struct Widget *w, uint32_t button, int x, int y) {
     int rc = lua_pcall(ls, 1, 0, 0);
     if (rc != LUA_OK) {
         const char *err = lua_tostring(ls, -1);
-        lua_pop(ls, 1);
         lw_fail(d, "dropdown callback", err);
+        lua_pop(ls, 1);
         return true; /* keep the menu alive; retry reload on the next tick */
     }
     /* Re-fetch the menu so device lists/volume labels refresh live, and
@@ -982,7 +1139,7 @@ static bool lw_dd_click(struct Widget *w, uint32_t button, int x, int y) {
      * the value M.text() reports, and the bar should update immediately. */
     refresh_text(d);
     refresh_dropdown(d);
-    bar_redraw(w->bar);
+    if (w->bar) bar_redraw(w->bar);
     return true;
 }
 
@@ -1000,20 +1157,24 @@ static void lw_destroy(struct Widget *w) {
         }
     }
     lua_children_stop(d);
-    free(d->watches); d->watches = NULL;
-    d->nwatches = 0; d->watches_cap = 0;
-    free(d->execs); d->execs = NULL;
-    d->nexecs = 0; d->execs_cap = 0;
     dd_unref_items(d);
     free(d->dd_items); d->dd_items = NULL;
     d->dd_nitems = 0; d->dd_items_cap = 0;
     lw_sub_unref_all(d);
     free(d->subs); d->subs = NULL;
     d->nsubs = 0; d->subs_cap = 0;
-    if (d->ref != LUA_NOREF && g_host.L)
+    if (d->opts_ref != LUA_NOREF && g_host.L) {
+        luaL_unref(g_host.L, LUA_REGISTRYINDEX, d->opts_ref);
+        d->opts_ref = LUA_NOREF;
+    }
+    if (d->ref != LUA_NOREF && g_host.L) {
         luaL_unref(g_host.L, LUA_REGISTRYINDEX, d->ref);
-    if (d->env_ref != LUA_NOREF && g_host.L)
+        d->ref = LUA_NOREF;
+    }
+    if (d->env_ref != LUA_NOREF && g_host.L) {
         luaL_unref(g_host.L, LUA_REGISTRYINDEX, d->env_ref);
+        d->env_ref = LUA_NOREF;
+    }
     free(d);
 }
 
@@ -1122,40 +1283,19 @@ static bool load_module(LuaWidgetData *d, char *err, size_t errlen) {
 
 /* Call M.init(opts) and M.tick_ms() for a freshly loaded module. */
 static void lw_call_init_and_tick(LuaWidgetData *d) {
-    lua_State *ls = g_host.L;
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
-    lua_getfield(ls, -1, "init");
-    if (lua_isfunction(ls, -1)) {
-        push_opts(ls, d);
-        int rc = lua_pcall(ls, 1, 0, 0);
-        if (rc != LUA_OK) {
-            const char *e = lua_tostring(ls, -1);
-            lua_pop(ls, 2);
-            lw_fail(d, "init", e);
-        } else {
-            lua_pop(ls, 1);
-        }
-    } else {
-        lua_pop(ls, 2);
-    }
-
+    (void)lw_call_hook(d, "init", 0, true, 0, true);
     if (d->broken) return;
-    lua_rawgeti(ls, LUA_REGISTRYINDEX, d->ref);
-    lua_getfield(ls, -1, "tick_ms");
-    if (lua_isfunction(ls, -1)) {
-        int rc = lua_pcall(ls, 0, 1, 0);
-        if (rc == LUA_OK && lua_isnumber(ls, -1)) {
+    if (lw_call_hook(d, "tick_ms", 0, false, 1, true) == LW_CALL_OK) {
+        lua_State *ls = g_host.L;
+        if (lua_isnumber(ls, -1)) {
             int t = (int)lua_tointeger(ls, -1);
             if (t <= 0) t = 0;
             else if (t < 100) t = 100;
             else if (t > 60000) t = 60000;
             d->tick_ms = t;
         }
-        lua_pop(ls, 1);
-    } else {
-        lua_pop(ls, 1);
+        lua_pop(ls, 1); /* result */
     }
-    lua_pop(ls, 1);
 }
 
 /* Reload the module from disk after an error and retry M.text(). If the file
@@ -1169,6 +1309,10 @@ static void lw_retry(LuaWidgetData *d, struct Widget *w, long long now_ms) {
         luaL_unref(g_host.L, LUA_REGISTRYINDEX, d->env_ref);
         d->env_ref = LUA_NOREF;
     }
+    if (d->opts_ref != LUA_NOREF && g_host.L) {
+        luaL_unref(g_host.L, LUA_REGISTRYINDEX, d->opts_ref);
+        d->opts_ref = LUA_NOREF;
+    }
     lua_children_stop(d);
     lw_sub_unref_all(d);
     dd_unref_items(d);
@@ -1177,6 +1321,7 @@ static void lw_retry(LuaWidgetData *d, struct Widget *w, long long now_ms) {
     d->dd_interactive = false;
     d->dd_title[0] = '\0';
     d->dd_hover = -1;
+    d->tick_ms = 1000;
     d->broken = false;
     char err[256] = "";
     if (!load_module(d, err, sizeof(err))) {
@@ -1187,11 +1332,13 @@ static void lw_retry(LuaWidgetData *d, struct Widget *w, long long now_ms) {
         }
         return;
     }
+    lw_build_opts(d);
     lw_call_init_and_tick(d);
     if (!d->broken) refresh_text(d);
     if (w) {
         if (w->bar) bar_redraw(w->bar);
-        w->next_tick = d->broken ? d->retry_at : now_ms + d->tick_ms;
+        w->next_tick = d->broken ? d->retry_at
+                                 : (d->tick_ms > 0 ? now_ms + d->tick_ms : 0);
     }
 }
 
@@ -1206,7 +1353,8 @@ static void lw_init_op(struct Widget *w) {
     } else {
         lw_call_init_and_tick(d);
     }
-    w->next_tick = d->broken ? d->retry_at : render_now_ms() + d->tick_ms;
+    w->next_tick = d->broken ? d->retry_at
+                             : (d->tick_ms > 0 ? render_now_ms() + d->tick_ms : 0);
 }
 
 struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
@@ -1229,7 +1377,9 @@ struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,
     d->widget = w; /* set before M.init() so panel.watch() can redraw */
     d->ref = LUA_NOREF;
     d->env_ref = LUA_NOREF;
+    d->opts_ref = LUA_NOREF;
     d->ctx.data = d;
+    lw_build_opts(d);
     d->tick_ms = 1000;
     d->padding = 10;
     snprintf(d->fg, sizeof(d->fg), "%s",

@@ -174,6 +174,7 @@ static void app_on_monitors(const char *json, void *ud) {
     if (backend_parse_monitors(a->backend, json, &a->monitors, &n, &a->monitors_cap)) {
         a->monitor_count = n;
         a->state_dirty = true;
+        lua_widget_set_monitors(a->monitors, a->monitor_count);
         app_publish(a, STATEBUS_TOPIC_MONITORS);
     }
 }
@@ -483,6 +484,7 @@ static void app_reload(App *a) {
     destroy_bars(a);
     lua_widget_shutdown();
     lua_widget_set_bus(a->bus);
+    lua_widget_set_monitors(a->monitors, a->monitor_count);
     ConfigArena old = a->config;
     a->config = newcfg;
     config_arena_destroy(&old);
@@ -844,6 +846,7 @@ static void app_cleanup(App *a) {
         notify_destroy(a->notify);
     }
     tray_shutdown();
+    lua_widget_set_monitors(NULL, 0);
     lua_widget_shutdown();
     compositor_backend_destroy(a->backend);
     a->backend = NULL;

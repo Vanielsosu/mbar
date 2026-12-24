@@ -47,16 +47,27 @@ typedef struct {
     bool sep;              /* true = separator row (no callback) */
 } LuaDDItem;
 
-/* One panel.watch() child process per widget (dynamic array). */
+/* One widget subscription attached to a SharedWatch. */
 typedef struct {
+    struct LuaWidgetData *owner;
+    int cb_ref;            /* luaL_ref of the Lua callback, or LUA_NOREF */
+} SharedWatchSub;
+
+/* One deduplicated panel.watch() OS child process pooled on LuaHost, keyed by
+ * exact `cmd` string and shared across all widgets watching the same command. */
+typedef struct {
+    char *cmd;             /* strdup of the command string (pool key) */
     int fd;                /* read end of the stdout pipe, -1 when dead */
     pid_t pid;             /* child pid (SIGCHLD is SIG_IGN: auto-reaped) */
-    int ref;               /* luaL_ref of the Lua callback, or LUA_NOREF */
-    char *cmd;             /* strdup of the command string */
     char buf[LUA_WATCH_BUF]; /* partial line not yet terminated by '\n' */
     size_t len;            /* bytes in buf */
     long long respawn_at;  /* render_now_ms() when a dead watch respawns */
-} LuaWatch;
+    SharedWatchSub *subs;  /* attached widget subscribers (dynamic array) */
+    int nsubs;
+    int subs_cap;
+    bool in_drain;         /* true while lw_watch_drain() is fanning out */
+    bool dead_pending;     /* true when last sub detached during drain */
+} SharedWatch;
 
 /* One pending panel.exec_async() job per widget: `/bin/sh -c cmd` with
  * stdout accumulated into a heap-grown ByteBuf; the callback fires once at
@@ -90,7 +101,9 @@ struct LuaWidgetData {
     char opt_type[LUA_OPT_TYPE_MAX];
     int ref;            /* registry reference to the module table */
     int env_ref;        /* registry reference to the widget environment table */
+    int opts_ref;       /* registry reference to the cached opts table */
     LuaWidgetCtx ctx;   /* upvalue object for this widget's closures */
+    bool refreshing;    /* re-entrancy guard for refresh_text() */
     int tick_ms;
     char fg[32];
     char bg[32];        /* optional static [widget.lua.<name>] bg */
@@ -118,10 +131,6 @@ struct LuaWidgetData {
     int dd_items_cap;
     int dd_hover;              /* hovered clickable row, -1 = none */
     char dd_hover_bg[32];      /* row hover fill ([widget.lua.<name>] hover_bg) */
-    /* panel.watch() children (dynamic array, no fixed cap) */
-    LuaWatch *watches;
-    int nwatches;
-    int watches_cap;
     /* panel.exec_async() jobs (dynamic array, no fixed cap) */
     LuaExecAsync *execs;
     int nexecs;
@@ -139,6 +148,11 @@ typedef struct LuaHost {
     LuaWidgetData **widgets; /* live widgets (dynamic array) */
     int nwidgets;
     int widgets_cap;
+    SharedWatch **shared_watches; /* deduplicated panel.watch() pool */
+    int nshared_watches;
+    int shared_watches_cap;
+    const IpcMonitor *monitors; /* borrowed compositor monitor snapshot */
+    int monitor_count;
     StateBus *bus;           /* optional StateBus for mbar.subscribe() */
     int bus_sub;             /* StateBus subscription id, 0 = none */
     bool publishing_lua;     /* true while mbar.publish() fans out */
@@ -162,8 +176,11 @@ int l_panel_exec(lua_State *ls);
 int l_panel_watch(lua_State *ls);
 int l_panel_exec_async(lua_State *ls);
 
-/* Stop and free all panel.watch()/panel.exec_async() children of d. */
+/* Detach d's panel.watch() subscriptions and stop its panel.exec_async() jobs. */
 void lua_children_stop(LuaWidgetData *d);
+
+/* Stop and free any remaining shared watches and pool storage on shutdown. */
+void lua_children_shutdown(void);
 
 /* Count of currently pollable watch/exec_async pipes (for sizing pollfd). */
 int lua_widget_watch_fd_count(void);

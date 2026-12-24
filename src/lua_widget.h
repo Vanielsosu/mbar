@@ -37,6 +37,11 @@ void lua_widget_set_backend(CompositorBackend *backend);
 struct StateBus;
 void lua_widget_set_bus(struct StateBus *bus);
 
+/* Give the Lua host the current monitor/tag/layout snapshot used by
+ * panel.monitors() and panel.active_layout(). May be called with (NULL, 0)
+ * to clear. The pointer must remain valid until the next call or shutdown. */
+void lua_widget_set_monitors(const IpcMonitor *monitors, int count);
+
 /* Create a widget for the bar entry "lua:<name>"; returns NULL on error
  * (module missing / not loadable) and logs the reason to stderr. */
 struct Widget *lua_widget_create(struct Bar *bar, const Config *cfg,

@@ -1,12 +1,12 @@
 -- test_modules.lua — contract tests for the bundled mbar Lua modules.
 --
--- Runs under lua5.3 (or plain lua). Installs a stub `panel` table, loads
--- every module from modules/ with dofile(), and asserts the host contract:
+-- Runs under lua5.3 (or plain lua). Installs stub `panel` and `mbar` tables,
+-- loads every module from modules/ with loadfile(), and asserts the host contract:
 --   * M.text(opts) -> string, never errors
---   * M.tick_ms is nil or a number in 100..60000
+--   * M.tick_ms is nil, 0 (event-driven), or a number in 100..60000
 --   * M.dropdown(opts) -> table with width > 0 and lines/items tables;
 --     every items row has sep == true or a string label; callbacks run
---     without error (panel.exec is stubbed, so nothing escapes).
+--     without error (panel.exec / panel.exec_async are stubbed, so nothing escapes).
 --
 -- Exits 0 only when every check passed.
 
@@ -26,29 +26,74 @@ local function check(ok, fmt, ...)
     if ok then pass(fmt, ...) else fail(fmt, ...) end
 end
 
--- pcall wrapper that reports the error instead of crashing the suite.
-local function try(fn, name)
-    local ok, err = pcall(fn)
-    if not ok then
-        fail("%s: unexpected error: %s", name, tostring(err))
-        return nil
-    end
-    return true
-end
+-- Find the repo root: the test lives in tests/lua/, modules in modules/.
+local script = arg and arg[0] or "tests/lua/test_modules.lua"
+local root = script:match("^(.*)tests/lua/[^/]*$") or "./"
+if root == "" then root = "./" end
+
+-- Allow modules to require("_util"), require("_pactl"), etc. from modules/.
+package.path = root .. "modules/?.lua;" .. package.path
 
 -- --------------------------------------------------------------------
--- Stub panel host API (mirrors src/lua_widget.c register_panel()).
--- panel.exec returns canned strings matched by substring; anything
--- unknown returns "" so no module ever reaches a real shell.
+-- Stub panel & mbar host APIs (mirrors src/lua_widget.c / lua_children.c).
+-- panel.exec and panel.exec_async return canned strings matched by
+-- substring (handling `;`-separated compound commands + printf separators);
+-- anything unknown returns "" so no module ever reaches a real shell.
 -- --------------------------------------------------------------------
 
 local exec_calls = {}
+local sync_exec_calls = {}
+local async_exec_calls = {}
+
+-- Deferred async delivery mode for testing inflight/pending coalescing.
+local async_defer = false
+local async_queue = {}
 
 -- Canned command outputs, keyed by substring of the command.
 local canned = {}
 
 local function set_canned(pattern, output)
     canned[pattern] = output
+end
+
+local function match_single_canned(segment)
+    -- Longest matching pattern wins, so per-player patterns like
+    -- "playerctl -p 'firefox.instance_1_2599' status" are not shadowed
+    -- by a generic "playerctl status" entry.
+    local best_pat, best_out
+    for pat, out in pairs(canned) do
+        if #pat > (best_pat and #best_pat or -1)
+           and segment:find(pat, 1, true) then
+            best_pat, best_out = pat, out
+        end
+    end
+    if best_pat then return best_out end
+    return ""
+end
+
+local function eval_canned(cmd)
+    if not cmd:find(";", 1, true) then
+        return match_single_canned(cmd)
+    end
+    local parts = {}
+    for seg in cmd:gmatch("[^;]+") do
+        local trimmed = seg:match("^%s*(.-)%s*$")
+        local pfmt = trimmed:match("^printf%s+'([^']*)'$")
+        if pfmt then
+            parts[#parts + 1] = pfmt:gsub("\\n", "\n"):gsub("\\t", "\t")
+        else
+            parts[#parts + 1] = match_single_canned(trimmed)
+        end
+    end
+    local out = table.concat(parts)
+    return (out:gsub("[\r\n]+$", ""))
+end
+
+local function flush_async()
+    while #async_queue > 0 do
+        local job = table.remove(async_queue, 1)
+        if job.cb then job.cb(eval_canned(job.cmd)) end
+    end
 end
 
 -- panel.watch() registrations (cmd + callback), filled by M.init() calls.
@@ -58,33 +103,88 @@ local function reset_watches()
     for i = #watches, 1, -1 do watches[i] = nil end
 end
 
+-- mbar.subscribe() registrations (topic + callback).
+local subscriptions = {}
+
+local function reset_subscriptions()
+    for i = #subscriptions, 1, -1 do subscriptions[i] = nil end
+end
+
+-- Native monitor state backing panel.monitors() / panel.active_layout().
+local mock_monitors = nil
+
+local function mock_active_layout(mon_name)
+    if not mock_monitors or #mock_monitors == 0 then return nil end
+    local chosen = nil
+    for _, m in ipairs(mock_monitors) do
+        if mon_name and mon_name ~= "" then
+            if m.name == mon_name then chosen = m; break end
+        elseif m.is_active then
+            chosen = m; break
+        end
+    end
+    chosen = chosen or mock_monitors[1]
+    local sym, tag_idx = nil, nil
+    if type(chosen.tags) == "table" then
+        for _, t in ipairs(chosen.tags) do
+            if t.is_active then
+                sym = t.layout
+                tag_idx = t.index
+                break
+            end
+        end
+    end
+    if not sym or sym == "" then sym = chosen.layout_symbol end
+    if not sym or sym == "" then return nil end
+    return sym, tag_idx, chosen.name
+end
+
 panel = {
     exec = function(cmd)
         exec_calls[#exec_calls + 1] = cmd
-        -- Longest matching pattern wins, so per-player patterns like
-        -- "playerctl -p 'firefox.instance_1_2599' status" are not shadowed
-        -- by a generic "playerctl status" entry.
-        local best_pat, best_out
-        for pat, out in pairs(canned) do
-            if #pat > (best_pat and #best_pat or -1)
-               and cmd:find(pat, 1, true) then
-                best_pat, best_out = pat, out
-            end
-        end
-        if best_pat then return best_out end
-        return ""
+        sync_exec_calls[#sync_exec_calls + 1] = cmd
+        return eval_canned(cmd)
     end,
-    log = function(msg) end,
+    exec_async = function(cmd, cb)
+        exec_calls[#exec_calls + 1] = cmd
+        async_exec_calls[#async_exec_calls + 1] = cmd
+        if async_defer then
+            async_queue[#async_queue + 1] = { cmd = cmd, cb = cb }
+            return true
+        end
+        if cb then cb(eval_canned(cmd)) end
+        return true
+    end,
+    log = function(_msg) end,
     now = function() return os.clock() * 1000 end,
-    dispatch = function(cmd) return true end,
-    query = function(cmd) return "" end,
+    dispatch = function(_cmd) return true end,
+    query = function(_cmd) return "" end,
     watch = function(cmd, cb)
         watches[#watches + 1] = { cmd = cmd, cb = cb }
         return true
     end,
+    monitors = function()
+        return mock_monitors
+    end,
+    active_layout = mock_active_layout,
     BTN_LEFT = 0x110,
     BTN_RIGHT = 0x111,
     BTN_MIDDLE = 0x112,
+}
+
+mbar = {
+    subscribe = function(topic, cb)
+        subscriptions[#subscriptions + 1] = { topic = topic, cb = cb }
+        return true
+    end,
+    publish = function(topic, payload)
+        for _, s in ipairs(subscriptions) do
+            if s.topic == topic and type(s.cb) == "function" then
+                s.cb(topic, payload)
+            end
+        end
+        return true
+    end,
 }
 
 -- --------------------------------------------------------------------
@@ -97,11 +197,6 @@ local modules = {
     "mpris", "launcher", "power", "layout",
 }
 
--- Find the repo root: the test lives in tests/lua/, modules in modules/.
-local script = arg and arg[0] or "tests/lua/test_modules.lua"
-local root = script:match("^(.*)tests/lua/[^/]*$") or "./"
-if root == "" then root = "./" end
-
 local loaded = {}
 
 for _, name in ipairs(modules) do
@@ -110,8 +205,6 @@ for _, name in ipairs(modules) do
     if not f then
         fail("load %s: %s", name, tostring(err))
     else
-        -- Each module returns M (or sets nothing); dofile semantics:
-        -- run in a sandbox-free chunk and grab the returned table.
         local ok, M = pcall(f)
         if not ok or type(M) ~= "table" then
             fail("dofile %s: module did not return a table (%s)",
@@ -135,17 +228,16 @@ for _, name in ipairs(modules) do
             pass("%s: no M.text (dropdown-only module), skipped", name)
         end
 
-        -- tick_ms: the host may expose it as a number or as a function
-        -- returning ms (both are valid per the module contract).
+        -- tick_ms: nil, 0 (purely event-driven), or 100..60000 ms.
         local tick = M.tick_ms
         if tick == nil then
             pass("%s: tick_ms is nil (ok)", name)
         elseif type(tick) == "function" then
             local ok, v = pcall(tick)
-            check(ok and type(v) == "number" and v >= 100 and v <= 60000,
-                  "%s: tick_ms() returns a number in 100..60000 (got: %s)",
+            check(ok and type(v) == "number" and (v == 0 or (v >= 100 and v <= 60000)),
+                  "%s: tick_ms() returns 0 or a number in 100..60000 (got: %s)",
                   name, ok and tostring(v) or "<error>")
-        elseif type(tick) == "number" and tick >= 100 and tick <= 60000 then
+        elseif type(tick) == "number" and (tick == 0 or (tick >= 100 and tick <= 60000)) then
             pass("%s: tick_ms = %d in range", name, tick)
         else
             fail("%s: tick_ms invalid: %s", name, tostring(tick))
@@ -204,8 +296,6 @@ for _, name in ipairs(modules) do
                     end
                     check(rows_ok, "%s: dropdown items rows well-formed%s",
                           name, bad and (": " .. bad) or "")
-                    -- Exercise every callback once; the stubbed panel.exec
-                    -- keeps everything inside the test.
                     local cb_ok = true
                     local cb_err
                     for i, row in ipairs(dd.items) do
@@ -230,20 +320,23 @@ end
 
 -- --------------------------------------------------------------------
 -- Generic M.init() contract: every module with M.init must run without
--- error and (when it registers watches) record them in the stub.
+-- error and record watches / subscriptions cleanly.
 -- --------------------------------------------------------------------
 
 for _, name in ipairs(modules) do
     local M = loaded[name]
     if M and type(M.init) == "function" then
         reset_watches()
+        reset_subscriptions()
         local ok, err = pcall(M.init, {})
         check(ok, "%s: M.init({}) runs without error%s",
               name, ok and "" or (": " .. tostring(err)))
         if ok then
-            local n = #watches
-            if n > 0 then
-                pass("%s: M.init registered %d watch(es)", name, n)
+            if #watches > 0 then
+                pass("%s: M.init registered %d watch(es)", name, #watches)
+            elseif #subscriptions > 0 then
+                pass("%s: M.init registered %d StateBus subscription(s)",
+                     name, #subscriptions)
             else
                 pass("%s: M.init({}) registered no watches (ok)", name)
             end
@@ -252,7 +345,51 @@ for _, name in ipairs(modules) do
 end
 
 -- --------------------------------------------------------------------
--- audio / audio_mic: canned pactl output.
+-- _util.lua unit tests (shq, trim, opt_bool, truncate_utf8).
+-- --------------------------------------------------------------------
+
+do
+    local U = require("_util")
+    check(U.shq("simple") == "'simple'", "_util.shq: plain string")
+    check(U.shq("") == "''", "_util.shq: empty string")
+    check(U.shq("bad'sink'name") == "'bad'\\''sink'\\''name'",
+          "_util.shq: escapes embedded single quotes")
+    check(U.shq(42) == "'42'", "_util.shq: converts number")
+
+    check(U.trim("  hello \t\r\n") == "hello", "_util.trim: strips whitespace")
+    check(U.trim("") == "", "_util.trim: empty string")
+    check(U.trim(nil) == "", "_util.trim: nil returns empty string")
+
+    check(U.opt_bool(nil, false) == false, "_util.opt_bool: nil -> default false")
+    check(U.opt_bool(nil, true) == true, "_util.opt_bool: nil -> default true")
+    check(U.opt_bool(true, false) == true, "_util.opt_bool: boolean true")
+    check(U.opt_bool(false, true) == false, "_util.opt_bool: boolean false")
+    for _, fv in ipairs({ "false", "FALSE", "False", "0", "no", "NO", "off", "OFF", "", "  " }) do
+        check(U.opt_bool(fv, true) == false,
+              "_util.opt_bool(%q) == false", fv)
+    end
+    for _, tv in ipairs({ "true", "TRUE", "1", "yes", "on", "custom" }) do
+        check(U.opt_bool(tv, false) == true,
+              "_util.opt_bool(%q) == true", tv)
+    end
+
+    check(U.truncate_utf8(nil, 10) == nil, "_util.truncate_utf8: nil -> nil")
+    check(U.truncate_utf8("short", 10) == "short", "_util.truncate_utf8: short unchanged")
+    check(U.truncate_utf8("applications", "4", false) == "appl",
+          "_util.truncate_utf8: string max_chars without ellipsis")
+    check(U.truncate_utf8("applications", "4") == "app…",
+          "_util.truncate_utf8: string max_chars with default ellipsis")
+    check(U.truncate_utf8("short", 0) == "short", "_util.truncate_utf8: max<=0 unchanged")
+    local cyr = U.truncate_utf8("Яндекс", 5, false)
+    check(cyr == "Ян" and utf8.len(cyr) ~= nil,
+          "_util.truncate_utf8: Cyrillic never split mid-codepoint (got: %s)", tostring(cyr))
+    local emo = U.truncate_utf8("😀😀😀", 5, false)
+    check(emo == "😀" and utf8.len(emo) ~= nil,
+          "_util.truncate_utf8: 4-byte emoji never split mid-codepoint (got: %s)", tostring(emo))
+end
+
+-- --------------------------------------------------------------------
+-- audio / audio_mic: canned pactl output, async caching, zero-fork icon.
 -- --------------------------------------------------------------------
 
 set_canned("get-sink-volume",
@@ -273,134 +410,209 @@ set_canned("list short sources",
 set_canned("get-default-source",
     "alsa_input.pci-0000_00_1f.3.analog-stereo\n")
 
--- Reload the audio modules so they pick up the stub (modules read
--- panel.exec lazily at call time, so the stub above is already enough;
--- this just re-runs the text/dropdown checks with canned data).
 do
     local audio = loaded["audio"]
-    if audio and type(audio.text) == "function" then
-        local ok, s = pcall(audio.text, {})
-        check(ok and type(s) == "string" and s:find("50%%", 1, false) ~= nil,
-              "audio: M.text contains canned volume 50%% (got: %s)",
-              ok and tostring(s) or "<error>")
-        if ok and type(audio.dropdown) == "function" then
-            local ok2, dd = pcall(audio.dropdown, {})
-            check(ok2 and type(dd) == "table" and type(dd.items) == "table"
-                  and #dd.items >= 4,
-                  "audio: dropdown has volume/mute/sep/sink rows")
+    local mic = loaded["audio_mic"]
+
+    -- Event-driven refresh uses exec_async (1 combined fork, 0 blocking exec).
+    local sync_before = #sync_exec_calls
+    local async_before = #async_exec_calls
+    audio.on_event("Event 'change' on sink #0")
+    check(#sync_exec_calls == sync_before,
+          "audio: background refresh makes 0 blocking panel.exec calls")
+    check(#async_exec_calls == async_before + 1,
+          "audio: background refresh uses 1 combined panel.exec_async call (got: %d)",
+          #async_exec_calls - async_before)
+
+    local exec_before = #exec_calls
+    local ok, s = pcall(audio.text, {})
+    check(ok and type(s) == "string" and s:find("50%%", 1, false) ~= nil,
+          "audio: M.text contains canned volume 50%% (got: %s)",
+          ok and tostring(s) or "<error>")
+    check(#exec_calls == exec_before,
+          "audio: M.text reads cached state with 0 extra forks")
+
+    -- M.icon must trigger ZERO subprocess forks.
+    exec_before = #exec_calls
+    local a1 = audio.icon({ show_icon = true })
+    check(a1 == "volume", "audio: M.icon({show_icon=true}) == 'volume' (got: %s)",
+          tostring(a1))
+    check(audio.icon({}) == nil, "audio: M.icon({}) == nil (hidden by default)")
+    check(audio.icon({ show_icon = "false" }) == nil,
+          "audio: M.icon({show_icon='false'}) == nil (Decision Gate 5.1)")
+    check(audio.icon({ show_icon = true, icon = "myvol" }) == "myvol",
+          "audio: M.icon respects icon override")
+    check(#exec_calls == exec_before,
+          "audio: M.icon calls trigger 0 subprocess forks (got: %d)",
+          #exec_calls - exec_before)
+
+    -- Muted state updated via watch event, then read from cache.
+    set_canned("get-sink-mute", "Mute: yes\n")
+    audio.on_event("Event 'change' on sink #0")
+    exec_before = #exec_calls
+    check(audio.text({}) == "vol 50% muted",
+          "audio: muted text is 'vol 50%% muted' (got: %s)", tostring(audio.text({})))
+    check(audio.icon({ show_icon = true }) == "mute",
+          "audio: M.icon returns 'mute' when muted (got: %s)",
+          tostring(audio.icon({ show_icon = true })))
+    check(audio.icon({ show_icon = true, icon = "myvol" }) == "myvol",
+          "audio: single icon override covers the muted state")
+    check(audio.icon({ show_icon = true, icon_mute = "my_mute" }) == "my_mute",
+          "audio: icon_mute overrides the muted state")
+    check(#exec_calls == exec_before,
+          "audio: muted M.text + M.icon trigger 0 subprocess forks")
+    set_canned("get-sink-mute", "Mute: no\n")
+    audio.on_event("Event 'change' on server #0")
+
+    -- Irrelevant pactl subscribe lines must be filtered out (0 forks).
+    exec_before = #exec_calls
+    audio.on_event("Event 'change' on sink-input #5")
+    audio.on_event("Event 'change' on source #1")
+    audio.on_event("Event 'new' on client #12")
+    check(#exec_calls == exec_before,
+          "audio: irrelevant pactl subscribe events trigger 0 refreshes")
+
+    -- Coalescing test: 5 rapid events while async is in flight -> 1 inflight + 1 follow-up.
+    async_defer = true
+    async_queue = {}
+    async_before = #async_exec_calls
+    for _ = 1, 5 do
+        audio.on_event("Event 'change' on sink #0")
+    end
+    check(#async_queue == 1,
+          "audio: 5 rapid events while inflight spawn only 1 async job (got: %d)",
+          #async_queue)
+    -- M.text and M.icon while inflight must spawn 0 extra jobs.
+    audio.text({})
+    audio.icon({ show_icon = true })
+    check(#async_queue == 1,
+          "audio: M.text/M.icon while inflight spawn 0 extra jobs")
+    flush_async()
+    async_defer = false
+    check(#async_exec_calls - async_before == 2,
+          "audio: coalesced pending_refresh runs exactly 1 follow-up (total 2, got: %d)",
+          #async_exec_calls - async_before)
+
+    -- Dropdown has volume/mute/sep/sink rows.
+    local ok2, dd = pcall(audio.dropdown, {})
+    check(ok2 and type(dd) == "table" and type(dd.items) == "table"
+          and #dd.items >= 4,
+          "audio: dropdown has volume/mute/sep/sink rows")
+
+    -- audio_mic: refresh via watch event, verify text, monitor filtering, zero-fork icon.
+    mic.on_event("Event 'change' on source #0")
+    exec_before = #exec_calls
+    local mok, ms = pcall(mic.text, {})
+    check(mok and type(ms) == "string" and ms:find("42%%", 1, false) ~= nil,
+          "audio_mic: M.text contains canned volume 42%% (got: %s)",
+          mok and tostring(ms) or "?")
+    check(mic.icon({ show_icon = true }) == "mic",
+          "audio_mic: M.icon({show_icon=true}) == 'mic' (got: %s)",
+          tostring(mic.icon({ show_icon = true })))
+    check(mic.icon({}) == nil, "audio_mic: M.icon({}) == nil")
+    check(mic.icon({ show_icon = "false" }) == nil,
+          "audio_mic: M.icon({show_icon='false'}) == nil (Decision Gate 5.1)")
+    check(#exec_calls == exec_before,
+          "audio_mic: M.text + M.icon trigger 0 subprocess forks")
+
+    set_canned("get-source-mute", "Mute: yes\n")
+    mic.on_event("Event 'change' on source #0")
+    exec_before = #exec_calls
+    check(mic.icon({ show_icon = true }) == "mic_mute",
+          "audio_mic: M.icon returns 'mic_mute' when muted")
+    check(#exec_calls == exec_before,
+          "audio_mic: muted M.icon triggers 0 subprocess forks")
+    set_canned("get-source-mute", "Mute: no\n")
+    mic.on_event("Event 'change' on source #0")
+
+    -- audio_mic dropdown skips .monitor sources.
+    local mdd_ok, mdd = pcall(mic.dropdown, {})
+    local saw_monitor = false
+    if mdd_ok and type(mdd) == "table" and type(mdd.items) == "table" then
+        for _, row in ipairs(mdd.items) do
+            if type(row) == "table" and type(row.label) == "string"
+               and row.label:find("%.monitor$") then
+                saw_monitor = true
+            end
         end
     end
+    check(mdd_ok and not saw_monitor,
+          "audio_mic: dropdown excludes .monitor sources")
 
-    local mic = loaded["audio_mic"]
-    if mic and type(mic.text) == "function" then
-        local ok, s = pcall(mic.text, {})
-        check(ok and type(s) == "string" and s:find("42%%", 1, false) ~= nil,
-              "audio_mic: M.text contains canned volume 42%% (got: %s)",
-              ok and tostring(s) or "?")
-    end
-
-    -- M.icon: named icon files, gated by show_icon, overridable.
-    if audio and type(audio.icon) == "function" then
-        local a1 = audio.icon({ show_icon = true })
-        check(a1 == "volume", "audio: M.icon({show_icon=true}) == 'volume' (got: %s)",
-              tostring(a1))
-        check(audio.icon({}) == nil, "audio: M.icon({}) == nil (hidden by default)")
-        check(audio.icon({ show_icon = true, icon = "myvol" }) == "myvol",
-              "audio: M.icon respects icon override")
-        set_canned("get-sink-mute", "Mute: yes\n")
-        check(audio.icon({ show_icon = true }) == "mute",
-              "audio: M.icon returns 'mute' when muted (got: %s)",
-              tostring(audio.icon({ show_icon = true })))
-        check(audio.icon({ show_icon = true, icon = "myvol" }) == "myvol",
-              "audio: single icon override covers the muted state")
-        check(audio.icon({ show_icon = true, icon_mute = "my_mute" }) == "my_mute",
-              "audio: icon_mute overrides the muted state")
-        set_canned("get-sink-mute", "Mute: no\n")
-    end
-    if mic and type(mic.icon) == "function" then
-        check(mic.icon({ show_icon = true }) == "mic",
-              "audio_mic: M.icon({show_icon=true}) == 'mic' (got: %s)",
-              tostring(mic.icon({ show_icon = true })))
-        check(mic.icon({}) == nil, "audio_mic: M.icon({}) == nil")
-        set_canned("get-source-mute", "Mute: yes\n")
-        check(mic.icon({ show_icon = true }) == "mic_mute",
-              "audio_mic: M.icon returns 'mic_mute' when muted")
-        set_canned("get-source-mute", "Mute: no\n")
-    end
+    -- Fallback tick_ms is 30s (event-driven primary).
+    check(audio.tick_ms() == 30000,
+          "audio: tick_ms() == 30000 (got: %s)", tostring(audio.tick_ms()))
+    check(mic.tick_ms() == 30000,
+          "audio_mic: tick_ms() == 30000 (got: %s)", tostring(mic.tick_ms()))
 
     -- Watch registration + scroll volume steps.
-    if audio and type(audio.init) == "function" then
-        reset_watches()
-        audio.init({})
-        local found = false
-        for _, w in ipairs(watches) do
-            if w.cmd:find("pactl subscribe", 1, true) then found = true end
-        end
-        check(found, "audio: M.init registers a 'pactl subscribe' watch")
-
-        local before = #exec_calls
-        audio.scroll(1, {})
-        local saw_up = false
-        for i = before + 1, #exec_calls do
-            if exec_calls[i]:find("pactl set-sink-volume", 1, true)
-               and exec_calls[i]:find("+5%", 1, true) then
-                saw_up = true
-            end
-        end
-        check(saw_up, "audio: scroll(1) (up) issues 'pactl set-sink-volume +5%%'")
-
-        before = #exec_calls
-        audio.scroll(-1, {})
-        local saw_down = false
-        for i = before + 1, #exec_calls do
-            if exec_calls[i]:find("pactl set-sink-volume", 1, true)
-               and exec_calls[i]:find("-5%", 1, true) then
-                saw_down = true
-            end
-        end
-        check(saw_down, "audio: scroll(-1) (down) issues 'pactl set-sink-volume -5%%'")
+    reset_watches()
+    audio.init({})
+    local found = false
+    for _, w in ipairs(watches) do
+        if w.cmd:find("pactl subscribe", 1, true) then found = true end
     end
+    check(found, "audio: M.init registers a 'pactl subscribe' watch")
 
-    if mic and type(mic.init) == "function" then
-        reset_watches()
-        mic.init({})
-        local found = false
-        for _, w in ipairs(watches) do
-            if w.cmd:find("pactl subscribe", 1, true) then found = true end
+    local before = #exec_calls
+    audio.scroll(1, {})
+    local saw_up = false
+    for i = before + 1, #exec_calls do
+        if exec_calls[i]:find("pactl set-sink-volume", 1, true)
+           and exec_calls[i]:find("+5%", 1, true) then
+            saw_up = true
         end
-        check(found, "audio_mic: M.init registers a 'pactl subscribe' watch")
-
-        local before = #exec_calls
-        mic.scroll(1, {})
-        local saw_up = false
-        for i = before + 1, #exec_calls do
-            if exec_calls[i]:find("pactl set-source-volume", 1, true)
-               and exec_calls[i]:find("+5%", 1, true) then
-                saw_up = true
-            end
-        end
-        check(saw_up,
-              "audio_mic: scroll(1) (up) issues 'pactl set-source-volume +5%%'")
-
-        before = #exec_calls
-        mic.scroll(-1, {})
-        local saw_down = false
-        for i = before + 1, #exec_calls do
-            if exec_calls[i]:find("pactl set-source-volume", 1, true)
-               and exec_calls[i]:find("-5%", 1, true) then
-                saw_down = true
-            end
-        end
-        check(saw_down,
-              "audio_mic: scroll(-1) (down) issues 'pactl set-source-volume -5%%'")
     end
+    check(saw_up, "audio: scroll(1) (up) issues 'pactl set-sink-volume +5%%'")
+
+    before = #exec_calls
+    audio.scroll(-1, {})
+    local saw_down = false
+    for i = before + 1, #exec_calls do
+        if exec_calls[i]:find("pactl set-sink-volume", 1, true)
+           and exec_calls[i]:find("-5%", 1, true) then
+            saw_down = true
+        end
+    end
+    check(saw_down, "audio: scroll(-1) (down) issues 'pactl set-sink-volume -5%%'")
+
+    reset_watches()
+    mic.init({})
+    found = false
+    for _, w in ipairs(watches) do
+        if w.cmd:find("pactl subscribe", 1, true) then found = true end
+    end
+    check(found, "audio_mic: M.init registers a 'pactl subscribe' watch")
+
+    before = #exec_calls
+    mic.scroll(1, {})
+    saw_up = false
+    for i = before + 1, #exec_calls do
+        if exec_calls[i]:find("pactl set-source-volume", 1, true)
+           and exec_calls[i]:find("+5%", 1, true) then
+            saw_up = true
+        end
+    end
+    check(saw_up,
+          "audio_mic: scroll(1) (up) issues 'pactl set-source-volume +5%%'")
+
+    before = #exec_calls
+    mic.scroll(-1, {})
+    saw_down = false
+    for i = before + 1, #exec_calls do
+        if exec_calls[i]:find("pactl set-source-volume", 1, true)
+           and exec_calls[i]:find("-5%", 1, true) then
+            saw_down = true
+        end
+    end
+    check(saw_down,
+          "audio_mic: scroll(-1) (down) issues 'pactl set-source-volume -5%%'")
 end
 
 -- --------------------------------------------------------------------
--- network: canned nmcli output, wired then wifi.
+-- network: canned nmcli output, async caching, zero-fork icon.
 -- --------------------------------------------------------------------
 
--- Wired machine.
 set_canned("device status",
     "enp4s0:ethernet:connected:Wired connection 1\n" ..
     "lo:loopback:connected (externally):lo\n")
@@ -413,95 +625,116 @@ set_canned("connection show",
     "Office VPN:802-11-wireless\n")
 set_canned("radio wifi", "disabled\n")
 
-local net = loaded["network"]
-if net then
-    -- The module caches nothing between calls (run() is invoked per
-    -- text()/dropdown()), so swapping `canned` above is enough.
-    local ok, s = pcall(net.text, {})
-    check(ok and s == "Wired connection 1",
-          "network (wired): M.text == 'Wired connection 1' (got: %s)",
-          ok and tostring(s) or "<error>")
-    check(net.icon({ show_icon = true }) == "ethernet",
-          "network (wired): M.icon == 'ethernet' (got: %s)",
-          tostring(net.icon({ show_icon = true })))
-    check(net.icon({}) == nil, "network: M.icon({}) == nil (hidden by default)")
-    check(net.icon({ show_icon = true, icon_ethernet = "eth" }) == "eth",
-          "network: icon_ethernet override honoured")
+do
+    local net = loaded["network"]
+    if net then
+        check(net.tick_ms() == 30000,
+              "network: tick_ms() == 30000 (got: %s)", tostring(net.tick_ms()))
 
-    -- Loopback must never show up as a Disconnect/Connect row.
-    local dd_ok, dd_w = pcall(net.dropdown, {})
-    local has_lo = false
-    if dd_ok and type(dd_w) == "table" and type(dd_w.items) == "table" then
-        for _, row in ipairs(dd_w.items) do
-            if type(row) == "table" and type(row.label) == "string"
-               and row.label:find("loopback", 1, true) == nil
-               and row.label:find("lo$") then
-                has_lo = true
+        -- Trigger async refresh via nmcli monitor event (0 blocking exec).
+        local sync_before = #sync_exec_calls
+        net.on_event("enp4s0: connected")
+        check(#sync_exec_calls == sync_before,
+              "network: background refresh uses panel.exec_async (0 blocking exec)")
+
+        local exec_before = #exec_calls
+        local ok, s = pcall(net.text, {})
+        check(ok and s == "Wired connection 1",
+              "network (wired): M.text == 'Wired connection 1' (got: %s)",
+              ok and tostring(s) or "<error>")
+        check(net.icon({ show_icon = true }) == "ethernet",
+              "network (wired): M.icon == 'ethernet' (got: %s)",
+              tostring(net.icon({ show_icon = true })))
+        check(net.icon({}) == nil, "network: M.icon({}) == nil (hidden by default)")
+        check(net.icon({ show_icon = "false" }) == nil,
+              "network: M.icon({show_icon='false'}) == nil (Decision Gate 5.1)")
+        check(net.icon({ show_icon = true, icon_ethernet = "eth" }) == "eth",
+              "network: icon_ethernet override honoured")
+        check(#exec_calls == exec_before,
+              "network (wired): M.text + M.icon trigger 0 subprocess forks (got: %d)",
+              #exec_calls - exec_before)
+
+        -- Loopback must never show up as a Disconnect/Connect row.
+        local dd_ok, dd_w = pcall(net.dropdown, {})
+        local has_lo = false
+        if dd_ok and type(dd_w) == "table" and type(dd_w.items) == "table" then
+            for _, row in ipairs(dd_w.items) do
+                if type(row) == "table" and type(row.label) == "string"
+                   and row.label:find("loopback", 1, true) == nil
+                   and row.label:find("lo$") then
+                    has_lo = true
+                end
             end
         end
-    end
-    check(dd_ok and not has_lo,
-          "network (wired): dropdown has no loopback row")
+        check(dd_ok and not has_lo,
+              "network (wired): dropdown has no loopback row")
 
-    -- Wifi machine.
-    set_canned("device status",
-        "wlan0:wifi:connected:HomeWiFi\n" ..
-        "lo:loopback:connected (externally):lo\n")
-    set_canned("device wifi list",
-        "*:HomeWiFi:82:WPA2\n" ..
-        " :Neighbour:47:WPA2\n")
-    set_canned("connection show --active",
-        "HomeWiFi:802-11-wireless:wlan0\n")
-    set_canned("radio wifi", "enabled\n")
+        -- Wifi machine.
+        set_canned("device status",
+            "wlan0:wifi:connected:HomeWiFi\n" ..
+            "lo:loopback:connected (externally):lo\n")
+        set_canned("device wifi list",
+            "*:HomeWiFi:82:WPA2\n" ..
+            " :Neighbour:47:WPA2\n")
+        set_canned("connection show --active",
+            "HomeWiFi:802-11-wireless:wlan0\n")
+        set_canned("radio wifi", "enabled\n")
 
-    local ok2, s2 = pcall(net.text, {})
-    check(ok2 and type(s2) == "string" and s2:find("HomeWiFi", 1, true) ~= nil,
-          "network (wifi): M.text contains 'HomeWiFi' (got: %s)",
-          ok2 and tostring(s2) or "<error>")
-    check(net.icon({ show_icon = true }) == "wifi",
-          "network (wifi): M.icon == 'wifi' (got: %s)",
-          tostring(net.icon({ show_icon = true })))
+        net.on_event("wlan0: connected")
+        exec_before = #exec_calls
+        local ok2, s2 = pcall(net.text, {})
+        check(ok2 and type(s2) == "string" and s2:find("HomeWiFi", 1, true) ~= nil,
+              "network (wifi): M.text contains 'HomeWiFi' (got: %s)",
+              ok2 and tostring(s2) or "<error>")
+        check(net.icon({ show_icon = true }) == "wifi",
+              "network (wifi): M.icon == 'wifi' (got: %s)",
+              tostring(net.icon({ show_icon = true })))
+        check(#exec_calls == exec_before,
+              "network (wifi): M.text + M.icon trigger 0 subprocess forks")
 
-    local ok3, dd = pcall(net.dropdown, {})
-    local has_neighbour = false
-    if ok3 and type(dd) == "table" and type(dd.items) == "table" then
-        for _, row in ipairs(dd.items) do
-            if type(row) == "table" and type(row.label) == "string"
-               and row.label:find("Neighbour", 1, true) then
-                has_neighbour = true
-                break
-            end
-        end
-    end
-    check(ok3 and has_neighbour,
-          "network (wifi): dropdown contains a 'Neighbour' row")
-
-    -- Callbacks must run without error against the stub.
-    if ok3 and type(dd) == "table" and type(dd.items) == "table" then
-        local cb_ok, cb_err = true, nil
-        for i, row in ipairs(dd.items) do
-            if type(row) == "table" and type(row.callback) == "function" then
-                local ok4, err4 = pcall(row.callback)
-                if not ok4 then
-                    cb_ok, cb_err = false, ("row %d: %s"):format(i, tostring(err4))
+        local ok3, dd = pcall(net.dropdown, {})
+        local has_neighbour = false
+        if ok3 and type(dd) == "table" and type(dd.items) == "table" then
+            for _, row in ipairs(dd.items) do
+                if type(row) == "table" and type(row.label) == "string"
+                   and row.label:find("Neighbour", 1, true) then
+                    has_neighbour = true
                     break
                 end
             end
         end
-        check(cb_ok, "network (wifi): dropdown callbacks run%s",
-              cb_err and (": " .. cb_err) or "")
-    end
+        check(ok3 and has_neighbour,
+              "network (wifi): dropdown contains a 'Neighbour' row")
 
-    -- Disconnected device -> offline icon.
-    set_canned("device status", "wlan0:wifi:disconnected:\n")
-    check(net.icon({ show_icon = true }) == "offline",
-          "network (offline): M.icon == 'offline' (got: %s)",
-          tostring(net.icon({ show_icon = true })))
-    check(net.text({}) == "offline",
-          "network (offline): M.text == 'offline' (got: %s)",
-          tostring(net.text({})))
+        -- Callbacks must run without error against the stub.
+        if ok3 and type(dd) == "table" and type(dd.items) == "table" then
+            local cb_ok, cb_err = true, nil
+            for i, row in ipairs(dd.items) do
+                if type(row) == "table" and type(row.callback) == "function" then
+                    local ok4, err4 = pcall(row.callback)
+                    if not ok4 then
+                        cb_ok, cb_err = false, ("row %d: %s"):format(i, tostring(err4))
+                        break
+                    end
+                end
+            end
+            check(cb_ok, "network (wifi): dropdown callbacks run%s",
+                  cb_err and (": " .. cb_err) or "")
+        end
 
-    if type(net.init) == "function" then
+        -- Disconnected device -> offline icon.
+        set_canned("device status", "wlan0:wifi:disconnected:\n")
+        net.on_event("wlan0: disconnected")
+        exec_before = #exec_calls
+        check(net.icon({ show_icon = true }) == "offline",
+              "network (offline): M.icon == 'offline' (got: %s)",
+              tostring(net.icon({ show_icon = true })))
+        check(net.text({}) == "offline",
+              "network (offline): M.text == 'offline' (got: %s)",
+              tostring(net.text({})))
+        check(#exec_calls == exec_before,
+              "network (offline): M.icon + M.text trigger 0 subprocess forks")
+
         reset_watches()
         net.init({})
         local found = false
@@ -513,13 +746,9 @@ if net then
 end
 
 -- --------------------------------------------------------------------
--- mpris: canned playerctl / gdbus output.
+-- mpris: canned playerctl / gdbus output, async caching, zero-fork icon.
 -- --------------------------------------------------------------------
 
--- The stub matches by substring (longest pattern wins), so patterns must
--- not collide with the playerctl commands the module issues.
-
--- Canned output for a two-player bus: chromium Stopped, firefox Playing.
 local function set_two_players()
     set_canned("playerctl -l",
         "chromium.instance4630\nfirefox.instance_1_2599\n")
@@ -529,7 +758,6 @@ local function set_two_players()
         "Some Video|Channel\n")
 end
 
--- Restore the empty-bus state used by the later generic checks.
 local function set_no_players()
     set_canned("playerctl -l", "")
     set_canned("ListNames", "")
@@ -540,15 +768,25 @@ end
 do
     local mpris = loaded["mpris"]
     if mpris then
+        check(mpris.tick_ms() == 15000,
+              "mpris: tick_ms() == 15000 (got: %s)", tostring(mpris.tick_ms()))
+
         -- Nothing playing, no players on the bus.
         set_no_players()
+        mpris.on_event("Stopped")
         check(mpris.text({}) == "Nothing playing",
               "mpris (empty): M.text == 'Nothing playing' (got: %s)",
               tostring(mpris.text({})))
 
         -- Two players: the default (first) player is Stopped while another
-        -- is Playing — the widget must show the active one.
+        -- is Playing — the widget must show the active one via exec_async.
         set_two_players()
+        local sync_before = #sync_exec_calls
+        mpris.on_event("Playing")
+        check(#sync_exec_calls == sync_before,
+              "mpris: background refresh uses panel.exec_async (0 blocking exec)")
+
+        local exec_before = #exec_calls
         local ok, s = pcall(mpris.text, {})
         check(ok and s:find("Some Video", 1, true) ~= nil,
               "mpris (two players): M.text shows the Playing player's title "
@@ -556,6 +794,10 @@ do
         check(mpris.icon({ show_icon = true }) == "play",
               "mpris (two players): M.icon == 'play' (got: %s)",
               tostring(mpris.icon({ show_icon = true })))
+        check(#exec_calls == exec_before,
+              "mpris: M.text + M.icon trigger 0 subprocess forks (got: %d)",
+              #exec_calls - exec_before)
+
         local ok2, dd = pcall(mpris.dropdown, {})
         check(ok2 and type(dd) == "table" and type(dd.title) == "string"
               and dd.title:find("firefox", 1, true) ~= nil,
@@ -563,17 +805,20 @@ do
               .. "(got: %s)", ok2 and tostring(dd and dd.title) or "<error>")
 
         -- Paused scenario: the active player is Paused -> pause icon.
-        set_canned("playerctl -p 'firefox.instance_1_2599' status",
-            "Paused\n")
+        set_canned("playerctl -p 'firefox.instance_1_2599' status", "Paused\n")
+        mpris.on_event("Paused")
+        exec_before = #exec_calls
         check(mpris.icon({ show_icon = true }) == "pause",
               "mpris (paused): M.icon == 'pause' (got: %s)",
               tostring(mpris.icon({ show_icon = true })))
+        check(#exec_calls == exec_before,
+              "mpris (paused): M.icon triggers 0 subprocess forks")
 
         -- Yandex Music case: long Cyrillic title, empty artist.
         set_canned("playerctl -p 'firefox.instance_1_2599' metadata",
             "Яндекс Музыка — собираем музыку и подкасты для вас|\n")
-        set_canned("playerctl -p 'firefox.instance_1_2599' status",
-            "Playing\n")
+        set_canned("playerctl -p 'firefox.instance_1_2599' status", "Playing\n")
+        mpris.on_event("Playing")
         ok, s = pcall(mpris.text, {})
         check(ok and s:find("Яндекс Музыка", 1, true) ~= nil,
               "mpris (yandex): M.text contains the title (got: %s)",
@@ -586,15 +831,14 @@ do
         check(ok and s:sub(-3) == "…",
               "mpris (yandex): truncated title ends with an ellipsis")
 
-        -- Explicit player selection: opts.player picks that player even
-        -- when it is listed first and Stopped.
+        -- Explicit player selection: opts.player picks that player.
         set_two_players()
         ok, s = pcall(mpris.text, { player = "firefox.instance_1_2599" })
         check(ok and s:find("Some Video", 1, true) ~= nil,
               "mpris (explicit player): opts.player honoured (got: %s)",
               ok and tostring(s) or "<error>")
 
-        -- Dropdown switch: choosing a player makes M.text reflect it.
+        -- Dropdown switch: choosing a Stopped player falls back to Playing.
         set_two_players()
         ok2, dd = pcall(mpris.dropdown, {})
         local switch_cb
@@ -611,8 +855,6 @@ do
         if switch_cb then
             local ok3 = pcall(switch_cb)
             check(ok3, "mpris: switch callback runs without error")
-            -- After switching to the Stopped player, refresh() falls back
-            -- to the active (Playing) one instead of showing nothing.
             ok, s = pcall(mpris.text, {})
             check(ok and s:find("Some Video", 1, true) ~= nil,
                   "mpris (switch): stopped preferred player falls back to "
@@ -627,6 +869,7 @@ do
         set_canned("PlaybackStatus", "('Paused',)\n")
         set_canned("Metadata",
             "{'xesam:title': <'Gdbus Song'>, 'xesam:artist': <['Gdbus Artist', 'Other']>}\n")
+        mpris.on_event("Paused")
         ok, s = pcall(mpris.text, {})
         check(ok and s:find("Gdbus Song", 1, true) ~= nil,
               "mpris (gdbus): M.text contains gdbus title (got: %s)",
@@ -635,7 +878,6 @@ do
               "mpris (gdbus): M.icon == 'pause' when Paused (got: %s)",
               tostring(mpris.icon({ show_icon = true })))
 
-        -- Dropdown: well-formed rows, callbacks run without error.
         ok2, dd = pcall(mpris.dropdown, {})
         check(ok2 and type(dd) == "table" and type(dd.items) == "table"
               and #dd.items >= 5,
@@ -665,7 +907,6 @@ do
         check(ok2 and has_placeholder,
               "mpris (no players): dropdown shows 'No media player running'")
 
-        -- Restore empty state for later generic checks.
         set_no_players()
     end
 end
@@ -674,34 +915,30 @@ end
 do
     local mpris = loaded["mpris"]
     if mpris then
-        if type(mpris.init) == "function" then
-            reset_watches()
-            mpris.init({})
-            local found = false
-            for _, w in ipairs(watches) do
-                if w.cmd:find("playerctl", 1, true)
-                   and (w.cmd:find("follow", 1, true)
-                        or w.cmd:find("-F", 1, true)) then
-                    found = true
-                end
+        reset_watches()
+        mpris.init({})
+        local found = false
+        for _, w in ipairs(watches) do
+            if w.cmd:find("playerctl", 1, true)
+               and (w.cmd:find("follow", 1, true)
+                    or w.cmd:find("-F", 1, true)) then
+                found = true
             end
-            check(found, "mpris: M.init registers a playerctl follow watch")
-
-            -- The watch callback must not error.
-            local cb_ok = true
-            for _, w in ipairs(watches) do
-                if w.cmd:find("playerctl", 1, true) and type(w.cb) == "function" then
-                    local ok2, err2 = pcall(w.cb, "Playing")
-                    if not ok2 then cb_ok = false end
-                end
-            end
-            check(cb_ok, "mpris: watch callback('Playing') runs without error")
         end
+        check(found, "mpris: M.init registers a playerctl follow watch")
+
+        local cb_ok = true
+        for _, w in ipairs(watches) do
+            if w.cmd:find("playerctl", 1, true) and type(w.cb) == "function" then
+                local ok2 = pcall(w.cb, "Playing")
+                if not ok2 then cb_ok = false end
+            end
+        end
+        check(cb_ok, "mpris: watch callback('Playing') runs without error")
 
         -- Two-player bus so click/scroll have an active player to control.
         set_two_players()
 
-        -- Left click toggles play/pause on the active player.
         local before = #exec_calls
         mpris.click(0x110, 0, 0, {})
         local saw_toggle = false
@@ -712,10 +949,8 @@ do
             end
         end
         check(saw_toggle,
-              "mpris (click): left click issues "
-              .. "'playerctl -p <active> play-pause'")
+              "mpris (click): left click issues 'playerctl -p <active> play-pause'")
 
-        -- Scroll up -> next on the active player.
         before = #exec_calls
         mpris.scroll(1, {})
         local saw_next = false
@@ -728,7 +963,6 @@ do
         check(saw_next,
               "mpris (scroll): delta>0 issues 'playerctl -p <active> next'")
 
-        -- Restore empty state for later generic checks.
         set_no_players()
     end
 end
@@ -751,7 +985,6 @@ do
               "launcher: M.icon({show_icon=true}) == 'launcher' (got: %s)",
               tostring(launcher.icon({ show_icon = true })))
 
-        -- Left click runs the default command detached.
         local before = #exec_calls
         local ret = launcher.click(0x110, 0, 0, {})
         local saw_rofi = false
@@ -766,7 +999,6 @@ do
         check(launcher.click(0x111, 0, 0, {}) == false,
               "launcher (click): right click returns false")
 
-        -- Favorites dropdown: rows for each favorite, raw vs gtk-launch.
         local ok, dd = pcall(launcher.dropdown,
                              { favorites = "firefox,kitty,code /usr/bin/code" })
         check(ok and type(dd) == "table" and type(dd.items) == "table"
@@ -783,13 +1015,12 @@ do
                   and labels["code /usr/bin/code"],
                   "launcher: dropdown lists each favorite")
 
-            -- Fire the favorite callbacks; stubbed exec keeps them safe.
             before = #exec_calls
             local cb_ok = true
             for _, row in ipairs(dd.items) do
                 if type(row) == "table" and type(row.callback) == "function" then
-                    local ok2, err2 = pcall(row.callback)
-                    if not ok2 then cb_ok = false break end
+                    local ok2 = pcall(row.callback)
+                    if not ok2 then cb_ok = false; break end
                 end
             end
             local saw_gtk = false
@@ -803,7 +1034,6 @@ do
                   "launcher: bare favorite 'firefox' runs via gtk-launch")
         end
 
-        -- Empty favorites -> placeholder row.
         ok, dd = pcall(launcher.dropdown, {})
         local has_placeholder = false
         if ok and type(dd) == "table" and type(dd.items) == "table" then
@@ -836,7 +1066,6 @@ do
             fail("hello: M.dropdown missing")
         end
 
-        -- Click rotation still works.
         local before = hello.text({})
         local ret = hello.click(0x110, 0, 0, {})
         local after = hello.text({})
@@ -858,13 +1087,11 @@ do
         local clock = 0
         panel.now = function() return clock end
 
-        -- Start the timer.
         pomo.click(0x110, 0, 0, {})
 
-        -- Rendering must not drive the countdown.
         local stable = true
         for _ = 1, 20 do
-            if pomo.text({}) ~= "pomodoro 25:00" then stable = false break end
+            if pomo.text({}) ~= "pomodoro 25:00" then stable = false; break end
         end
         check(stable,
               "pomodoro: 20 renders at t=0 keep 'pomodoro 25:00'")
@@ -879,7 +1106,6 @@ do
               "pomodoro: +4s more -> 'pomodoro 24:55' (got: %s)",
               tostring(pomo.text({})))
 
-        -- Pause freezes the countdown.
         pomo.click(0x110, 0, 0, {})
         check(pomo.text({}) == "pomodoro paused 24:55",
               "pomodoro: paused shows 'pomodoro paused 24:55' (got: %s)",
@@ -908,33 +1134,28 @@ do
             return false
         end
 
-        -- Default click still runs rofi.
         local before = #exec_calls
         launcher.click(0x110, 0, 0, {})
         check(ran(before, "rofi %-show drun"),
               "launcher (click): default command is 'rofi -show drun'")
 
-        -- opts.launcher.
         before = #exec_calls
         launcher.click(0x110, 0, 0, { launcher = "tablonch" })
         check(ran(before, "setsid tablonch"),
               "launcher (click): opts.launcher runs 'setsid tablonch'")
 
-        -- opts.launcher + opts.launcher_args.
         before = #exec_calls
         launcher.click(0x110, 0, 0,
                        { launcher = "tablonch", launcher_args = "-x" })
         check(ran(before, "setsid tablonch %-x"),
               "launcher (click): launcher_args appended -> 'setsid tablonch -x'")
 
-        -- opts.cmd wins over opts.launcher.
         before = #exec_calls
         launcher.click(0x110, 0, 0,
                        { cmd = "fuzzel", launcher = "tablonch" })
         check(ran(before, "setsid fuzzel"),
               "launcher (click): opts.cmd takes precedence over opts.launcher")
 
-        -- Dropdown "All applications" row honours opts.launcher.
         local ok, dd = pcall(launcher.dropdown, { launcher = "tablonch" })
         local all_cb
         if ok and type(dd) == "table" and type(dd.items) == "table" then
@@ -950,8 +1171,7 @@ do
             before = #exec_calls
             local cb_ok = pcall(all_cb)
             check(cb_ok and ran(before, "setsid tablonch"),
-                  "launcher (dropdown): 'All applications' runs the "
-                  .. "configured launcher")
+                  "launcher (dropdown): 'All applications' runs the configured launcher")
         end
     end
 end
@@ -974,14 +1194,12 @@ do
         check(power.click(0x110, 0, 0, {}) == false,
               "power (click): left click returns false (bar opens dropdown)")
 
-        -- Battery: stubbed /sys read.
         set_canned("power_supply/BAT", "82\n")
         check(power.text({ show_battery = true }) == "82%",
               "power (battery): M.text == '82%%' (got: %s)",
               tostring(power.text({ show_battery = true })))
         set_canned("power_supply/BAT", "")
 
-        -- Dropdown rows.
         local ok, dd = pcall(power.dropdown, {})
         check(ok and type(dd) == "table" and type(dd.items) == "table",
               "power: dropdown returns a table")
@@ -1005,13 +1223,12 @@ do
                   #missing > 0 and (" (missing: "
                       .. table.concat(missing, ", ") .. ")") or "")
 
-            -- Callbacks must run through the stubbed exec, never a real shell.
             local before = #exec_calls
             local cb_ok = true
             for _, row in ipairs(dd.items) do
                 if type(row) == "table" and type(row.callback) == "function" then
-                    local ok2, err2 = pcall(row.callback)
-                    if not ok2 then cb_ok = false break end
+                    local ok2 = pcall(row.callback)
+                    if not ok2 then cb_ok = false; break end
                 end
             end
             check(cb_ok, "power: session callbacks run without error")
@@ -1022,7 +1239,7 @@ do
 end
 
 -- --------------------------------------------------------------------
--- layout: per-tag MangoWM layout switcher.
+-- layout: native panel.active_layout / panel.monitors + StateBus.
 -- --------------------------------------------------------------------
 
 do
@@ -1030,33 +1247,56 @@ do
     if layout then
         local saved_query = panel.query
         local saved_dispatch = panel.dispatch
+        local saved_active_layout = panel.active_layout
         local dispatches = {}
 
-        local mon_json = '{"monitors":['
-            .. '{"name":"DP-1","active":false,"layout_symbol":"DW",'
-            .. '"tags":[{"index":1,"is_active":true,"layout":"DW","client_count":0},'
-            .. '{"index":2,"is_active":false,"layout":"F","client_count":0}]},'
-            .. '{"name":"DP-2","active":true,"layout_symbol":"F",'
-            .. '"tags":[{"index":1,"is_active":false,"layout":"DW","client_count":0},'
-            .. '{"index":2,"is_active":true,"layout":"F","client_count":0}]}]}'
-        local layouts_json = '{"layouts":['
-            .. '{"symbol":"T","name":"tile"},'
-            .. '{"symbol":"S","name":"scroller"},'
-            .. '{"symbol":"M","name":"monocle"},'
-            .. '{"symbol":"G","name":"grid"},'
-            .. '{"symbol":"K","name":"deck"},'
-            .. '{"symbol":"DW","name":"dwindle"},'
-            .. '{"symbol":"F","name":"fair"}]}'
-
-        panel.query = function(cmd)
-            if cmd == "get all-monitors" then return mon_json end
-            if cmd == "get layouts" then return layouts_json end
-            return ""
+        local function make_monitors(dp2_sym)
+            return {
+                {
+                    name = "DP-1",
+                    is_active = false,
+                    layout_symbol = "DW",
+                    tags = {
+                        { index = 1, is_active = true,  is_urgent = false, layout = "DW", client_count = 0 },
+                        { index = 2, is_active = false, is_urgent = false, layout = "F",  client_count = 0 },
+                    },
+                },
+                {
+                    name = "DP-2",
+                    is_active = true,
+                    layout_symbol = dp2_sym,
+                    tags = {
+                        { index = 1, is_active = false, is_urgent = false, layout = "DW",    client_count = 0 },
+                        { index = 2, is_active = true,  is_urgent = false, layout = dp2_sym, client_count = 0 },
+                    },
+                },
+            }
         end
+
+        mock_monitors = make_monitors("F")
         panel.dispatch = function(cmd)
             dispatches[#dispatches + 1] = cmd
             return true
         end
+
+        -- Purely event-driven: tick_ms() == 0, subscribes to "monitors", 0 watch forks.
+        check(layout.tick_ms() == 0,
+              "layout: tick_ms() == 0 (purely event-driven, got: %s)",
+              tostring(layout.tick_ms()))
+        reset_watches()
+        reset_subscriptions()
+        layout.init({})
+        local sub_monitors = false
+        for _, s in ipairs(subscriptions) do
+            if s.topic == "monitors" and type(s.cb) == "function" then
+                sub_monitors = true
+            end
+        end
+        check(sub_monitors,
+              "layout: M.init subscribes to StateBus 'monitors' topic")
+        check(#watches == 0,
+              "layout: M.init registers 0 subprocess watches (no mmsg watch; got: %d)",
+              #watches)
 
         -- Active monitor is DP-2, whose active tag 2 uses symbol "F".
         check(layout.text({}) == "fair",
@@ -1067,9 +1307,27 @@ do
               "layout: M.text({monitor='DP-1'}) maps DW to 'dwindle' (got: %s)",
               tostring(layout.text({ monitor = "DP-1" })))
 
+        -- Fallback to panel.monitors() when panel.active_layout is nil.
+        panel.active_layout = nil
+        check(layout.text({}) == "fair",
+              "layout: panel.monitors() fallback maps F to 'fair' (got: %s)",
+              tostring(layout.text({})))
+        check(layout.text({ monitor = "DP-1" }) == "dwindle",
+              "layout: panel.monitors() fallback honours opts.monitor (got: %s)",
+              tostring(layout.text({ monitor = "DP-1" })))
+        panel.active_layout = saved_active_layout
+
+        -- Icon options + Decision Gate 5.1 ("false" string handling).
         check(layout.icon({}) == nil,
               "layout: M.icon({}) == nil (hidden by default)")
-        -- The last text query was DP-1 (dwindle) -> its layout icon.
+        check(layout.icon({ show_icon = "false" }) == nil,
+              "layout: M.icon({show_icon='false'}) == nil (Decision Gate 5.1)")
+        check(layout.text({ icon_only = "false" }) == "fair",
+              "layout: M.text({icon_only='false'}) keeps text 'fair' (Decision Gate 5.1)")
+        check(layout.icon({ icon_only = "false" }) == nil,
+              "layout: M.icon({icon_only='false'}) == nil (Decision Gate 5.1)")
+
+        layout.text({ monitor = "DP-1" })
         check(layout.icon({ show_icon = true }) == "layout-dwindle",
               "layout: M.icon follows the current layout (got: %s)",
               tostring(layout.icon({ show_icon = true })))
@@ -1105,13 +1363,7 @@ do
         local all_icons = true
         local seen_icons = {}
         for _, c in ipairs(icon_cases) do
-            local j = mon_json:gsub('"is_active":true,"layout":"F"',
-                                    '"is_active":true,"layout":"' .. c.sym .. '"', 1)
-            panel.query = function(cmd)
-                if cmd == "get all-monitors" then return j end
-                if cmd == "get layouts" then return layouts_json end
-                return ""
-            end
+            mock_monitors = make_monitors(c.sym)
             layout.text({})
             local ic = layout.icon({ show_icon = true })
             if ic ~= ("layout-" .. c.name) then
@@ -1133,23 +1385,13 @@ do
               unique)
 
         -- Unknown layout falls back to the generic layout.png icon.
-        local j_unknown = mon_json:gsub('"is_active":true,"layout":"F"',
-                                        '"is_active":true,"layout":"CT"', 1)
-        panel.query = function(cmd)
-            if cmd == "get all-monitors" then return j_unknown end
-            if cmd == "get layouts" then return layouts_json end
-            return ""
-        end
+        mock_monitors = make_monitors("CT")
         layout.text({})
         check(layout.icon({ show_icon = true }) == "layout",
               "layout: unknown layout falls back to icons/layout.png (got: %s)",
               tostring(layout.icon({ show_icon = true })))
 
-        panel.query = function(cmd)
-            if cmd == "get all-monitors" then return mon_json end
-            if cmd == "get layouts" then return layouts_json end
-            return ""
-        end
+        mock_monitors = make_monitors("F")
         layout.text({})
 
         -- Left click cycles the current layout and uses comma-separated IPC.
@@ -1162,10 +1404,6 @@ do
               "layout: right click returns false (opens dropdown)")
 
         dispatches = {}
-        panel.dispatch = function(cmd)
-            dispatches[#dispatches + 1] = cmd
-            return true
-        end
         check(layout.scroll(-1, { monitor = "DP-1" }) == true,
               "layout: scroll down is handled")
         check(dispatches[#dispatches] == "setlayout,deck",
@@ -1185,13 +1423,13 @@ do
             local marked, tile_cb = nil, nil
             local icons_ok = true
             local want_icons = {
-                ["  tile"] = "layout-tile",
+                ["  tile"]     = "layout-tile",
                 ["  scroller"] = "layout-scroller",
-                ["  monocle"] = "layout-monocle",
-                ["  grid"] = "layout-grid",
-                ["  deck"] = "layout-deck",
-                ["  dwindle"] = "layout-dwindle",
-                ["● fair"] = "layout-fair",
+                ["  monocle"]  = "layout-monocle",
+                ["  grid"]     = "layout-grid",
+                ["  deck"]     = "layout-deck",
+                ["  dwindle"]  = "layout-dwindle",
+                ["● fair"]     = "layout-fair",
             }
             for _, row in ipairs(dd.items) do
                 if type(row) == "table" and row.label == "● fair" then
@@ -1217,21 +1455,6 @@ do
             end
         end
 
-        -- M.init registers the event-driven monitor watch.
-        local mon_watch = nil
-        for _, w in ipairs(watches) do
-            if w.cmd == "mmsg watch all-monitors" then mon_watch = w end
-        end
-        if type(layout.init) == "function" then
-            layout.init({})
-            mon_watch = nil
-            for _, w in ipairs(watches) do
-                if w.cmd == "mmsg watch all-monitors" then mon_watch = w end
-            end
-        end
-        check(mon_watch ~= nil,
-              "layout: M.init registers an 'mmsg watch all-monitors' watch")
-
         -- Custom layouts list overrides the cycle set and trims entries.
         dispatches = {}
         check(layout.click(0x110, 0, 0, { layouts = "tile, fair" }) == true,
@@ -1240,13 +1463,15 @@ do
               "layout: custom layouts cycle works (got: %s)",
               tostring(dispatches[#dispatches]))
 
+        mock_monitors = nil
         panel.query = saved_query
         panel.dispatch = saved_dispatch
+        panel.active_layout = saved_active_layout
     end
 end
 
 -- --------------------------------------------------------------------
--- Regression tests for code-review fixes.
+-- Regression tests for code-review & Wave 3 performance audit fixes.
 -- --------------------------------------------------------------------
 do
     -- 1. audio / audio_mic shell-quote sink/source names containing single quotes.
@@ -1311,7 +1536,8 @@ do
     check(power.icon({ show_icon = "false" }) == nil,
           "regression/power: show_icon='false' hides icon")
 
-    -- 3. mpris string max_chars + Paused player after Playing player does not clobber status.
+    -- 3. mpris string max_chars + Paused player after Playing player does not clobber status
+    --    + M.icon triggers zero extra subprocess forks.
     local mpris = dofile(root .. "modules/mpris.lua")
     set_canned("gdbus call", "")
     set_canned("playerctl -l", "alpha\nbeta\n")
@@ -1321,14 +1547,17 @@ do
     local mok, mtxt = pcall(mpris.text, { max_chars = "12" })
     check(mok and type(mtxt) == "string" and #mtxt > 0,
           "regression/mpris: string max_chars works (got: %s)", tostring(mtxt))
+    local before_icon = #exec_calls
     local micon = mpris.icon({ show_icon = true })
     check(micon == "play",
           "regression/mpris: trailing Paused player does not overwrite Playing status (got: %s)",
           tostring(micon))
     check(mpris.icon({ show_icon = "false" }) == nil,
           "regression/mpris: show_icon='false' hides icon")
+    check(#exec_calls == before_icon,
+          "regression/mpris: M.icon after M.text triggers 0 extra forks")
 
-    -- 4. network.lua preserves literal backslashes from nmcli -t.
+    -- 4. network.lua preserves literal backslashes from nmcli -t and zero-fork M.icon.
     local net = dofile(root .. "modules/network.lua")
     set_canned("device status", "wlan0:wifi:connected:Home\\\\WiFi\n")
     set_canned("device wifi list", "*:Home\\\\WiFi:80:WPA2\n")
@@ -1337,6 +1566,61 @@ do
     check(nok and ntxt:find("Home\\WiFi", 1, true) ~= nil,
           "regression/network: literal backslash in SSID preserved (got: %s)",
           tostring(ntxt))
+    before_icon = #exec_calls
+    check(net.icon({ show_icon = true }) == "wifi",
+          "regression/network: M.icon reads cached wifi state")
+    check(net.icon({ show_icon = "false" }) == nil,
+          "regression/network: show_icon='false' hides icon")
+    check(#exec_calls == before_icon,
+          "regression/network: M.icon after M.text triggers 0 extra forks")
+
+    -- 5. Per-widget environment isolation: _pactl uses the widget's bound `panel`,
+    --    NOT the global fallback `panel` (critical for src/lua_widget.c ctx closures).
+    local env_watches = 0
+    local env_asyncs = 0
+    local widget_env = setmetatable({
+        panel = {
+            watch = function(_cmd, _cb) env_watches = env_watches + 1; return true end,
+            exec_async = function(_cmd, cb) env_asyncs = env_asyncs + 1; if cb then cb("Volume: 77%\n---MUTE---\nMute: no") end; return true end,
+            exec = function() return "" end,
+            now = function() return 1000 end,
+            BTN_MIDDLE = 0x112,
+        },
+    }, { __index = _G })
+    local chunk = assert(loadfile(root .. "modules/audio.lua", "t", widget_env))
+    local isolated_audio = chunk()
+    isolated_audio.init({})
+    check(env_watches == 1 and env_asyncs == 1 and isolated_audio.text({}) == "vol 77%",
+          "regression/_pactl: binds widget-local panel env (watches=%d asyncs=%d text=%s)",
+          env_watches, env_asyncs, tostring(isolated_audio.text({})))
+
+    -- 6. Fallback when panel.exec_async is absent (sync exec fallback) + 30s stale refresh.
+    local fake_now = 1000
+    local sync_count = 0
+    local sync_env = setmetatable({
+        panel = {
+            exec = function(_cmd)
+                sync_count = sync_count + 1
+                return "Volume: front-left: 64%\n---MUTE---\nMute: no"
+            end,
+            now = function() return fake_now end,
+            BTN_MIDDLE = 0x112,
+        },
+    }, { __index = _G })
+    local sync_audio = assert(loadfile(root .. "modules/audio.lua", "t", sync_env))()
+    check(sync_audio.text({}) == "vol 64%" and sync_count == 1,
+          "regression/_pactl: sync fallback populates cache on first text() (count=%d)",
+          sync_count)
+    check(sync_audio.icon({ show_icon = true }) == "volume" and sync_count == 1,
+          "regression/_pactl: sync fallback M.icon triggers 0 extra forks (count=%d)",
+          sync_count)
+    fake_now = 1000 + 30000
+    check(sync_audio.text({}) == "vol 64%" and sync_count == 2,
+          "regression/_pactl: 30s stale fallback tick refreshes once (count=%d)",
+          sync_count)
+    check(sync_audio.text({}) == "vol 64%" and sync_count == 2,
+          "regression/_pactl: immediate post-refresh M.text triggers 0 extra forks (count=%d)",
+          sync_count)
 end
 
 -- --------------------------------------------------------------------

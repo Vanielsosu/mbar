@@ -28,48 +28,146 @@ void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h,
     cairo_close_path(cr);
 }
 
-bool parse_color(const char *str, double *r, double *g, double *b, double *a) {
-    if (!str) return false;
-    /* GTK/Qt palette support: "@token" and known mbar default colours are
-     * remapped onto the desktop theme before parsing. */
-    str = theme_color(str);
+/* ------------------------------------------------------------------ */
+/* Colour parsing with O(1) generation-tagged Rgba cache              */
+/* ------------------------------------------------------------------ */
+
+#define COLOR_CACHE_SIZE    256u
+#define COLOR_CACHE_MASK    (COLOR_CACHE_SIZE - 1u)
+#define COLOR_CACHE_KEY_MAX 32u
+
+typedef struct {
+    char key[COLOR_CACHE_KEY_MAX];
+    Rgba rgba;
+    uint8_t key_len;
+    bool valid;
+    bool occupied;
+} ColorCacheEntry;
+
+static struct {
+    uint64_t gen;
+    uint32_t count;
+    ColorCacheEntry entries[COLOR_CACHE_SIZE];
+} g_color_cache;
+
+static inline int render_hex_nibble(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool parse_hex_rgba(const char *str, Rgba *out) {
     const char *s = str;
     while (*s && isspace((unsigned char)*s)) s++;
     if (*s == '#') s++;
     else if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
     else return false;
+
     size_t len = strlen(s);
     while (len > 0 && isspace((unsigned char)s[len - 1])) len--;
-    unsigned int v[8];
+
+    unsigned v[4] = { 0, 0, 0, 255 };
     if (len == 3 || len == 4) {
         for (size_t i = 0; i < len; i++) {
-            if (!isxdigit((unsigned char)s[i])) return false;
-            int d = isdigit((unsigned char)s[i]) ? s[i] - '0'
-                        : tolower((unsigned char)s[i]) - 'a' + 10;
+            int d = render_hex_nibble((unsigned char)s[i]);
+            if (d < 0) return false;
             v[i] = (unsigned)(d * 17);
         }
     } else if (len == 6 || len == 8) {
         for (size_t i = 0; i < len; i += 2) {
-            if (!isxdigit((unsigned char)s[i]) ||
-                !isxdigit((unsigned char)s[i + 1])) return false;
-            char tmp[3] = { s[i], s[i + 1], 0 };
-            v[i / 2] = (unsigned)strtoul(tmp, NULL, 16);
+            int hi = render_hex_nibble((unsigned char)s[i]);
+            int lo = render_hex_nibble((unsigned char)s[i + 1]);
+            if (hi < 0 || lo < 0) return false;
+            v[i / 2] = (unsigned)((hi << 4) | lo);
         }
     } else {
         return false;
     }
-    *r = v[0] / 255.0;
-    *g = v[1] / 255.0;
-    *b = v[2] / 255.0;
-    *a = (len == 4 || len == 8) ? v[3] / 255.0 : 1.0;
+
+    out->r = v[0] / 255.0;
+    out->g = v[1] / 255.0;
+    out->b = v[2] / 255.0;
+    out->a = (len == 4 || len == 8) ? (v[3] / 255.0) : 1.0;
+    return true;
+}
+
+bool parse_color_rgba(const char *str, Rgba *out) {
+    if (!str || !str[0] || !out) return false;
+
+    uint64_t gen = theme_generation();
+    if (g_color_cache.gen != gen) {
+        memset(g_color_cache.entries, 0, sizeof(g_color_cache.entries));
+        g_color_cache.count = 0;
+        g_color_cache.gen = gen;
+    }
+
+    uint32_t hash = 2166136261u;
+    size_t len = 0;
+    while (str[len] && len < COLOR_CACHE_KEY_MAX - 1u) {
+        hash ^= (unsigned char)str[len];
+        hash *= 16777619u;
+        len++;
+    }
+
+    if (str[len] == '\0') {
+        uint32_t idx = hash & COLOR_CACHE_MASK;
+        for (uint32_t probe = 0; probe < COLOR_CACHE_SIZE; probe++) {
+            ColorCacheEntry *e = &g_color_cache.entries[idx];
+            if (!e->occupied) {
+                Rgba parsed = { 0 };
+                bool ok = theme_resolve_rgba(str, &parsed) ||
+                          parse_hex_rgba(str, &parsed);
+                if (g_color_cache.count >= (COLOR_CACHE_SIZE * 3u) / 4u) {
+                    memset(g_color_cache.entries, 0,
+                           sizeof(g_color_cache.entries));
+                    g_color_cache.count = 0;
+                    e = &g_color_cache.entries[hash & COLOR_CACHE_MASK];
+                }
+                memcpy(e->key, str, len + 1);
+                e->key_len = (uint8_t)len;
+                e->rgba = parsed;
+                e->valid = ok;
+                e->occupied = true;
+                g_color_cache.count++;
+                if (ok) *out = parsed;
+                return ok;
+            }
+            if (e->key_len == len && memcmp(e->key, str, len) == 0) {
+                if (e->valid) *out = e->rgba;
+                return e->valid;
+            }
+            idx = (idx + 1u) & COLOR_CACHE_MASK;
+        }
+    }
+
+    Rgba parsed = { 0 };
+    bool ok = theme_resolve_rgba(str, &parsed) ||
+              parse_hex_rgba(str, &parsed);
+    if (ok) *out = parsed;
+    return ok;
+}
+
+bool parse_color(const char *str, double *r, double *g, double *b, double *a) {
+    Rgba c;
+    if (!parse_color_rgba(str, &c)) return false;
+    if (r) *r = c.r;
+    if (g) *g = c.g;
+    if (b) *b = c.b;
+    if (a) *a = c.a;
     return true;
 }
 
 bool parse_color_bg(const char *str, int bg_opacity,
                     double *r, double *g, double *b, double *a) {
-    if (!parse_color(str, r, g, b, a)) return false;
-    if (bg_opacity >= 0 && *a > 0.0)
-        *a = opacity_to_alpha(bg_opacity);
+    Rgba c;
+    if (!parse_color_rgba(str, &c)) return false;
+    if (bg_opacity >= 0 && c.a > 0.0)
+        c.a = opacity_to_alpha(bg_opacity);
+    if (r) *r = c.r;
+    if (g) *g = c.g;
+    if (b) *b = c.b;
+    if (a) *a = c.a;
     return true;
 }
 
@@ -101,9 +199,9 @@ void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
                                                  : PANGO_ELLIPSIZE_NONE);
     pango_layout_set_width(layout, max_w > 0 ? max_w * PANGO_SCALE : -1);
 
-    double r, g, b, a;
-    if (parse_color(color, &r, &g, &b, &a))
-        cairo_set_source_rgba(cr, r, g, b, a);
+    Rgba c;
+    if (parse_color_rgba(color, &c))
+        cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
     else
         cairo_set_source_rgba(cr, 0.85, 0.85, 0.85, 1.0);
 

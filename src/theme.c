@@ -18,78 +18,188 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "render.h"
-
 #define MAP_MAX 160
 #define TH_NAME_MAX 96
 #define TH_VAL_MAX 12
 
+typedef enum {
+    THEME_SLOT_BG = 0,
+    THEME_SLOT_FG,
+    THEME_SLOT_BASE,
+    THEME_SLOT_SEL_BG,
+    THEME_SLOT_SEL_FG,
+    THEME_SLOT_BORDER,
+    THEME_SLOT_MUTED,
+    THEME_SLOT_BG_230,
+    THEME_SLOT_BG_245,
+    THEME_SLOT_MIX_BG_FG_10,
+    THEME_SLOT_COUNT
+} ThemeSlot;
+
+typedef struct {
+    uint8_t r, g, b, a;
+} Rgba8;
+
 typedef struct {
     char name[TH_NAME_MAX];
-    char val[TH_VAL_MAX];
+    Rgba8 val;
 } PaletteEntry;
+
+typedef struct {
+    const char *key;
+    ThemeSlot slot;
+} SlotMapEntry;
+
+static const SlotMapEntry TOKEN_MAP[] = {
+    { "bg",     THEME_SLOT_BG },
+    { "fg",     THEME_SLOT_FG },
+    { "base",   THEME_SLOT_BASE },
+    { "sel",    THEME_SLOT_SEL_BG },
+    { "accent", THEME_SLOT_SEL_BG },
+    { "sel_bg", THEME_SLOT_SEL_BG },
+    { "sel_fg", THEME_SLOT_SEL_FG },
+    { "border", THEME_SLOT_BORDER },
+    { "muted",  THEME_SLOT_MUTED },
+};
+
+static const SlotMapEntry LEGACY_HEX_MAP[] = {
+    { "#201b14e6", THEME_SLOT_BG_230 },
+    { "#201b14f2", THEME_SLOT_BG_230 },
+    { "#201b14f5", THEME_SLOT_BG_245 },
+    { "#1d1a16f5", THEME_SLOT_BG_245 },
+    { "#201b14",   THEME_SLOT_BG },
+    { "#1d1a16",   THEME_SLOT_BG },
+    { "#ffffff",   THEME_SLOT_FG },
+    { "#e0e0e0",   THEME_SLOT_FG },
+    { "#d4d4d4",   THEME_SLOT_FG },
+    { "#fcfcfc",   THEME_SLOT_FG },
+    { "#a0a0a0",   THEME_SLOT_MUTED },
+    { "#9a9a9a",   THEME_SLOT_MUTED },
+    { "#808080",   THEME_SLOT_MUTED },
+    { "#6b6b6b",   THEME_SLOT_MUTED },
+    { "#6a6a6a",   THEME_SLOT_MUTED },
+    { "#686a6c",   THEME_SLOT_MUTED },
+    { "#3a3a3aff", THEME_SLOT_MIX_BG_FG_10 },
+    { "#4a4a4aff", THEME_SLOT_SEL_BG },
+    { "#83e0f2",   THEME_SLOT_SEL_BG },
+    { "#333333",   THEME_SLOT_BORDER },
+    { "#333333ff", THEME_SLOT_BORDER },
+    { "#4c4e51",   THEME_SLOT_BORDER },
+};
+
+/* Sensible built-in mbar defaults used for @tokens when theme = "none". */
+static const char *const DEFAULT_HEX[THEME_SLOT_COUNT] = {
+    [THEME_SLOT_BG]           = "#201b14e6",
+    [THEME_SLOT_FG]           = "#ffffff",
+    [THEME_SLOT_BASE]         = "#1d1a16f5",
+    [THEME_SLOT_SEL_BG]       = "#83e0f2",
+    [THEME_SLOT_SEL_FG]       = "#201b14",
+    [THEME_SLOT_BORDER]       = "#333333",
+    [THEME_SLOT_MUTED]        = "#a0a0a0",
+    [THEME_SLOT_BG_230]       = "#201b14e6",
+    [THEME_SLOT_BG_245]       = "#201b14f5",
+    [THEME_SLOT_MIX_BG_FG_10] = "#36312be6",
+};
+
+static const Rgba DEFAULT_RGBA[THEME_SLOT_COUNT] = {
+    [THEME_SLOT_BG]           = { 0x20 / 255.0, 0x1b / 255.0, 0x14 / 255.0, 0xe6 / 255.0 },
+    [THEME_SLOT_FG]           = { 1.0,          1.0,          1.0,          1.0          },
+    [THEME_SLOT_BASE]         = { 0x1d / 255.0, 0x1a / 255.0, 0x16 / 255.0, 0xf5 / 255.0 },
+    [THEME_SLOT_SEL_BG]       = { 0x83 / 255.0, 0xe0 / 255.0, 0xf2 / 255.0, 1.0          },
+    [THEME_SLOT_SEL_FG]       = { 0x20 / 255.0, 0x1b / 255.0, 0x14 / 255.0, 1.0          },
+    [THEME_SLOT_BORDER]       = { 0x33 / 255.0, 0x33 / 255.0, 0x33 / 255.0, 1.0          },
+    [THEME_SLOT_MUTED]        = { 0xa0 / 255.0, 0xa0 / 255.0, 0xa0 / 255.0, 1.0          },
+    [THEME_SLOT_BG_230]       = { 0x20 / 255.0, 0x1b / 255.0, 0x14 / 255.0, 230.0 / 255.0 },
+    [THEME_SLOT_BG_245]       = { 0x20 / 255.0, 0x1b / 255.0, 0x14 / 255.0, 245.0 / 255.0 },
+    [THEME_SLOT_MIX_BG_FG_10] = { 0x36 / 255.0, 0x31 / 255.0, 0x2b / 255.0, 0xe6 / 255.0 },
+};
 
 static struct {
     bool active;
     char source[8];
-    char bg[TH_VAL_MAX];
-    char fg[TH_VAL_MAX];
-    char base[TH_VAL_MAX];
-    char sel_bg[TH_VAL_MAX];
-    char sel_fg[TH_VAL_MAX];
-    char border[TH_VAL_MAX];
-    char muted[TH_VAL_MAX];
+    bool has_raw[THEME_SLOT_COUNT];
+    Rgba8 raw[THEME_SLOT_COUNT];
+    Rgba rgba[THEME_SLOT_COUNT];
+    char hex[THEME_SLOT_COUNT][TH_VAL_MAX];
     PaletteEntry map[MAP_MAX];
     int n;
 } P;
+
+static uint64_t g_theme_gen = 1;
 
 /* ------------------------------------------------------------------ */
 /* Small colour helpers                                               */
 /* ------------------------------------------------------------------ */
 
-static bool parse_rgb(const char *s, int *r, int *g, int *b, int *a) {
-    if (!s) return false;
+static inline int hex_nibble(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static inline uint8_t clamp_u8(int v) {
+    if (v < 0) return 0;
+    if (v > 255) return 255;
+    return (uint8_t)v;
+}
+
+static inline Rgba rgba8_to_rgba(Rgba8 c) {
+    return (Rgba){
+        .r = c.r / 255.0,
+        .g = c.g / 255.0,
+        .b = c.b / 255.0,
+        .a = c.a / 255.0,
+    };
+}
+
+static bool parse_rgb(const char *s, Rgba8 *out) {
+    if (!s || !out) return false;
     while (*s && isspace((unsigned char)*s)) s++;
     if (*s == '#') {
         s++;
         size_t len = strcspn(s, " ;\t\r\n");
-        unsigned v[8] = { 0 };
-        int n = 0;
+        unsigned v[4] = { 0, 0, 0, 255 };
         if (len == 3 || len == 4) {
             for (size_t i = 0; i < len; i++) {
-                if (!isxdigit((unsigned char)s[i])) return false;
-                int d = isdigit((unsigned char)s[i]) ? s[i] - '0'
-                          : tolower((unsigned char)s[i]) - 'a' + 10;
-                v[n++] = (unsigned)(d * 17);
+                int d = hex_nibble((unsigned char)s[i]);
+                if (d < 0) return false;
+                v[i] = (unsigned)(d * 17);
             }
         } else if (len == 6 || len == 8) {
-            for (size_t i = 0; i + 1 < len; i += 2) {
-                if (!isxdigit((unsigned char)s[i]) ||
-                    !isxdigit((unsigned char)s[i + 1])) return false;
-                char tmp[3] = { s[i], s[i + 1], 0 };
-                v[n++] = (unsigned)strtoul(tmp, NULL, 16);
+            for (size_t i = 0; i < len; i += 2) {
+                int hi = hex_nibble((unsigned char)s[i]);
+                int lo = hex_nibble((unsigned char)s[i + 1]);
+                if (hi < 0 || lo < 0) return false;
+                v[i / 2] = (unsigned)((hi << 4) | lo);
             }
         } else {
             return false;
         }
-        *r = (int)v[0];
-        *g = (int)(n > 1 ? v[1] : v[0]);
-        *b = (int)(n > 2 ? v[2] : v[0]);
-        *a = (int)(n > 3 ? v[3] : 255);
+        out->r = (uint8_t)v[0];
+        out->g = (uint8_t)v[1];
+        out->b = (uint8_t)v[2];
+        out->a = (uint8_t)v[3];
         return true;
     }
     if (!strncmp(s, "rgb", 3)) {
-        int rr = 0, gg = 0, bb = 0, aa = 255;
+        int rr = 0, gg = 0, bb = 0;
         double af = 1.0;
         if (sscanf(s, "rgba(%d,%d,%d,%lf", &rr, &gg, &bb, &af) == 4) {
             if (af <= 1.0) af *= 255.0;
             if (af < 0.0) af = 0.0;
             if (af > 255.0) af = 255.0;
-            *r = rr; *g = gg; *b = bb; *a = (int)(af + 0.5);
+            out->r = clamp_u8(rr);
+            out->g = clamp_u8(gg);
+            out->b = clamp_u8(bb);
+            out->a = clamp_u8((int)(af + 0.5));
             return true;
         }
         if (sscanf(s, "rgb(%d,%d,%d", &rr, &gg, &bb) == 3) {
-            *r = rr; *g = gg; *b = bb; *a = aa;
+            out->r = clamp_u8(rr);
+            out->g = clamp_u8(gg);
+            out->b = clamp_u8(bb);
+            out->a = 255;
             return true;
         }
         return false;
@@ -98,94 +208,77 @@ static bool parse_rgb(const char *s, int *r, int *g, int *b, int *a) {
     {
         int rr = 0, gg = 0, bb = 0, aa = 255;
         if (sscanf(s, "%d,%d,%d,%d", &rr, &gg, &bb, &aa) >= 3) {
-            *r = rr; *g = gg; *b = bb; *a = aa;
+            out->r = clamp_u8(rr);
+            out->g = clamp_u8(gg);
+            out->b = clamp_u8(bb);
+            out->a = clamp_u8(aa);
             return true;
         }
     }
     return false;
 }
 
-static void fmt_hex(char *out, size_t len, int r, int g, int b, int a) {
-    if (r < 0) r = 0;
-    if (r > 255) r = 255;
-    if (g < 0) g = 0;
-    if (g > 255) g = 255;
-    if (b < 0) b = 0;
-    if (b > 255) b = 255;
-    if (a < 0) a = 0;
-    if (a > 255) a = 255;
-    if (a == 255)
-        snprintf(out, len, "#%02x%02x%02x", r, g, b);
+static void fmt_hex(char *out, size_t len, Rgba8 c) {
+    if (c.a == 255)
+        snprintf(out, len, "#%02x%02x%02x", c.r, c.g, c.b);
     else
-        snprintf(out, len, "#%02x%02x%02x%02x", r, g, b, a);
+        snprintf(out, len, "#%02x%02x%02x%02x", c.r, c.g, c.b, c.a);
 }
 
-/* Blend two #rrggbb colours: t=0 -> a, t=1 -> b. Keeps a's alpha. */
-static void mix_hex(char *out, size_t len, const char *ac, const char *bc,
-                    double t) {
-    int ar, ag, ab, aa, br, bg, bb, ba;
-    if (!parse_rgb(ac, &ar, &ag, &ab, &aa) ||
-        !parse_rgb(bc, &br, &bg, &bb, &ba)) {
-        snprintf(out, len, "%s", ac);
-        return;
-    }
-    if (t < 0) t = 0;
-    if (t > 1) t = 1;
-    fmt_hex(out, len,
-            (int)(ar + (br - ar) * t),
-            (int)(ag + (bg - ag) * t),
-            (int)(ab + (bb - ab) * t), aa);
-}
-
-static void set_alpha(char *out, size_t len, const char *hex, int alpha) {
-    int r, g, b, a;
-    if (!parse_rgb(hex, &r, &g, &b, &a)) {
-        snprintf(out, len, "%s", hex);
-        return;
-    }
-    fmt_hex(out, len, r, g, b, alpha);
+/* Blend two colours: t=0 -> a, t=1 -> b. Keeps a's alpha. */
+static Rgba8 mix_rgba8(Rgba8 a, Rgba8 b, double t) {
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    return (Rgba8){
+        .r = clamp_u8((int)((int)a.r + ((int)b.r - (int)a.r) * t)),
+        .g = clamp_u8((int)((int)a.g + ((int)b.g - (int)a.g) * t)),
+        .b = clamp_u8((int)((int)a.b + ((int)b.b - (int)a.b) * t)),
+        .a = a.a,
+    };
 }
 
 /* ------------------------------------------------------------------ */
 /* Palette map                                                        */
 /* ------------------------------------------------------------------ */
 
-static void map_add(const char *name, int len, const char *val) {
+static void map_add(const char *name, int len, Rgba8 val) {
     if (P.n >= MAP_MAX || len <= 0 || len >= TH_NAME_MAX) return;
     for (int i = 0; i < P.n; i++)
         if (!strncmp(P.map[i].name, name, (size_t)len) &&
             P.map[i].name[len] == '\0')
             return; /* already defined (first definition wins) */
     snprintf(P.map[P.n].name, TH_NAME_MAX, "%.*s", len, name);
-    snprintf(P.map[P.n].val, TH_VAL_MAX, "%s", val);
+    P.map[P.n].val = val;
     P.n++;
 }
 
 /* Find the colour for a token prefix, e.g. "theme_bg_color"; the bare name
  * wins over suffixed variants (Breeze defines theme_bg_color_breeze). */
-static const char *map_find(const char *prefix) {
+static const Rgba8 *map_find(const char *prefix) {
     size_t plen = strlen(prefix);
-    const char *best = NULL;
+    const Rgba8 *best = NULL;
     size_t best_len = 0;
     for (int i = 0; i < P.n; i++) {
         if (strncmp(P.map[i].name, prefix, plen) != 0) continue;
         size_t nlen = strlen(P.map[i].name);
-        if (nlen == plen) return P.map[i].val;
+        if (nlen == plen) return &P.map[i].val;
         if (!best || nlen < best_len) {
-            best = P.map[i].val;
+            best = &P.map[i].val;
             best_len = nlen;
         }
     }
     return best;
 }
 
-static const char *find_any(const char *const *prefixes, int n,
-                            const char *fallback) {
+static bool find_any(const char *const *prefixes, int n, Rgba8 *out) {
     for (int i = 0; i < n; i++) {
-        const char *v = map_find(prefixes[i]);
-        if (v && v[0]) return v;
+        const Rgba8 *v = map_find(prefixes[i]);
+        if (v) {
+            *out = *v;
+            return true;
+        }
     }
-    return fallback;
+    return false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -213,12 +306,9 @@ static void parse_css_file(const char *path) {
             p++;
         }
         val[vo] = '\0';
-        int r, g, b, a;
-        if (nlen > 0 && vo > 0 && parse_rgb(val, &r, &g, &b, &a)) {
-            char hex[TH_VAL_MAX];
-            fmt_hex(hex, sizeof(hex), r, g, b, a);
-            map_add(name, nlen, hex);
-        }
+        Rgba8 c;
+        if (nlen > 0 && vo > 0 && parse_rgb(val, &c))
+            map_add(name, nlen, c);
     }
     fclose(f);
 }
@@ -290,18 +380,20 @@ static void load_gtk(void) {
 }
 
 /* kdeglobals: [Colors:Window] BackgroundNormal=35,38,41 etc. */
-static void load_qt(void) {
+static bool load_qt(void) {
     const char *home = getenv("HOME");
     if (!home) home = "";
     char path[512];
     snprintf(path, sizeof(path), "%s/.config/kdeglobals", home);
     FILE *f = fopen(path, "r");
-    if (!f) return;
+    if (!f) return false;
     char section[96] = "";
     char line[512];
-    char win_bg[TH_VAL_MAX] = "", win_fg[TH_VAL_MAX] = "";
-    char sel_bg[TH_VAL_MAX] = "", sel_fg[TH_VAL_MAX] = "";
-    char view_bg[TH_VAL_MAX] = "", btn_bg[TH_VAL_MAX] = "";
+    Rgba8 win_bg = {0}, win_fg = {0}, sel_bg = {0}, sel_fg = {0};
+    Rgba8 view_bg = {0}, btn_bg = {0};
+    bool has_win_bg = false, has_win_fg = false;
+    bool has_sel_bg = false, has_sel_fg = false;
+    bool has_view_bg = false, has_btn_bg = false;
     while (fgets(line, sizeof(line), f)) {
         char *p = line;
         while (*p && isspace((unsigned char)*p)) p++;
@@ -321,29 +413,46 @@ static void load_qt(void) {
         while (e > v && isspace((unsigned char)e[-1])) e--;
         char val[64];
         snprintf(val, sizeof(val), "%.*s", (int)(e - v), v);
-        int r, g, b, a;
-        if (!parse_rgb(val, &r, &g, &b, &a)) continue;
-        char hex[TH_VAL_MAX];
-        fmt_hex(hex, sizeof(hex), r, g, b, a);
+        Rgba8 c;
+        if (!parse_rgb(val, &c)) continue;
         if (!strcmp(section, "Colors:Window")) {
-            if (!strcmp(key, "BackgroundNormal")) snprintf(win_bg, sizeof(win_bg), "%s", hex);
-            else if (!strcmp(key, "ForegroundNormal")) snprintf(win_fg, sizeof(win_fg), "%s", hex);
+            if (!strcmp(key, "BackgroundNormal")) { win_bg = c; has_win_bg = true; }
+            else if (!strcmp(key, "ForegroundNormal")) { win_fg = c; has_win_fg = true; }
         } else if (!strcmp(section, "Colors:Selection")) {
-            if (!strcmp(key, "BackgroundNormal")) snprintf(sel_bg, sizeof(sel_bg), "%s", hex);
-            else if (!strcmp(key, "ForegroundNormal")) snprintf(sel_fg, sizeof(sel_fg), "%s", hex);
+            if (!strcmp(key, "BackgroundNormal")) { sel_bg = c; has_sel_bg = true; }
+            else if (!strcmp(key, "ForegroundNormal")) { sel_fg = c; has_sel_fg = true; }
         } else if (!strcmp(section, "Colors:View")) {
-            if (!strcmp(key, "BackgroundNormal")) snprintf(view_bg, sizeof(view_bg), "%s", hex);
+            if (!strcmp(key, "BackgroundNormal")) { view_bg = c; has_view_bg = true; }
         } else if (!strcmp(section, "Colors:Button")) {
-            if (!strcmp(key, "BackgroundNormal")) snprintf(btn_bg, sizeof(btn_bg), "%s", hex);
+            if (!strcmp(key, "BackgroundNormal")) { btn_bg = c; has_btn_bg = true; }
         }
     }
     fclose(f);
-    if (win_bg[0]) snprintf(P.bg, sizeof(P.bg), "%s", win_bg);
-    if (win_fg[0]) snprintf(P.fg, sizeof(P.fg), "%s", win_fg);
-    if (view_bg[0]) snprintf(P.base, sizeof(P.base), "%s", view_bg);
-    else if (btn_bg[0]) snprintf(P.base, sizeof(P.base), "%s", btn_bg);
-    if (sel_bg[0]) snprintf(P.sel_bg, sizeof(P.sel_bg), "%s", sel_bg);
-    if (sel_fg[0]) snprintf(P.sel_fg, sizeof(P.sel_fg), "%s", sel_fg);
+    if (has_win_bg) {
+        P.raw[THEME_SLOT_BG] = win_bg;
+        P.has_raw[THEME_SLOT_BG] = true;
+    }
+    if (has_win_fg) {
+        P.raw[THEME_SLOT_FG] = win_fg;
+        P.has_raw[THEME_SLOT_FG] = true;
+    }
+    if (has_view_bg) {
+        P.raw[THEME_SLOT_BASE] = view_bg;
+        P.has_raw[THEME_SLOT_BASE] = true;
+    } else if (has_btn_bg) {
+        P.raw[THEME_SLOT_BASE] = btn_bg;
+        P.has_raw[THEME_SLOT_BASE] = true;
+    }
+    if (has_sel_bg) {
+        P.raw[THEME_SLOT_SEL_BG] = sel_bg;
+        P.has_raw[THEME_SLOT_SEL_BG] = true;
+    }
+    if (has_sel_fg) {
+        P.raw[THEME_SLOT_SEL_FG] = sel_fg;
+        P.has_raw[THEME_SLOT_SEL_FG] = true;
+    }
+    return has_win_bg || has_win_fg || has_view_bg || has_btn_bg ||
+           has_sel_bg || has_sel_fg;
 }
 
 /* ------------------------------------------------------------------ */
@@ -352,17 +461,40 @@ static void load_qt(void) {
 
 static void finish_palette(const char *source) {
     snprintf(P.source, sizeof(P.source), "%s", source);
-    if (!P.bg[0]) snprintf(P.bg, sizeof(P.bg), "#202326");
-    if (!P.fg[0]) snprintf(P.fg, sizeof(P.fg), "#fcfcfc");
-    if (!P.base[0]) snprintf(P.base, sizeof(P.base), "%s", P.bg);
-    if (!P.sel_bg[0]) snprintf(P.sel_bg, sizeof(P.sel_bg), "#3daee9");
-    if (!P.sel_fg[0]) snprintf(P.sel_fg, sizeof(P.sel_fg), "%s", P.fg);
-    if (!P.border[0]) mix_hex(P.border, sizeof(P.border), P.bg, P.fg, 0.18);
-    if (!P.muted[0]) mix_hex(P.muted, sizeof(P.muted), P.fg, P.bg, 0.42);
+    if (!P.has_raw[THEME_SLOT_BG])
+        P.raw[THEME_SLOT_BG] = (Rgba8){ 0x20, 0x23, 0x26, 0xff };
+    if (!P.has_raw[THEME_SLOT_FG])
+        P.raw[THEME_SLOT_FG] = (Rgba8){ 0xfc, 0xfc, 0xfc, 0xff };
+    if (!P.has_raw[THEME_SLOT_BASE])
+        P.raw[THEME_SLOT_BASE] = P.raw[THEME_SLOT_BG];
+    if (!P.has_raw[THEME_SLOT_SEL_BG])
+        P.raw[THEME_SLOT_SEL_BG] = (Rgba8){ 0x3d, 0xae, 0xe9, 0xff };
+    if (!P.has_raw[THEME_SLOT_SEL_FG])
+        P.raw[THEME_SLOT_SEL_FG] = P.raw[THEME_SLOT_FG];
+    if (!P.has_raw[THEME_SLOT_BORDER])
+        P.raw[THEME_SLOT_BORDER] = mix_rgba8(P.raw[THEME_SLOT_BG],
+                                             P.raw[THEME_SLOT_FG], 0.18);
+    if (!P.has_raw[THEME_SLOT_MUTED])
+        P.raw[THEME_SLOT_MUTED] = mix_rgba8(P.raw[THEME_SLOT_FG],
+                                            P.raw[THEME_SLOT_BG], 0.42);
+
+    /* Derived legacy-default slots computed once at load time. */
+    P.raw[THEME_SLOT_BG_230] = P.raw[THEME_SLOT_BG];
+    P.raw[THEME_SLOT_BG_230].a = 230;
+    P.raw[THEME_SLOT_BG_245] = P.raw[THEME_SLOT_BG];
+    P.raw[THEME_SLOT_BG_245].a = 245;
+    P.raw[THEME_SLOT_MIX_BG_FG_10] = mix_rgba8(P.raw[THEME_SLOT_BG],
+                                               P.raw[THEME_SLOT_FG], 0.10);
+
+    for (int i = 0; i < THEME_SLOT_COUNT; i++) {
+        P.rgba[i] = rgba8_to_rgba(P.raw[i]);
+        fmt_hex(P.hex[i], sizeof(P.hex[i]), P.raw[i]);
+    }
     P.active = true;
 }
 
 void theme_load(const char *source) {
+    g_theme_gen++;
     memset(&P, 0, sizeof(P));
     if (!source || !strcmp(source, "none") || !source[0]) return;
 
@@ -370,13 +502,14 @@ void theme_load(const char *source) {
     bool want_qt = !strcmp(source, "qt");
     bool auto_mode = !strcmp(source, "auto");
 
+    bool qt_loaded = false;
     if (want_gtk || auto_mode) load_gtk();
     if (want_qt || (auto_mode && P.n == 0)) {
         /* Qt palette as a fallback for auto, or as the requested source. */
         const char *home = getenv("HOME");
         char cfg[512];
         snprintf(cfg, sizeof(cfg), "%s/.config/kdeglobals", home ? home : "");
-        if (want_qt || file_exists(cfg)) load_qt();
+        if (want_qt || file_exists(cfg)) qt_loaded = load_qt();
     }
 
     if (want_qt) {
@@ -396,15 +529,25 @@ void theme_load(const char *source) {
         const char *borders[] = { "borders", "border_color" };
         const char *muteds[] = { "insensitive_fg_color",
                                  "theme_unfocused_fg_color" };
-        const char *v;
-        if ((v = find_any(bgs, 3, NULL))) snprintf(P.bg, sizeof(P.bg), "%s", v);
-        if ((v = find_any(fgs, 3, NULL))) snprintf(P.fg, sizeof(P.fg), "%s", v);
-        if ((v = find_any(sels, 3, NULL))) snprintf(P.sel_bg, sizeof(P.sel_bg), "%s", v);
-        if ((v = find_any(selfs, 2, NULL))) snprintf(P.sel_fg, sizeof(P.sel_fg), "%s", v);
-        if ((v = find_any(bases, 2, NULL))) snprintf(P.base, sizeof(P.base), "%s", v);
-        if ((v = find_any(borders, 2, NULL))) snprintf(P.border, sizeof(P.border), "%s", v);
-        if ((v = find_any(muteds, 2, NULL))) snprintf(P.muted, sizeof(P.muted), "%s", v);
+        if (find_any(bgs, 3, &P.raw[THEME_SLOT_BG]))
+            P.has_raw[THEME_SLOT_BG] = true;
+        if (find_any(fgs, 3, &P.raw[THEME_SLOT_FG]))
+            P.has_raw[THEME_SLOT_FG] = true;
+        if (find_any(sels, 3, &P.raw[THEME_SLOT_SEL_BG]))
+            P.has_raw[THEME_SLOT_SEL_BG] = true;
+        if (find_any(selfs, 2, &P.raw[THEME_SLOT_SEL_FG]))
+            P.has_raw[THEME_SLOT_SEL_FG] = true;
+        if (find_any(bases, 2, &P.raw[THEME_SLOT_BASE]))
+            P.has_raw[THEME_SLOT_BASE] = true;
+        if (find_any(borders, 2, &P.raw[THEME_SLOT_BORDER]))
+            P.has_raw[THEME_SLOT_BORDER] = true;
+        if (find_any(muteds, 2, &P.raw[THEME_SLOT_MUTED]))
+            P.has_raw[THEME_SLOT_MUTED] = true;
         finish_palette(want_gtk ? "gtk" : "auto");
+        return;
+    }
+    if (auto_mode && qt_loaded) {
+        finish_palette("qt");
         return;
     }
     if (auto_mode) {
@@ -419,49 +562,41 @@ bool theme_active(void) { return P.active; }
 
 const char *theme_source(void) { return P.active ? P.source : "none"; }
 
-/* Map mbar's built-in defaults onto the palette. Custom config colours are
- * returned untouched. */
-static char mapped[TH_VAL_MAX];
+uint64_t theme_generation(void) { return g_theme_gen; }
 
-const char *theme_color(const char *in) {
-    if (!in || !P.active) return in;
+static int theme_lookup_slot(const char *in) {
+    if (!in || !in[0]) return -1;
     if (in[0] == '@') {
         const char *t = in + 1;
-        if (!strcmp(t, "bg")) return P.bg;
-        if (!strcmp(t, "fg")) return P.fg;
-        if (!strcmp(t, "base")) return P.base;
-        if (!strcmp(t, "sel") || !strcmp(t, "accent") || !strcmp(t, "sel_bg"))
-            return P.sel_bg;
-        if (!strcmp(t, "sel_fg")) return P.sel_fg;
-        if (!strcmp(t, "border")) return P.border;
-        if (!strcmp(t, "muted")) return P.muted;
-        return in;
+        for (size_t i = 0; i < sizeof(TOKEN_MAP) / sizeof(TOKEN_MAP[0]); i++) {
+            if (t[0] == TOKEN_MAP[i].key[0] &&
+                strcmp(t, TOKEN_MAP[i].key) == 0)
+                return (int)TOKEN_MAP[i].slot;
+        }
+        return -1;
     }
-    /* Built-in defaults used across the widgets. */
-    if (!strcmp(in, "#201b14e6") || !strcmp(in, "#201b14f2")) {
-        set_alpha(mapped, sizeof(mapped), P.bg, 230);
-        return mapped;
+    if (!P.active || in[0] != '#') return -1;
+    for (size_t i = 0; i < sizeof(LEGACY_HEX_MAP) / sizeof(LEGACY_HEX_MAP[0]); i++) {
+        if (in[1] == LEGACY_HEX_MAP[i].key[1] &&
+            strcmp(in, LEGACY_HEX_MAP[i].key) == 0)
+            return (int)LEGACY_HEX_MAP[i].slot;
     }
-    if (!strcmp(in, "#201b14f5") || !strcmp(in, "#1d1a16f5")) {
-        set_alpha(mapped, sizeof(mapped), P.bg, 245);
-        return mapped;
-    }
-    if (!strcmp(in, "#201b14") || !strcmp(in, "#1d1a16")) return P.bg;
-    if (!strcmp(in, "#ffffff") || !strcmp(in, "#e0e0e0") ||
-        !strcmp(in, "#d4d4d4") || !strcmp(in, "#fcfcfc"))
-        return P.fg;
-    if (!strcmp(in, "#a0a0a0") || !strcmp(in, "#9a9a9a") ||
-        !strcmp(in, "#808080") || !strcmp(in, "#6b6b6b") ||
-        !strcmp(in, "#6a6a6a") || !strcmp(in, "#686a6c"))
-        return P.muted;
-    if (!strcmp(in, "#3a3a3aff")) {
-        mix_hex(mapped, sizeof(mapped), P.bg, P.fg, 0.10);
-        return mapped;
-    }
-    if (!strcmp(in, "#4a4a4aff")) return P.sel_bg;
-    if (!strcmp(in, "#83e0f2")) return P.sel_bg;
-    if (!strcmp(in, "#333333") || !strcmp(in, "#333333ff") ||
-        !strcmp(in, "#4c4e51"))
-        return P.border;
-    return in;
+    return -1;
+}
+
+bool theme_resolve_rgba(const char *in, Rgba *out) {
+    if (!in || !out) return false;
+    int slot = theme_lookup_slot(in);
+    if (slot < 0) return false;
+    *out = P.active ? P.rgba[slot] : DEFAULT_RGBA[slot];
+    return true;
+}
+
+/* Map mbar's built-in defaults and @tokens onto the palette. Custom config
+ * colours are returned untouched. */
+const char *theme_color(const char *in) {
+    if (!in) return NULL;
+    int slot = theme_lookup_slot(in);
+    if (slot < 0) return in;
+    return P.active ? P.hex[slot] : DEFAULT_HEX[slot];
 }

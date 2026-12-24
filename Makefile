@@ -34,7 +34,8 @@ UI_SRC := src/main.c src/bar.c src/bar_layout.c src/bar_autohide.c \
           src/widgets/taglist.c src/widgets/taskbar.c src/widgets/tray.c \
           src/widgets/clock.c src/widgets/weather.c \
           src/widgets/sysmon.c src/widgets/notifications.c \
-          src/widgets/caffeine.c src/widgets/keyboard.c
+          src/widgets/caffeine.c src/widgets/keyboard.c \
+          src/widgets/keyboard_parse.c
 SRC := $(UI_SRC) $(CORE_SRC) $(GFX_SRC) $(WAYLAND_SRC) $(SERVICES_SRC)
 OBJ := $(SRC:.c=.o)
 UI_OBJ := $(UI_SRC:.c=.o)
@@ -52,7 +53,8 @@ BIN := mbar
 # Unit-test binary: plain assert-style tests, no external framework.
 TESTBIN := tests/test_unit
 TEST_SRC := src/config.c src/core/arena.c src/core/bytebuf.c src/core/statebus.c src/bar_layout.c src/bar_autohide.c \
-            src/icon.c src/platform/mango_ipc.c src/render.c src/theme.c src/log.c
+            src/icon.c src/platform/mango_ipc.c src/render.c src/theme.c src/log.c \
+            src/widgets/keyboard_parse.c
 CORETEST := tests/core_selftest
 BYTETEST := tests/bytebuf_selftest
 

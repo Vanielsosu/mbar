@@ -8,6 +8,8 @@
 #include <cairo/cairo.h>
 #include <pango/pangocairo.h>
 
+#include "theme.h"
+
 #define RENDER_MODE_FILL    0
 #define RENDER_MODE_FIT     1
 #define RENDER_MODE_STRETCH 2
@@ -25,6 +27,7 @@ void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h,
 void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
                int y, int max_w, int line_h, const char *color, bool center);
 bool parse_color(const char *str, double *r, double *g, double *b, double *a);
+bool parse_color_rgba(const char *str, Rgba *out);
 /* Parse a colour string and, when bg_opacity is in 0..100, override any
  * non-zero alpha channel with bg_opacity / 100.0. OPACITY_UNSET (< 0) leaves
  * the colour's own alpha intact; fully transparent colours stay transparent. */

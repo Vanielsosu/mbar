@@ -15,6 +15,7 @@
 #include <dbus/dbus.h>
 
 #include "bar.h"
+#include "capture.h"
 #include "dbus_glue.h"
 #include "icon.h"
 #include "platform/backend.h"
@@ -847,6 +848,7 @@ static void app_cleanup(App *a) {
     compositor_backend_destroy(a->backend);
     a->backend = NULL;
     wayland_destroy(a->wl);
+    capture_set_reactor(NULL);
     if (a->reactor) reactor_destroy(a->reactor);
     if (a->sigfd >= 0) close(a->sigfd);
     free(a->monitors);
@@ -871,6 +873,7 @@ int app_run(ConfigArena *config, const char *config_path) {
         config_arena_destroy(&a.config);
         return 1;
     }
+    capture_set_reactor(a.reactor);
 
     /* Signals are consumed through a signalfd on the same poll loop as all
      * other I/O. Block them here; fork()ed Lua children reset their mask. */

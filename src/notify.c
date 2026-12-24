@@ -8,6 +8,7 @@
 
 #include <dbus/dbus.h>
 
+#include "core/dbus_glue.h"
 #include "icon.h"
 #include "render.h"
 #include "version.h"
@@ -122,8 +123,7 @@ static void emit_closed(Notify *n, int id, uint32_t reason) {
     dbus_uint32_t ureason = (dbus_uint32_t)reason;
     dbus_message_append_args(sig, DBUS_TYPE_UINT32, &uid,
                              DBUS_TYPE_UINT32, &ureason, DBUS_TYPE_INVALID);
-    dbus_connection_send(n->conn, sig, NULL);
-    dbus_message_unref(sig);
+    dbus_send_and_unref(n->conn, sig);
 }
 
 static unsigned clamp_u8(double v, unsigned hi) {
@@ -310,36 +310,23 @@ cairo_surface_t *notify_notification_icon(Notify *n, const Notification *nt) {
 
 static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
     (void)n;
-    if (dbus_message_iter_get_arg_type(iter) != DBUS_TYPE_ARRAY) return false;
-    DBusMessageIter arr;
-    dbus_message_iter_recurse(iter, &arr);
+    DBusMessageIter arr, val;
+    if (!dbus_iter_enter_array(iter, &arr)) return false;
     bool have_image_data = false;
-    while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_DICT_ENTRY) {
-        DBusMessageIter entry, var;
-        dbus_message_iter_recurse(&arr, &entry);
-        const char *key = NULL;
-        if (dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_STRING)
-            dbus_message_iter_get_basic(&entry, &key);
-        if (!key) { dbus_message_iter_next(&arr); continue; }
-        dbus_message_iter_next(&entry);
-        if (dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_VARIANT) {
-            dbus_message_iter_next(&arr);
-            continue;
-        }
-        dbus_message_iter_recurse(&entry, &var);
-        int type = dbus_message_iter_get_arg_type(&var);
-        if (!strcmp(key, "urgency") && type == DBUS_TYPE_BYTE) {
-            unsigned char u = 1;
-            dbus_message_iter_get_basic(&var, &u);
+    const char *key = NULL;
+    while (dbus_iter_next_dict_entry(&arr, &key, &val)) {
+        uint8_t u = 1;
+        const char *p = NULL;
+        DBusMessageIter var;
+        if (!strcmp(key, "urgency") && dbus_iter_get_variant_byte(&val, &u)) {
             nt->urgency = u;
         } else if ((!strcmp(key, "image-path") || !strcmp(key, "image_path")) &&
-                   type == DBUS_TYPE_STRING) {
-            const char *p = NULL;
-            dbus_message_iter_get_basic(&var, &p);
-            if (p) snprintf(nt->icon, sizeof(nt->icon), "%s", p);
+                   dbus_iter_get_variant_str(&val, &p)) {
+            snprintf(nt->icon, sizeof(nt->icon), "%s", p);
         } else if ((!strcmp(key, "image-data") ||
                     (!strcmp(key, "icon_data") && !have_image_data)) &&
-                   type == DBUS_TYPE_STRUCT) {
+                   dbus_iter_unwrap_variant(&val, &var) &&
+                   dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_STRUCT) {
             DBusMessageIter st;
             dbus_message_iter_recurse(&var, &st);
             dbus_int32_t w = 0, h = 0, stride = 0;
@@ -386,7 +373,6 @@ static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
                 dbus_message_iter_next(&st);
             }
         }
-        dbus_message_iter_next(&arr);
     }
     return true;
 }
@@ -399,7 +385,8 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         const char *app = "", *icon = "", *summary = "", *body = "";
         dbus_uint32_t replaces = 0;
         dbus_int32_t expire = -1;
-        DBusMessageIter actions, hints;
+        DBusMessageIter hints_iter;
+        bool have_hints = false;
 
         if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING)
             dbus_message_iter_get_basic(&it, &app);
@@ -416,12 +403,11 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING)
             dbus_message_iter_get_basic(&it, &body);
         dbus_message_iter_next(&it);
-        if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
-            dbus_message_iter_recurse(&it, &actions);
-        }
+        /* arg 5: actions (as), unused */
         dbus_message_iter_next(&it);
         if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
-            dbus_message_iter_recurse(&it, &hints);
+            hints_iter = it;
+            have_hints = true;
         }
         dbus_message_iter_next(&it);
         if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_INT32)
@@ -436,15 +422,8 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         nt.urgency = 1;
         nt.time_ms = render_now_ms();
 
-        DBusMessageIter hit;
-        dbus_message_iter_init(msg, &hit);
-        int argi = 0;
-        while (dbus_message_iter_get_arg_type(&hit) != DBUS_TYPE_INVALID) {
-            if (argi == 6 && dbus_message_iter_get_arg_type(&hit) == DBUS_TYPE_ARRAY)
-                parse_hints(n, &hit, &nt);
-            argi++;
-            dbus_message_iter_next(&hit);
-        }
+        if (have_hints)
+            parse_hints(n, &hints_iter, &nt);
 
         int idx = -1;
         bool replaced = false;
@@ -471,8 +450,7 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         DBusMessage *reply = dbus_message_new_method_return(msg);
         if (reply) {
             dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
-            dbus_connection_send(n->conn, reply, NULL);
-            dbus_message_unref(reply);
+            dbus_send_and_unref(n->conn, reply);
         }
         notify_changed(n);
         return DBUS_HANDLER_RESULT_HANDLED;
@@ -490,11 +468,7 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
                 notify_changed(n);
             }
         }
-        DBusMessage *reply = dbus_message_new_method_return(msg);
-        if (reply) {
-            dbus_connection_send(n->conn, reply, NULL);
-            dbus_message_unref(reply);
-        }
+        dbus_send_empty_reply(n->conn, msg);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -509,8 +483,7 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
             for (int i = 0; i < 4; i++)
                 dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &caps[i]);
             dbus_message_iter_close_container(&it, &arr);
-            dbus_connection_send(n->conn, reply, NULL);
-            dbus_message_unref(reply);
+            dbus_send_and_unref(n->conn, reply);
         }
         return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -527,8 +500,7 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
                                      DBUS_TYPE_STRING, &vendor,
                                      DBUS_TYPE_STRING, &version,
                                      DBUS_TYPE_STRING, &spec, DBUS_TYPE_INVALID);
-            dbus_connection_send(n->conn, reply, NULL);
-            dbus_message_unref(reply);
+            dbus_send_and_unref(n->conn, reply);
         }
         return DBUS_HANDLER_RESULT_HANDLED;
     }

@@ -324,6 +324,7 @@ struct Widget **bar_widgets(Bar *bar, int *count);
 void bar_dropdown_toggle(Bar *bar, Widget *owner);
 void bar_dropdown_open_at(Bar *bar, Widget *owner, int anchor_x);
 void bar_dropdown_close(Bar *bar);
+void bar_dropdown_redraw(Bar *bar);
 bool bar_dropdown_is_open(Bar *bar);
 Widget *bar_dropdown_owner(Bar *bar);
 int bar_dropdown_width(Bar *bar);

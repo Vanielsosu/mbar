@@ -298,6 +298,12 @@ void bar_dd_draw(Bar *bar) {
     wayland_surface_commit(bar->dd.surface, buf);
 }
 
+void bar_dropdown_redraw(Bar *bar) {
+    if (!bar || !bar->dd.open) return;
+    bar->dd.motion_dirty = false;
+    bar_dd_draw(bar);
+}
+
 static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
     if (!bar || !owner) return;
     if (!owner->ops->dropdown_size || !owner->ops->dropdown_draw) return;

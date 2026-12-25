@@ -310,9 +310,12 @@ static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
 
     int w = 0, h = 0;
     owner->ops->dropdown_size(owner, &w, &h);
-    BarDropdownPlace p = bar_dropdown_place(bar->bcfg.position,
-                                            bar->width, bar->height,
-                                            anchor_x, w, h);
+    BarDropdownPlace p = bar_dropdown_place_margined(bar->bcfg.position,
+                                                     bar->width, bar->height,
+                                                     bar->bcfg.margin_x,
+                                                     bar->bcfg.margin_y,
+                                                     bar->bcfg.exclusive,
+                                                     anchor_x, w, h);
     if (p.w <= 0 || p.h <= 0) return;
 
     if (!bar->dd.surface) {
@@ -379,6 +382,31 @@ void bar_dropdown_open_at(Bar *bar, Widget *owner, int anchor_x) {
     if (!bar || !owner) return;
     if (bar->dd.open && bar->dd.owner != owner) bar_dropdown_close(bar);
     bar_dropdown_open_internal(bar, owner, anchor_x);
+}
+
+void bar_dropdown_resize(Bar *bar, int w, int h) {
+    if (!bar || !bar->dd.open || !bar->dd.surface || w <= 0 || h <= 0) return;
+    BarDropdownPlace p = bar_dropdown_place_margined(bar->bcfg.position,
+                                                     bar->width, bar->height,
+                                                     bar->bcfg.margin_x,
+                                                     bar->bcfg.margin_y,
+                                                     bar->bcfg.exclusive,
+                                                     bar->dd.anchor_x, w, h);
+    if (p.w <= 0 || p.h <= 0) return;
+    if (p.w == bar->dd.w && p.h == bar->dd.h) {
+        bar_dropdown_redraw(bar);
+        return;
+    }
+    bar->dd.w = p.w;
+    bar->dd.h = p.h;
+    bar->dd.configured = false;
+    bar->dd.dirty = false;
+    bar->dd.motion_dirty = false;
+    bar->dd.frame_pending = false;
+    bar->dd.last_draw_ms = 0;
+    wayland_surface_cancel_frame(bar->dd.surface);
+    wayland_surface_set_margin(bar->dd.surface, p.margin_x, p.margin_y);
+    wayland_surface_set_size(bar->dd.surface, p.w, p.h);
 }
 
 void bar_dropdown_toggle(Bar *bar, Widget *owner) {

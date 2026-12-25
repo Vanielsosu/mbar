@@ -240,7 +240,10 @@ static inline void bar_logical_to_surface_rect(bool vertical, int surface_w,
 }
 
 /* Autohide off-screen margin for a hidden bar of thickness `thick`. Keeps a
- * 3px (or 1px for tiny bars) transparent input sliver at the anchored edge. */
+ * 3px (or 1px for tiny bars) transparent input sliver at the anchored edge.
+ * For floating bars with a positive edge margin `m`, wlr-layer-shell lets this
+ * negative margin override `m` so the bar still hides down to `sliver`;
+ * callers restore `(bcfg->margin_x, bcfg->margin_y)` on reveal. */
 static inline void bar_autohide_hidden_margin(const char *position, int thick,
                                               int *margin_x, int *margin_y) {
     int sliver = thick > 4 ? 3 : 1;
@@ -296,6 +299,31 @@ static inline BarDropdownPlace bar_dropdown_place(const char *position,
     return p;
 }
 
+/* Drop-down placement accounting for floating bar outer margins and whether
+ * the bar reserves an exclusive zone. When `bar_exclusive` is true, the bar's
+ * effective exclusive zone already clears `bar_thick + outer_margin`, so only
+ * the along-bar margin is offset to stay aligned with the bar's widgets. */
+static inline BarDropdownPlace bar_dropdown_place_margined(const char *position,
+                                                           int bar_w, int bar_h,
+                                                           int bar_mx, int bar_my,
+                                                           bool bar_exclusive,
+                                                           int anchor_pos,
+                                                           int dd_w, int dd_h) {
+    BarDropdownPlace p = bar_dropdown_place(position, bar_w, bar_h,
+                                            anchor_pos, dd_w, dd_h);
+    if (p.w <= 0 || p.h <= 0) return p;
+    if (bar_mx < 0) bar_mx = 0;
+    if (bar_my < 0) bar_my = 0;
+    if (bar_position_is_vertical(position)) {
+        p.margin_y += bar_my;
+        if (!bar_exclusive) p.margin_x = bar_mx + bar_w + 2;
+    } else {
+        p.margin_x += bar_mx;
+        if (!bar_exclusive) p.margin_y = bar_my + bar_h + 2;
+    }
+    return p;
+}
+
 void bar_redraw(Bar *bar);
 bool bar_configured(Bar *bar);
 int bar_width(Bar *bar);
@@ -323,6 +351,7 @@ struct Widget **bar_widgets(Bar *bar, int *count);
 /* Drop-down support: open/close the bar's popup surface for a widget. */
 void bar_dropdown_toggle(Bar *bar, Widget *owner);
 void bar_dropdown_open_at(Bar *bar, Widget *owner, int anchor_x);
+void bar_dropdown_resize(Bar *bar, int w, int h);
 void bar_dropdown_close(Bar *bar);
 void bar_dropdown_redraw(Bar *bar);
 bool bar_dropdown_is_open(Bar *bar);

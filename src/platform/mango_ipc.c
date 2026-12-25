@@ -691,6 +691,7 @@ static const JsField js_monitor_fields[] = {
 static const JsField js_client_fields[] = {
     JF_INT(IpcClient, id),            JF_INT(IpcClient, pid),
     JF_STR(IpcClient, title),         JF_STR(IpcClient, appid),
+    JF_STR_K(IpcClient, "identifier", foreign_id),
     JF_STR(IpcClient, monitor),       JF_IARR(IpcClient, "tags", tags, tag_count),
     JF_INT(IpcClient, x),             JF_INT(IpcClient, y),
     JF_INT(IpcClient, width),         JF_INT(IpcClient, height),

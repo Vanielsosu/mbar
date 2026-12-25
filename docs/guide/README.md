@@ -3,7 +3,7 @@
 **mbar** is a lightweight status bar for [MangoWM](https://github.com/mangowm/mango),
 written in C on top of Wayland layer-shell. It talks to MangoWM over its IPC
 socket, so it shows real compositor state and needs no GUI toolkit (only
-cairo, pango, gdk-pixbuf and libdbus at runtime).
+wayland, cairo, pango, gdk-pixbuf, libdbus and lua at runtime).
 
 ![screenshot](https://raw.githubusercontent.com/Vanielsosu/mbar/main/docs/screenshot.png)
 

@@ -1,10 +1,10 @@
-# mbar 0.8.4 configuration — a minimal example.
+# mbar 0.9.0 configuration — a minimal example.
 #
 # Copy this file to ~/.config/mbar/config.toml and edit it. This example
-# shows a top bar with tag list, taskbar, date, clock and tray, plus
-# notification popups (toasts). Every option, default and accepted value is
-# documented in docs/guide/Widget-Options.md; sections and shared bar options
-# are in docs/guide/Configuration.md.
+# shows a top bar with tag list, taskbar, clock and tray, plus notification
+# popups (toasts). Every option, default and accepted value is documented in
+# docs/guide/Widget-Options.md; sections and shared bar options are in
+# docs/guide/Configuration.md.
 
 [general]
 font = "JetBrainsMono Nerd Font 12"
@@ -18,8 +18,34 @@ position = "top"            # top | bottom | left | right
 height = 32                 # bar thickness in pixels (8..512)
 left = ["taglist"]
 center = ["taskbar"]
-right = ["date", "clock", "tray"]
+right = ["clock", "tray"]
 exclusive = true            # reserve space so windows do not overlap the bar
+# round = 12                # panel corner radius in pixels (0..64; alias: radius)
+# margin_x = 8              # horizontal floating panel margin (0..256)
+# margin_y = 6              # vertical floating panel margin (0..256)
+# border = true             # 4-sided border following panel rounding
+# border_color = "#ffffff20"
+# border_width = 1
+
+# Container pills: group multiple widgets inside a rounded capsule, then
+# reference "pill-1" / "pill-2" in a bar's left/center/right list.
+# [pill-1]
+# widgets = ["taglist", "taskbar"]
+# background = "#202020"
+# round = 12
+# padding = 8
+# spacing = 6
+# margin_x = 4
+# margin_y = 3
+# border_color = "#ffffff20"
+# border_width = 1
+#
+# [pill-2]
+# widgets = ["clock", "tray"]
+# background = "#202020"
+# round = 12
+# padding = 8
+# spacing = 6
 
 [widget.taglist]
 active_bg = "#83e0f2"
@@ -29,18 +55,23 @@ active_fg = "#201b14"
 [widget.taskbar]
 clients = "monitor"
 show = "both"               # "both", "icon" or "text"
-# preview = "hover"         # window previews on hover (needs grim)
-
-[widget.date]
-format = "%a %d %b"
-padding = 10
+# preview = "hover"         # window previews on hover (native or grim fallback)
 
 [widget.clock]
-format = "%H:%M"
+format = "%a %d %b %H:%M"
 padding = 10
+# alt_format = "%H:%M:%S"   # secondary format shown below the calendar
+# calendar = true           # toggle drop-down calendar on click
 
 [widget.tray]
 icon_size = 16
+# collapsible = false       # show a toggle button to fold/unfold unpinned icons
+# collapsed = true          # initial state when collapsible = true (default true)
+# pinned = ""               # comma-separated case-insensitive substrings kept visible
+# collapse_icon = "›"
+# expand_icon = "‹"
+# toggle_position = "end"   # "start" or "end"
+# hide_empty = true
 
 # Notification server and popup toasts. New notifications appear as transient
 # popups and stay in the notification history.
@@ -48,6 +79,14 @@ icon_size = 16
 enabled = true
 history = 100
 max_items = 10
+# sound = "default"         # "none" | default | pop | chime | bell | alert | path
+# sound_low = ""            # "" = inherit sound
+# sound_normal = ""         # "" = inherit sound
+# sound_critical = "alert"  # "" = inherit sound
+# sound_volume = 100        # 0..100
+# sound_cooldown_ms = 250   # 0..10000
+# respect_sound_hints = true
+# sound_cmd = ""            # optional custom player command (e.g. "pw-play %s")
 
 [toast]
 enabled = true

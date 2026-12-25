@@ -13,6 +13,7 @@
 #include "bar_autohide.h"
 #include "bar_layout.h"
 #include "core/statebus.h"
+#include "wayland.h"
 #include "widget.h"
 
 typedef struct MenuRow MenuRow;
@@ -48,6 +49,9 @@ struct Bar {
     int ncenter;
     BarLayout lay;    /* computed geometry + hit-test boxes */
     Widget *hover;    /* widget under the pointer, for hover drop-downs */
+    Widget *grab_widget; /* widget holding an active pointer button grab */
+    uint32_t grab_button;
+    WlCursorShape last_cursor;
     bool ptr_inside;  /* pointer is currently over the bar surface */
     int ptr_x, ptr_y; /* last pointer position in bar coordinates */
 

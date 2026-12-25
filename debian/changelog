@@ -1,3 +1,25 @@
+mbar (0.9.0-1) unstable; urgency=medium
+
+  * Unified clock widget: removed the separate `date` widget in favour of
+    `clock` with combined date/time `format`, optional `alt_format` and
+    drop-down `calendar` toggle.
+  * Rounded floating panels and container pills: `[bar-N]` `round`/`radius`,
+    `margin`/`margin_x`/`margin_y`, 4-sided `border`, and `[pill-NAME]`
+    containers grouping bar widgets.
+  * Native Wayland window previews via `ext-foreign-toplevel-list-v1`,
+    `ext-image-capture-source-v1` and `ext-image-copy-capture-v1` with an LRU
+    capture cache (`capture_cache.c`) and `grim` fallback.
+  * Collapsible system tray configuration options (`collapsible`, `collapsed`,
+    `pinned`, `collapse_icon`, `expand_icon`, `toggle_position`, `hide_empty`).
+  * Notification sounds: bundled WAV presets installed to
+    `/usr/share/mbar/sounds`, per-urgency overrides (`sound_low`,
+    `sound_normal`, `sound_critical`), `sound_volume`, `sound_cooldown_ms`,
+    `respect_sound_hints` and custom `sound_cmd`.
+  * Packaging, build, copyright notices and example `config.toml` updated for
+    0.9.0.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Fri, 25 Dec 2026 21:20:00 +0500
+
 mbar (0.8.4-1) unstable; urgency=medium
 
   * Transparency controls: global/per-bar opacity and bg_opacity, dropdown

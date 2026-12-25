@@ -1,11 +1,12 @@
 # mbar 0.2 redesign specification
 
 Implementation contract for the widget/bar rewrite. Read this fully before coding.
-Repository root: current directory. Build: `make` (current 0.8.4 deps — see
-§12.20: wayland-client wayland-cursor cairo pangocairo gdk-pixbuf-2.0 dbus-1
-lua5.3/lua; optional runtime `curl` for weather). C11, `-Wall -Wextra` must stay
-warning-free. (This document started as the 0.2 redesign plan; §11–§12.21 record
-how the shipped implementation evolved beyond it.)
+Repository root: current directory. Build: `make` (current 0.9.0 deps — see
+§12.20–§12.22: wayland-client wayland-cursor cairo pangocairo gdk-pixbuf-2.0 dbus-1
+lua5.3/lua; optional runtime `curl` for weather, `grim` fallback for previews,
+and `pw-play`/`paplay`/`aplay` for notification sounds). C11, `-Wall -Wextra` must
+stay warning-free. (This document started as the 0.2 redesign plan; §11–§12.22
+record how the shipped implementation evolved beyond it.)
 
 ## 1. Goals
 
@@ -1612,13 +1613,12 @@ and **Lua 213** with a warning-free build and ASan/UBSan run.
   `.deb`, `.rpm`, Arch package and `SHA256SUMS`, built by the tag-triggered
   workflow on `v0.8.4`.
 
-### 12.21 Unreleased — performance waves after v0.8.4
+### 12.21 Performance waves (shipped in 0.9.0)
 
 Five commits landed on `main` after the `v0.8.4` release (`30e5ba9`): four
-performance waves plus tests and documentation; no new tag or release has been
-cut, and version strings and package metadata still read 0.8.4. Tests pass at
-**C 837**, core 100, bytebuf 100 and **Lua 290** with a warning-free build and
-clean ASan/UBSan run.
+performance waves plus tests and documentation, now shipped as part of `0.9.0`
+alongside §12.22. Pre-feature baseline tests pass at **C 837**, core 100,
+bytebuf 100 and **Lua 290** with a warning-free build and clean ASan/UBSan run.
 
 - **Direct MangoWM IPC (wave 3)**: `src/platform/mango_ipc.c` connects to
   MangoWM's AF_UNIX socket directly (`MANGO_INSTANCE_SIGNATURE`, or the newest
@@ -1647,7 +1647,99 @@ clean ASan/UBSan run.
   for direct IPC, async tray, Lua hooks, watch dedup and the new performance
   behavior; `make test` and `make SANITIZE=1 test` are green.
 
-Version/release status: version strings remain 0.8.4; `PKGBUILD` still pins the
-`v0.8.4` release tarball (`77e50753…`). `make dist` on this commit produces a
-different tarball, so the pin must be refreshed when a new release is tagged
-(the release workflow checks it against the tag tarball).
+### 12.22 0.9.0 — drag-to-reorder, collapsible tray, pills, floating rounded bars, native previews, unified clock and notification sounds
+
+Release `0.9.0` adds seven feature areas, `[wallpaper.<MONITOR>]` override
+validation, and bundled notification audio assets (`sounds/`). `make test`
+passes at **C 932**, core 100, bytebuf 100 and **Lua 290** (warning-free and
+ASan/UBSan clean).
+
+- **Drag-to-reorder (taskbar & tray)**: `WidgetOps` gains `press`,
+  `drag_motion`, `release` and `cursor` hooks; `Bar` tracks `grab_widget` /
+  `grab_button`, suspends autohide and `bar_leave` teardown during grabs, and
+  maps `WidgetCursor` (`DEFAULT`, `POINTER`, `GRAB`, `GRABBING`) via
+  `wayland_surface_set_cursor()`. Both `src/widgets/taskbar.c` and
+  `src/widgets/tray.c` use a 6 px drag threshold, a per-widget session-only
+  `order_ids` array (preserving relative positions of hidden/unmatched items),
+  dimmed dragged items and a 2 px insertion bar. Releasing below threshold
+  performs a normal left-click activation.
+- **Inline collapsible `[widget.tray]`**: adds `collapsible` (bool, default
+  `false`), `collapsed` (bool, default `true` when `collapsible = true`),
+  `collapse_icon` (string, default `""`, fallback `▸`/`▾`), `expand_icon`
+  (string, default `""`, fallback `◂`/`▴`), `toggle_position` (`"start"` or
+  `"end"`, default `"start"`), `pinned` (comma-separated case-insensitive
+  substring list matched against item title, or numeric ID when title is empty)
+  and `hide_empty` (bool, default `true`). Collapsed mode shows only pinned
+  items plus the toggle button; dragging works among visible items without
+  disturbing hidden order.
+- **`[pill-NAME]` containers**: new `src/widgets/pill.c` groups child widgets
+  inside a rounded capsule. Section names must match `pill-[A-Za-z0-9_-]+` with
+  total length 6..63 bytes. Keys: `widgets` (required non-empty string list;
+  built-in names or `lua:<name>`, no nested `pill-*`), `background` (alias
+  `bg`, default `""`), `bg_opacity` (unset or `0..100`), `opacity` (unset or
+  `0..100`, treated as `100` when unset), `round` (alias `radius`, `0..64`,
+  default `0`), `padding` (`0..64`, default `8`), `spacing` (`0..64`, default
+  `6`), `margin` (`0..64`, shorthand for `margin_x`/`margin_y`), `margin_x`
+  (`0..64`, default `0`), `margin_y` (`0..64`, default `0`), `border_color`
+  (default `"#ffffff20"`) and `border_width` (`0..8`, default `0`). Unknown
+  `pill-*` references in `[bar-N]` fail validation; pill edits trigger
+  `CONFIG_DIFF_BARS`. Children keep absolute bar-logical coordinates for
+  dropdown anchoring, ticks, StateBus topics, hover highlights and pointer
+  grabs.
+- **Floating & rounded `[bar-N]` panels**: adds `round` (alias `radius`,
+  `0..64`, default `0`), `margin` (`0..256`, shorthand for `margin_x`/
+  `margin_y`), `margin_x` (`0..256`, default `0`), `margin_y` (`0..256`,
+  default `0`) and `border` (bool, default `false`, 4-sided border following
+  panel rounding using `border_color` and `border_width`). Partial widget
+  redraws fall back to a full redraw when `border` is active or a dirty widget
+  overlaps the rounded corner radius. `bar_effective_exclusive()` computes
+  `thick + outer_margin` when `exclusive = true` (`0` otherwise), and
+  `bar_dropdown_place_margined()` offsets drop-downs cleanly from floating
+  bars.
+- **Native window previews (`ext-image-copy-capture-v1`)**: adds bundled
+  protocol XMLs and generated bindings for `ext-foreign-toplevel-list-v1`
+  (HPND), `ext-image-capture-source-v1` (Expat) and `ext-image-copy-capture-v1`
+  (Expat). `IpcClient` adds optional `foreign_id` parsed from JSON
+  `"identifier"`. `src/capture.c` runs an async fallback chain: native
+  foreign-toplevel capture (matched by `foreign_id`, else unambiguous
+  `app_id` + `title`) → native output capture cropped to window bounds (visible
+  non-minimized windows) → `grim` raw PPM pipe fallback. `src/capture_cache.{h,c}`
+  provides `capture_shm_to_cairo()` (`XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888`,
+  inverse `wl_output_transform`, crop, aspect-preserving box-filter downsample)
+  and a headless-tested LRU thumbnail cache (`16` entries, `8 MiB` max,
+  stale-while-revalidate refresh at `2000 ms`). `bar_dropdown_resize()` resizes
+  open taskbar previews smoothly when frames arrive or fail; `app_cleanup()`
+  calls `capture_set_wayland(NULL)` before `wayland_destroy()`.
+- **Unified `clock` widget (`date` removed)**: the standalone `"date"` widget
+  entry is removed from `widget.c`, `config.c` pill built-ins, default layout
+  (`right = ["clock", "sysmon", "tray"]`) and `config/config.toml`
+  (`right = ["clock", "tray"]`). `src/widgets/clock.c` defaults to
+  `format = "%a %d %b %H:%M"`, `alt_format = "%H:%M:%S"` (empty hides the
+  calendar footer and shrinks height from 262 px to 236 px) and
+  `calendar = true`; `clock_format_tick_kind()` parses `strftime` specifiers
+  ignoring escaped `%%`, toggles only on `BTN_LEFT`, and resets the displayed
+  month on close.
+- **Notification sounds, DND & hot-reload**: `[notifications]` adds `sound`
+  (default `"none"`), `sound_low`, `sound_normal`, `sound_critical` (default
+  `""` = inherit), `sound_cmd` (default `""`, whitespace-split `execvp`, max 32
+  tokens, `%s` substitution), `sound_volume` (`0..100`, default `100`),
+  `sound_cooldown_ms` (`0..10000`, default `250`) and `respect_sound_hints`
+  (bool, default `true`). Five synthesized WAV presets live in `sounds/`
+  (`default.wav`, `pop.wav`, `chime.wav`, `bell.wav`, `alert.wav`,
+  GPL-3.0-or-later, installed to `$(PREFIX)/share/mbar/sounds/`). `GetCapabilities`
+  advertises `"sound"`; `Notify` parses `suppress-sound`, `sound-file`
+  (`file://` / `file://localhost/` stripped) and `sound-name` (debug-logged),
+  skipping sound on `replaces_id != 0`. Playback forks detached (`setsid()`,
+  stdio on `/dev/null`, signal mask reset) and tries `pw-play` → `paplay` →
+  `aplay` via direct `execvp`. Process-wide Do Not Disturb (`g_dnd`) suppresses
+  sound (preserving history and toasts), mutes the bell visual, toggles via
+  bell right-click or the header `DND` button, and survives `SIGHUP` reloads.
+  In-place config updates run via `notify_update_cfg()` when notifications stay
+  enabled.
+- **`[wallpaper.<MONITOR>]` validation**: `config_validate()` now validates
+  every explicitly set override field (`effect`, `animation_ms`, `order`,
+  `mode`) on `[wallpaper.<MONITOR>]` sections using the same ranges and enums
+  as `[wallpaper]`.
+
+Version/release status: `Makefile`, `src/version.h` (`MBAR_VERSION`) and
+`config/config.toml` are set to `0.9.0`.

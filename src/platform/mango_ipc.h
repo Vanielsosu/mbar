@@ -41,6 +41,7 @@ typedef struct {
     int pid;
     char title[256];
     char appid[128];
+    char foreign_id[128];
     char monitor[64];
     int tags[32];
     int tag_count;

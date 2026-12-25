@@ -20,12 +20,14 @@ struct Widget *widget_create(const char *name, struct Bar *bar) {
     /* Every widget kind goes through the same lifecycle: the factory only
      * allocates and initialises state, then widget_create() calls ops->init
      * exactly once (Lua widgets load/init their module in that hook too). */
-    if (strncmp(name, "lua:", 4) == 0)      w = lua_widget_create(bar, cfg, name + 4);
+    bool is_pill = (strncmp(name, "pill-", 5) == 0);
+
+    if (is_pill)                            w = pill_widget_create(bar, cfg, name);
+    else if (strncmp(name, "lua:", 4) == 0) w = lua_widget_create(bar, cfg, name + 4);
     else if (strcmp(name, "taglist") == 0)  w = taglist_widget_create(bar, cfg);
     else if (strcmp(name, "taskbar") == 0)  w = taskbar_widget_create(bar, cfg);
     else if (strcmp(name, "tray") == 0)     w = tray_widget_create(bar, cfg);
     else if (strcmp(name, "clock") == 0)    w = clock_widget_create(bar, cfg);
-    else if (strcmp(name, "date") == 0)     w = date_widget_create(bar, cfg);
     else if (strcmp(name, "weather") == 0)  w = weather_widget_create(bar, cfg);
     else if (strcmp(name, "sysmon") == 0)   w = sysmon_widget_create(bar, cfg);
     else if (strcmp(name, "notifications") == 0)
@@ -36,20 +38,29 @@ struct Widget *widget_create(const char *name, struct Bar *bar) {
         log_warn("widget: unknown widget '%s' ignored\n", name);
 
     if (w) {
-        char opt_type[WIDGET_NAME_MAX];
-        if (strncmp(name, "lua:", 4) == 0)
-            snprintf(opt_type, sizeof(opt_type), "lua.%s", name + 4);
-        else
-            snprintf(opt_type, sizeof(opt_type), "%s", name);
-        w->opacity = widget_opt_opacity(cfg, opt_type, "opacity", 100);
-        w->bg_opacity = widget_opt_opacity(cfg, opt_type, "bg_opacity",
-                                           OPACITY_UNSET);
-        w->dropdown_opacity = widget_opt_opacity(cfg, opt_type,
-                                                 "dropdown_opacity",
-                                                 OPACITY_UNSET);
-        w->dropdown_bg_opacity = widget_opt_opacity(cfg, opt_type,
-                                                    "dropdown_bg_opacity",
-                                                    OPACITY_UNSET);
+        if (is_pill) {
+            const PillCfg *pc = config_find_pill(cfg, name);
+            w->opacity = (pc && pc->opacity >= 0) ? pc->opacity : 100;
+            w->bg_opacity = pc ? pc->bg_opacity : OPACITY_UNSET;
+            w->dropdown_opacity = OPACITY_UNSET;
+            w->dropdown_bg_opacity = OPACITY_UNSET;
+        } else {
+            char opt_type[WIDGET_NAME_MAX];
+            if (strncmp(name, "lua:", 4) == 0)
+                snprintf(opt_type, sizeof(opt_type), "lua.%s", name + 4);
+            else
+                snprintf(opt_type, sizeof(opt_type), "%s", name);
+            w->opacity = widget_opt_opacity(cfg, opt_type, "opacity", 100);
+            w->bg_opacity = widget_opt_opacity(cfg, opt_type, "bg_opacity",
+                                               OPACITY_UNSET);
+            w->dropdown_opacity = widget_opt_opacity(cfg, opt_type,
+                                                     "dropdown_opacity",
+                                                     OPACITY_UNSET);
+            w->dropdown_bg_opacity = widget_opt_opacity(cfg, opt_type,
+                                                        "dropdown_bg_opacity",
+                                                        OPACITY_UNSET);
+        }
+        w->topics = w->ops ? w->ops->topics : 0;
         if (w->ops && w->ops->init) w->ops->init(w);
     }
     return w;

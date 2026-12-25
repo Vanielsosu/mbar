@@ -413,7 +413,10 @@ static void app_notifications_sync(App *a) {
         }
         return;
     }
-    if (a->notify) return; /* keep history: nothing else is read from cfg */
+    if (a->notify) {
+        notify_update_cfg(a->notify, &cfg->notifications);
+        return;
+    }
     char err[256];
     Notify *n = notify_init(&cfg->notifications, err, sizeof(err));
     if (!n) {
@@ -850,8 +853,9 @@ static void app_cleanup(App *a) {
     lua_widget_shutdown();
     compositor_backend_destroy(a->backend);
     a->backend = NULL;
-    wayland_destroy(a->wl);
+    capture_set_wayland(NULL);
     capture_set_reactor(NULL);
+    wayland_destroy(a->wl);
     if (a->reactor) reactor_destroy(a->reactor);
     if (a->sigfd >= 0) close(a->sigfd);
     free(a->monitors);
@@ -915,6 +919,7 @@ int app_run(ConfigArena *config, const char *config_path) {
         app_cleanup(&a);
         return 1;
     }
+    capture_set_wayland(a.wl);
     a.backend = mango_backend_create(err, sizeof(err));
     if (!a.backend)
         log_warn("mbar: warning: mango IPC unavailable, "

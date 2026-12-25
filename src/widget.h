@@ -15,6 +15,13 @@ struct Bar;
  * (LUA_WIDGET_NAME_MAX), so widget names are never truncated. */
 #define WIDGET_NAME_MAX 80
 
+typedef enum WidgetCursor {
+    WIDGET_CURSOR_DEFAULT = 0,
+    WIDGET_CURSOR_POINTER,
+    WIDGET_CURSOR_GRAB,
+    WIDGET_CURSOR_GRABBING,
+} WidgetCursor;
+
 struct Widget {
     char name[WIDGET_NAME_MAX];
     struct Bar *bar;
@@ -32,6 +39,7 @@ struct Widget {
     bool upright;          /* vertical bar with rotate=false: rows stack upright */
     bool hovered;          /* pointer is currently over this widget */
     long long next_tick;   /* 0 = no timer */
+    uint32_t topics;       /* instance StateBus subscription mask (init from ops->topics) */
 };
 
 struct WidgetOps {
@@ -56,6 +64,19 @@ struct WidgetOps {
      * coordinates local to the widget (x - w->x). */
     void (*motion)(struct Widget *w, int x, int y);
     void (*hover_leave)(struct Widget *w);
+    /* Optional pointer press/drag/release callbacks. Returning true from
+     * press() establishes a pointer grab on `w` until button release, routing
+     * drag_motion() and release() to `w` even outside its bounds. */
+    bool (*press)(struct Widget *w, uint32_t button, int x, int y);
+    void (*drag_motion)(struct Widget *w, int x, int y);
+    void (*release)(struct Widget *w, uint32_t button, int x, int y, bool inside);
+    /* Optional pointer cursor shape query (widget-local coords). */
+    WidgetCursor (*cursor)(struct Widget *w, int x, int y);
+    /* Optional container hooks (NULL on leaf widgets; implemented by pill.c). */
+    struct Widget *(*hit_child)(struct Widget *w, int x, int y);
+    bool (*owns_widget)(struct Widget *w, const struct Widget *target);
+    int  (*child_count)(const struct Widget *w);
+    struct Widget *(*child_at)(const struct Widget *w, int idx);
     void (*destroy)(struct Widget *w);
     /* True for multi-item widgets (taskbar, taglist) that handle bar clicks
      * themselves even while their own drop-down is open (e.g. switching target

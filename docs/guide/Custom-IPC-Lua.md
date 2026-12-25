@@ -770,10 +770,12 @@ padding = 6
 
 ## Sharing one event socket (`mbar.publish` / `mbar.subscribe`)
 
-Each standalone widget above opens its own `socat` watcher, which is simple and
-keeps modules independent. If you prefer a single socket watcher shared across
-all widgets, move `panel.watch(...)` into one module and fan out events over the
-Lua StateBus (see [Lua Widgets](Lua-Widgets.md#state-bus-from-lua-mbarsubscribe--mbarpublish)):
+mbar already deduplicates identical `panel.watch(...)` commands into a single
+OS subprocess automatically (all matching callbacks receive each line), so the
+standalone widgets above do not open duplicate `socat` watchers. If you also
+want to parse each event line once instead of re-matching it in every widget,
+move `panel.watch(...)` into one module and fan out events over the Lua
+StateBus (see [Lua Widgets](Lua-Widgets.md#state-bus-from-lua-mbarsubscribe--mbarpublish)):
 
 ```lua
 -- Inside your primary watcher widget (e.g. ipc_workspaces.lua):
@@ -793,9 +795,9 @@ function M.init(opts)
 end
 ```
 
-Note that `mbar.subscribe` callbacks do not force an immediate `M.text()` call
-on their own — lower `M.tick_ms()` (e.g. `250`) on subscriber-only widgets, or
-keep `panel.watch` directly on widgets that need sub-frame latency.
+After invoking matching `mbar.subscribe()` callbacks, mbar immediately calls
+`M.text()` and redraws the bar when anything changed, so subscriber-only
+widgets can return `0` from `M.tick_ms()`.
 
 ---
 

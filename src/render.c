@@ -17,15 +17,42 @@
 
 void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h,
                        double radius) {
+    if (!cr || w <= 0.0 || h <= 0.0) return;
     double r = radius;
+    if (r < 0.0) r = 0.0;
     if (r > h / 2.0) r = h / 2.0;
     if (r > w / 2.0) r = w / 2.0;
+    if (r == 0.0) {
+        cairo_rectangle(cr, x, y, w, h);
+        return;
+    }
     cairo_new_sub_path(cr);
     cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2, 0);
     cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI / 2);
     cairo_arc(cr, x + r, y + h - r, r, M_PI / 2, M_PI);
     cairo_arc(cr, x + r, y + r, r, M_PI, 3 * M_PI / 2);
     cairo_close_path(cr);
+}
+
+void draw_rounded_rect_stroke(cairo_t *cr, double x, double y, double w, double h,
+                              double radius, double line_width,
+                              const char *color, int opacity) {
+    if (!cr || !color || !color[0] || w <= 0.0 || h <= 0.0 || line_width <= 0.0)
+        return;
+    double r, g, b, a;
+    if (!parse_color_bg(color, opacity, &r, &g, &b, &a) || a <= 0.0) return;
+    double inset = line_width * 0.5;
+    double iw = w - line_width;
+    double ih = h - line_width;
+    if (iw <= 0.0 || ih <= 0.0) return;
+    double rad = radius - inset;
+    if (rad < 0.0) rad = 0.0;
+    cairo_save(cr);
+    cairo_set_source_rgba(cr, r, g, b, a);
+    cairo_set_line_width(cr, line_width);
+    draw_rounded_rect(cr, x + inset, y + inset, iw, ih, rad);
+    cairo_stroke(cr);
+    cairo_restore(cr);
 }
 
 /* ------------------------------------------------------------------ */

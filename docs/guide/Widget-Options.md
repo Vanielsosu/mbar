@@ -1,12 +1,13 @@
 # Default widgets and options
 
 This page is the option reference for every widget that ships with mbar — the
-built-in widgets (`taglist`, `taskbar`, `tray`, `clock`, `date`, `keyboard`,
+built-in widgets (`taglist`, `taskbar`, `tray`, `clock`, `keyboard`,
 `caffeine`, `weather`, `sysmon`, `notifications`) and the bundled Lua widgets
 (`audio`, `audio_mic`, `clock_extra`, `cpu_temp`, `hello`, `launcher`, `layout`,
 `mpris`, `network`, `pomodoro`, `power`, `quickmenu`). Each entry lists the
 option, its default and the accepted values; behaviour and interactions live on
-the [Widgets](Widgets.md) and per-module pages.
+the [Widgets](Widgets.md) and per-module pages. Container pills (`[pill-NAME]`)
+are documented in [Configuration](Configuration.md#pill-name).
 
 A widget is enabled by adding its name to a bar's `left`, `center` or `right`
 list; the same widget type can appear in several bars. Built-in widgets read
@@ -30,11 +31,11 @@ when the configuration has no `[bar-N]` section), mbar builds this layout:
 |---|---|
 | `left` | `taglist` |
 | `center` | `taskbar` |
-| `right` | `clock`, `date`, `sysmon`, `tray` |
+| `right` | `clock`, `sysmon`, `tray` |
 
 The shipped minimal example config (`/usr/share/mbar/config.toml`) enables
-`taglist` on the left, `taskbar` in the center, and `date`, `clock`, `tray` on
-the right. As soon as a bar lists any widget in `left`, `center` or `right`,
+`taglist` on the left, `taskbar` in the center, and `clock`, `tray` on the
+right. As soon as a bar lists any widget in `left`, `center` or `right`,
 the whole default layout is replaced — other sides are not filled in
 automatically. An empty side is valid.
 
@@ -124,31 +125,31 @@ StatusNotifierItem host — see [Tray](Tray.md). `[widget.tray]` accepts:
 | `radius` | int | `4` | background corner radius, px |
 | `bg` | colour | `""` | optional background fill behind the tray |
 | `icon_size` | int | `16` | preferred icon edge in px; values below 16 are raised to 16, icons are scaled and centred |
+| `collapsible` | bool | `false` | show a toggle button to fold/unfold unpinned tray icons inline |
+| `collapsed` | bool | `true` (when `collapsible = true`) | initial folded state when `collapsible = true` (always `false` when `collapsible = false`) |
+| `collapse_icon` | string | `""` | icon name for the collapse toggle while expanded; falls back to `▸` (horizontal/rotated) or `▾` (upright) |
+| `expand_icon` | string | `""` | icon name for the expand toggle while collapsed; falls back to `◂` (horizontal/rotated) or `▴` (upright) |
+| `toggle_position` | string | `"start"` | `"start"` or `"end"` (case-insensitive) placement of the toggle button |
+| `pinned` | string | `""` | comma-separated list of case-insensitive substrings kept visible while collapsed (matched against item title, or numeric ID when title is empty) |
+| `hide_empty` | bool | `true` | hide the toggle button when there are no tray items |
 
 Also accepts the shared transparency options (`opacity`, `bg_opacity`,
 `dropdown_opacity`, `dropdown_bg_opacity`). There are no tray preview options.
 
 ### clock
 
+Unified clock and date widget (`date` was removed in `v0.9.0`).
+
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `format` | string | `%H:%M` | `strftime` format (including `%S`, `%T` or `%X` ticks every second instead of every minute) |
+| `format` | string | `%a %d %b %H:%M` | `strftime` format (`%%`-aware: `%S`/`%T`/`%X`/`%r`/`%c`/`%s` tick every second; `%M`/`%R`/`%H`/`%I`/`%k`/`%l`/`%p`/`%P`/`%z`/`%Z` tick every minute; other formats tick at midnight) |
+| `alt_format` | string | `%H:%M:%S` | secondary `strftime` line shown below the calendar grid; empty hides the footer and shrinks calendar height from 262 px to 236 px |
+| `calendar` | bool | `true` | left click (`BTN_LEFT` only) toggles the drop-down month calendar; displayed month resets to today on close |
 | `padding` | int | `10` | horizontal padding, px |
 | `radius` | int | `4` | background corner radius, px |
 | `monday_first` | bool | `false` | first calendar week column is Monday |
 | `fg` | colour | `#d4d4d4` | text colour |
 | `bg` | colour | `""` | optional background fill |
-
-### date
-
-| Key | Type | Default | Notes |
-|---|---|---|---|
-| `format` | string | `%a %d %b` | `strftime` format (ticks at midnight, or every second if `%S`, `%T` or `%X` is used) |
-| `padding` | int | `10` | horizontal padding, px |
-| `radius` | int | `4` | background corner radius, px |
-| `fg` | colour | `#d4d4d4` | text colour |
-| `bg` | colour | `""` | optional background fill |
-| `monday_first` | bool | `false` | first calendar week column is Monday |
 
 ### keyboard
 
@@ -235,8 +236,12 @@ Bell icon with an unread counter — see [Notifications](Notifications.md).
 | `muted_fg` | colour | `#a0a0a0` | bell colour when everything is read |
 | `badge_fg` | colour | `#e06c75` | unread counter colour |
 
-There are no notifications preview options; clicking the bell opens the
-notification centre.
+There are no notifications preview options; left-clicking the bell opens the
+notification centre, right-clicking the bell toggles Do Not Disturb (also
+available via the header **DND** button), and while DND is active the bell and
+unread badge render in muted colours (`muted_fg`). Sound alert options live in
+`[notifications]` — see [Notifications](Notifications.md) and
+[Configuration](Configuration.md#notifications).
 
 ## Bundled Lua widgets
 
@@ -451,7 +456,7 @@ Uses `padding` and `fg`; there is no icon, click or scroll handler, and
 [bar-1]
 left = ["taglist"]
 center = ["taskbar"]
-right = ["clock", "date", "sysmon", "tray", "notifications"]
+right = ["clock", "sysmon", "tray", "notifications"]
 
 [widget.taglist]
 tag_width = 26
@@ -464,7 +469,9 @@ show = "both"
 preview = "click"
 
 [widget.clock]
-format = "%H:%M"
+format = "%a %d %b %H:%M"
+alt_format = "%H:%M:%S"
+calendar = true
 monday_first = false
 
 [widget.lua.cpu_temp]

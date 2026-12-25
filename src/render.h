@@ -24,6 +24,11 @@ static inline double opacity_to_alpha(int pct) {
 
 void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h,
                        double radius);
+/* Stroke a rounded rectangle inset by half `line_width` so the stroke stays
+ * inside (x, y, w, h) with crisp edges. */
+void draw_rounded_rect_stroke(cairo_t *cr, double x, double y, double w, double h,
+                              double radius, double line_width,
+                              const char *color, int opacity);
 void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
                int y, int max_w, int line_h, const char *color, bool center);
 bool parse_color(const char *str, double *r, double *g, double *b, double *a);

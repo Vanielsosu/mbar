@@ -137,6 +137,12 @@ int bar_layout_compute(BarLayout *layout, const BarLayoutSpec *spec,
     return 0;
 }
 
+int bar_effective_exclusive(int thick, int outer_margin, bool exclusive) {
+    if (!exclusive) return 0;
+    if (thick < 0) thick = 0;
+    return thick + (outer_margin > 0 ? outer_margin : 0);
+}
+
 LayoutBox *bar_layout_hit(const BarLayout *layout, int x, int y) {
     if (!layout) return NULL;
     for (int i = 0; i < layout->count; i++) {

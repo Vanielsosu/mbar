@@ -15,53 +15,63 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 > please review the code before deploying it in sensitive environments and
 > report any bugs or edge cases you run into.
 
-## What's new in 0.8.4
+## What's new in 0.9.0
 
-- **Transparency controls** — new `opacity` and `bg_opacity` options (global
-  and per bar), `dropdown_opacity` / `dropdown_bg_opacity` for drop-downs,
-  and shared per-widget `opacity` / `bg` / `radius` styling for built-in
-  widgets. `bg_opacity = 0` makes the bar strip invisible while keeping
-  widget pills readable.
-- **Upright vertical bars** — `rotate = false` keeps vertical bar content
-  upright; taskbar, tray, taglist and drop-down geometry follow the bar
-  orientation.
-- **Keyboard layout improvements** — MangoWM config reading follows
-  `source` / `source_optional` includes and globs; click/scroll cycling uses
-  MangoWM's 1-based layout index and scroll-down targets the previous layout.
-- **Custom IPC Lua guide** — new [Custom IPC (Lua)](docs/guide/Custom-IPC-Lua.md)
-  page with workspaces, taskbar, layout, keyboard and tray examples.
-- **Review fixes** — clock ticks every second for `%S`/`%T`/`%X` formats;
-  weather honours `unit = "F"`; notification history / `max_items` options are
-  applied and body markup is stripped; caffeine survives config reload; output
-  hotplug rebuilds bars; tray SNI signals resolve well-known names to unique
-  owners and use per-item match paths; child processes reset inherited signal
-  masks; capture no longer risks unreaped zombies; config validation messages
-  fixed. D-Bus reply flushes no longer block the main loop, and the compact
-  taskbar icon keeps its aspect ratio.
-- **Tests** — C 688, core 100, bytebuf 100, Lua 213, all passing; sanitizer
-  clean.
+`v0.9.0` combines the post-`v0.8.4` performance waves with seven new feature
+areas and a `[wallpaper.<MONITOR>]` validation fix. Full notes live in
+[SPEC §12.21–§12.22](docs/SPEC.md).
 
-Older release notes: [GitHub Releases](https://github.com/Vanielsosu/mbar/releases).
+### Features
 
-## Unreleased since v0.8.4
+- **Drag-to-reorder (taskbar & tray)** — drag window buttons in `taskbar` or
+  icons in `tray` past a 6 px threshold to reorder them per widget for the
+  current session, with grab/grabbing cursor shapes and a 2 px insertion bar.
+- **Inline collapsible tray** — `[widget.tray]` adds `collapsible`,
+  `collapsed`, `collapse_icon`, `expand_icon`, `toggle_position`, `pinned`
+  (comma-separated substring list) and `hide_empty` so unpinned icons fold
+  behind a toggle button.
+- **Pill containers (`[pill-NAME]`)** — group multiple widgets (including
+  `lua:<name>`) inside a rounded capsule with optional background fill,
+  4-sided border, margins, padding, spacing and opacity controls.
+- **Floating & rounded bars** — `[bar-N]` adds `round` (alias `radius`),
+  `margin`, `margin_x`, `margin_y` and `border` (4-sided border following panel
+  rounding); `exclusive` accounts for the outer edge margin and drop-downs
+  offset cleanly from margined bars.
+- **Native window previews** — `ext-image-copy-capture-v1` (toplevel handle
+  via `ext-foreign-toplevel-list-v1` → output-crop → `grim` fallback) with a
+  stale-while-revalidate LRU thumbnail cache (`16` entries / `8 MiB`).
+- **Unified `clock` widget** — the separate `date` widget is removed; `clock`
+  now defaults to `format = "%a %d %b %H:%M"` with `alt_format = "%H:%M:%S"`,
+  `calendar = true`, `%%`-aware tick scheduling, `BTN_LEFT`-only toggling and
+  month reset on close.
+- **Notification sound alerts & DND** — `[notifications]` adds `sound`,
+  `sound_low`, `sound_normal`, `sound_critical`, `sound_volume`,
+  `sound_cooldown_ms`, `respect_sound_hints` and `sound_cmd`, with five bundled
+  WAV presets (`sounds/`), detached `pw-play` → `paplay` → `aplay` playback,
+  freedesktop sound hints and `"sound"` capability, Do Not Disturb toggle
+  (right-click bell or header button, preserved across reloads) and in-place
+  `SIGHUP` hot-reload.
 
-`main` carries the performance wave after the `v0.8.4` tag. No new release has
-been tagged yet, so the version strings and package metadata still read 0.8.4;
-the full change list is in [SPEC §12.21](docs/SPEC.md).
+### Performance waves & fixes
 
 - **Direct MangoWM IPC** — compositor queries, actions and watches use
-  MangoWM's AF_UNIX socket directly; `mmsg` is no longer spawned.
-- **Async capture and tray** — window previews stream raw PPM from `grim` over
-  a Reactor pipe (no temp files, bounded timeouts); tray metadata and icon
-  probes use async D-Bus calls.
+  MangoWM's `AF_UNIX` socket directly; `mmsg` is no longer spawned.
+- **Async capture and tray** — non-blocking Reactor-driven capture (native
+  Wayland or `grim` raw PPM pipe, no temp files, bounded timeouts) and async
+  D-Bus tray metadata/icon probes.
 - **Caching and memory** — positive/negative icon LRU caches, single-buffered
-  SHM for static wallpapers, generation-tagged Rgba colour cache, shared
+  SHM for static wallpapers, generation-tagged `Rgba` colour cache, shared
   sysmon/weather state and a table-driven config parser.
 - **Lua performance** — shared `_util`/`_pactl` helpers, deduplicated
   `panel.watch` children, `panel.monitors()` / `panel.active_layout()` hooks
   and async network/MPRIS/audio refreshes.
-- **Tests** — C 837, core 100, bytebuf 100, Lua 290, all passing; sanitizer
-  clean.
+- **Validation fix** — `[wallpaper.<MONITOR>]` overrides now validate
+  explicitly set `effect`, `animation_ms`, `order` and `mode` keys during
+  config load and `mbar -p`.
+- **Tests** — C 932, core 100, bytebuf 100, Lua 290 (warning-free and
+  ASan/UBSan clean).
+
+Older release notes (`0.8.4` and earlier): [GitHub Releases](https://github.com/Vanielsosu/mbar/releases).
 
 ## Install
 
@@ -74,8 +84,8 @@ makepkg -si
 ```
 
 Prebuilt packages on the [releases page](https://github.com/Vanielsosu/mbar/releases):
-`mbar-0.8.4-1-x86_64.pkg.tar.zst`, `mbar_0.8.4_amd64.deb` and
-`mbar-0.8.4-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
+`mbar-0.9.0-1-x86_64.pkg.tar.zst`, `mbar_0.9.0_amd64.deb` and
+`mbar-0.9.0-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
 
 Debian / Ubuntu, Fedora, dependencies and autostart are covered in
 [Installation](docs/guide/Installation.md); maintainer package builds live in

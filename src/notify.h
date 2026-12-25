@@ -27,6 +27,29 @@ typedef struct {
 
 typedef struct Notify Notify;
 
+/* Copy updated [notifications] configuration without clearing notification
+ * history or DND state. */
+void notify_update_cfg(Notify *n, const NotificationCfg *cfg);
+
+/* Do-Not-Disturb state (persists across SIGHUP reloads and notify restarts). */
+bool notify_get_dnd(const Notify *n);
+void notify_set_dnd(Notify *n, bool dnd);
+bool notify_toggle_dnd(Notify *n);
+
+/* Decide whether a notification sound should play and write the selected
+ * preset name or file path into `out`.
+ * Precedence:
+ *   1. DND active -> false
+ *   2. cfg->respect_sound_hints && suppress_sound -> false
+ *   3. cfg->respect_sound_hints && non-empty hint_sound_file -> strip file://
+ *      prefix, reject control chars, use if valid
+ *   4. Per-urgency override (sound_low / sound_normal / sound_critical), else
+ *      cfg->sound; "none" or "" -> false */
+bool notify_resolve_sound_choice(const NotificationCfg *cfg, uint8_t urgency,
+                                 bool suppress_sound,
+                                 const char *hint_sound_file,
+                                 bool dnd, char *out, size_t out_sz);
+
 /* Returns NULL when notifications are disabled in the config or when another
  * notification daemon already owns the bus name. err is filled in that case. */
 Notify *notify_init(const NotificationCfg *cfg, char *err, size_t errlen);

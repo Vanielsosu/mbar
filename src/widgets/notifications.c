@@ -15,6 +15,9 @@
 #define DD_W 380
 #define DD_HEADER 42
 #define DD_ITEM_H 58
+#define DD_CLEAR_X(w) ((w) - 96)
+#define DD_DND_X(w)   ((w) - 168)
+#define DD_DND_W      62
 
 typedef struct {
     int padding;
@@ -32,6 +35,10 @@ typedef struct {
 static int nw_unread(void) {
     Notify *n = notify_global();
     return n ? notify_unread(n) : 0;
+}
+
+static bool nw_dnd(void) {
+    return notify_get_dnd(notify_global());
 }
 
 /* Rows shown in the drop-down: configured [notifications] max_items (clamped
@@ -83,7 +90,8 @@ static void nw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
                    d->radius);
 
     if (icon_named(d->icon, sz)) {
-        const char *fg = unread > 0 ? d->fg : d->muted_fg;
+        bool dnd = nw_dnd();
+        const char *fg = (!dnd && unread > 0) ? d->fg : d->muted_fg;
         icon_draw(cr, d->icon, sz, cx, cy, fg);
         if (unread > 0) {
             char buf[16];
@@ -95,20 +103,23 @@ static void nw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
             int tw = 0;
             pango_layout_get_pixel_size(layout, &tw, NULL);
             draw_text(cr, layout, buf, cx + sz + d->spacing, y,
-                      tw + 8, h, d->badge_fg, false);
+                      tw + 8, h, dnd ? d->muted_fg : d->badge_fg, false);
         }
         return;
     }
 
     if (unread > 0) {
-        if (parse_color("#e06c75", &r, &g, &b, &a)) {
+        bool dnd = nw_dnd();
+        const char *circle_col = dnd ? "#3a3a3a" : "#e06c75";
+        const char *num_col = dnd ? d->muted_fg : "#201b14";
+        if (parse_color(circle_col, &r, &g, &b, &a)) {
             cairo_set_source_rgba(cr, r, g, b, a);
             draw_rounded_rect(cr, cx, cy, sz, sz, sz / 2.0);
             cairo_fill(cr);
         }
         char buf[16];
         snprintf(buf, sizeof(buf), "%d", unread > 99 ? 99 : unread);
-        draw_text(cr, bar_layout(w->bar), buf, cx, cy, sz, sz, "#201b14", true);
+        draw_text(cr, bar_layout(w->bar), buf, cx, cy, sz, sz, num_col, true);
     } else {
         if (parse_color("#3a3a3a", &r, &g, &b, &a)) {
             cairo_set_source_rgba(cr, r, g, b, a);
@@ -121,6 +132,11 @@ static void nw_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
 
 static bool nw_click(Widget *w, uint32_t button, int x, int y) {
     (void)x; (void)y;
+    if (button == BTN_RIGHT) {
+        notify_toggle_dnd(notify_global());
+        bar_redraw(w->bar);
+        return true;
+    }
     if (button != BTN_LEFT) return false;
     bar_dropdown_toggle(w->bar, w);
     return true;
@@ -200,9 +216,20 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
         draw_rounded_rect(cr, 0, 0, width, height, 10);
         cairo_fill(cr);
     }
-    draw_text(cr, layout, "Notifications", 12, 6, width - 120, 30,
+    bool dnd = notify_get_dnd(n);
+    draw_text(cr, layout, "Notifications", 12, 6, width - 188, 30,
               "#d4d4d4", false);
-    draw_text(cr, layout, "Clear all", width - 108, 6, 96, 30, "#83e0f2", false);
+    int dnd_x = DD_DND_X(width);
+    const char *dnd_bg = dnd ? "#e06c7533" : "#ffffff14";
+    const char *dnd_fg = dnd ? "#e06c75" : "#9a9a9a";
+    if (parse_color(dnd_bg, &r, &g, &b, &a)) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, dnd_x, 8, DD_DND_W, 26, 6);
+        cairo_fill(cr);
+    }
+    draw_text(cr, layout, "DND", dnd_x, 8, DD_DND_W, 26, dnd_fg, true);
+    draw_text(cr, layout, "Clear all", DD_CLEAR_X(width), 6, 84, 30,
+              "#83e0f2", false);
 
     int total = n ? notify_count(n) : 0;
     if (total == 0) {
@@ -272,7 +299,11 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     int dd_w = bar_dropdown_width(w->bar);
     if (dd_w <= 0) dd_w = DD_W;
     if (y < DD_HEADER) {
-        if (x > dd_w - 96) notify_clear(n);
+        if (x >= DD_CLEAR_X(dd_w)) {
+            notify_clear(n);
+        } else if (x >= DD_DND_X(dd_w) && x < DD_DND_X(dd_w) + DD_DND_W) {
+            notify_toggle_dnd(n);
+        }
         d->hover_idx = -1;
         bar_redraw(w->bar);
         return true;

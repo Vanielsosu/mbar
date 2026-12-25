@@ -44,7 +44,8 @@ struct Widget *taglist_widget_create(struct Bar *bar, const Config *cfg);
 struct Widget *taskbar_widget_create(struct Bar *bar, const Config *cfg);
 struct Widget *tray_widget_create(struct Bar *bar, const Config *cfg);
 struct Widget *clock_widget_create(struct Bar *bar, const Config *cfg);
-struct Widget *date_widget_create(struct Bar *bar, const Config *cfg);
+struct Widget *pill_widget_create(struct Bar *bar, const Config *cfg,
+                                  const char *name);
 struct Widget *weather_widget_create(struct Bar *bar, const Config *cfg);
 struct Widget *sysmon_widget_create(struct Bar *bar, const Config *cfg);
 struct Widget *notifications_widget_create(struct Bar *bar, const Config *cfg);

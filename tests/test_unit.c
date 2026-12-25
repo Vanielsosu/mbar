@@ -22,6 +22,7 @@
 #include "bar.h"
 #include "bar_autohide.h"
 #include "bar_layout.h"
+#include "capture_cache.h"
 #include "core/statebus.h"
 #include "config.h"
 #include "icon.h"
@@ -1404,11 +1405,20 @@ static void test_preview_config_opts(void) {
               strcmp(ca.cfg.bars[0].left[0], "taglist") == 0 &&
               ca.cfg.bars[0].ncenter == 1 &&
               strcmp(ca.cfg.bars[0].center[0], "taskbar") == 0 &&
-              ca.cfg.bars[0].nright == 3 &&
-              strcmp(ca.cfg.bars[0].right[0], "date") == 0 &&
-              strcmp(ca.cfg.bars[0].right[1], "clock") == 0 &&
-              strcmp(ca.cfg.bars[0].right[2], "tray") == 0,
-              "example config: taglist, taskbar, date, clock and tray");
+              ca.cfg.bars[0].nright == 2 &&
+              strcmp(ca.cfg.bars[0].right[0], "clock") == 0 &&
+              strcmp(ca.cfg.bars[0].right[1], "tray") == 0,
+              "example config: taglist, taskbar, clock and tray");
+        bool has_date = false;
+        for (int i = 0; i < ca.cfg.bars[0].nleft; i++)
+            if (strcmp(ca.cfg.bars[0].left[i], "date") == 0) has_date = true;
+        for (int i = 0; i < ca.cfg.bars[0].ncenter; i++)
+            if (strcmp(ca.cfg.bars[0].center[i], "date") == 0) has_date = true;
+        for (int i = 0; i < ca.cfg.bars[0].nright; i++)
+            if (strcmp(ca.cfg.bars[0].right[i], "date") == 0) has_date = true;
+        CHECK(!has_date, "example config: no standalone date widget");
+        CHECK(config_validate(&ca.cfg, err, sizeof(err)),
+              "example config: config_validate succeeds (%s)", err);
         CHECK(ca.cfg.notifications.enabled && ca.cfg.toast.enabled,
               "example config: notifications and toasts enabled");
     }
@@ -3391,6 +3401,870 @@ static void test_keyboard_case_matching(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* v0.9.0: wallpaper monitor validation, pills, floating bars,        */
+/* capture cache/SHM decode, default bar layout, notification sounds  */
+/* ------------------------------------------------------------------ */
+
+static bool config_load_str_keep(ConfigArena *ca, const char *toml,
+                                 char *err, size_t errlen) {
+    char tmpl[] = "/tmp/mbar-v090-XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return false;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        unlink(tmpl);
+        return false;
+    }
+    fputs(toml, f);
+    fclose(f);
+    if (err && errlen > 0) err[0] = '\0';
+    bool ok = config_load(ca, tmpl, err, errlen);
+    unlink(tmpl);
+    return ok;
+}
+
+static void test_wallpaper_monitor_validation(void) {
+    char err[MAX_ERROR];
+    ConfigArena ca;
+    config_arena_init(&ca);
+
+    const char *valid_toml =
+        "[bar-1]\nheight = 32\n"
+        "[wallpaper.DP-1]\n"
+        "enabled = true\n"
+        "folder = \"/tmp/wp\"\n"
+        "interval_sec = 120\n"
+        "effect = \"fade\"\n"
+        "animation_ms = 500\n"
+        "order = \"sequential\"\n"
+        "mode = \"fit\"\n"
+        "[wallpaper.HDMI-A-1]\n"
+        "effect = \"wipe\"\n";
+    bool ok = config_load_str_keep(&ca, valid_toml, err, sizeof(err));
+    CHECK(ok, "wallpaper.MONITOR: valid overrides load (%s)", err);
+    if (ok) {
+        CHECK(ca.cfg.nwallpaper_monitors == 2,
+              "wallpaper.MONITOR: parsed 2 monitor overrides (got %d)",
+              ca.cfg.nwallpaper_monitors);
+        const WallpaperMonitorCfg *m0 = &ca.cfg.wallpaper_monitors[0];
+        const WallpaperMonitorCfg *m1 = &ca.cfg.wallpaper_monitors[1];
+        CHECK(strcmp(m0->name, "DP-1") == 0 &&
+              m0->enabled && m0->enabled_set &&
+              strcmp(m0->folder, "/tmp/wp") == 0 && m0->folder_set &&
+              m0->interval_sec == 120 && m0->interval_sec_set &&
+              strcmp(m0->effect, "fade") == 0 && m0->effect_set &&
+              m0->animation_ms == 500 && m0->animation_ms_set &&
+              strcmp(m0->order, "sequential") == 0 && m0->order_set &&
+              strcmp(m0->mode, "fit") == 0 && m0->mode_set,
+              "wallpaper.DP-1: all override fields and *_set flags populated");
+        CHECK(strcmp(m1->name, "HDMI-A-1") == 0 &&
+              strcmp(m1->effect, "wipe") == 0 && m1->effect_set &&
+              !m1->enabled_set && !m1->folder_set && !m1->interval_sec_set &&
+              !m1->animation_ms_set && !m1->order_set && !m1->mode_set,
+              "wallpaper.HDMI-A-1: unset fields remain unset and valid");
+    }
+    config_arena_destroy(&ca);
+
+    static const struct {
+        const char *name;
+        const char *toml;
+        bool want_ok;
+        const char *err_sub;
+    } cases[] = {
+        { "effect=slide-left ok", "[wallpaper.DP-1]\neffect = \"slide-left\"\n", true, NULL },
+        { "effect=slide-up ok",   "[wallpaper.DP-1]\neffect = \"slide-up\"\n",   true, NULL },
+        { "effect=none ok",       "[wallpaper.DP-1]\neffect = \"none\"\n",       true, NULL },
+        { "order=shuffle ok",     "[wallpaper.DP-1]\norder = \"shuffle\"\n",     true, NULL },
+        { "mode=fill ok",         "[wallpaper.DP-1]\nmode = \"fill\"\n",         true, NULL },
+        { "mode=stretch ok",      "[wallpaper.DP-1]\nmode = \"stretch\"\n",      true, NULL },
+        { "animation_ms=0 ok",    "[wallpaper.DP-1]\nanimation_ms = 0\n",      true, NULL },
+        { "animation_ms=10000 ok","[wallpaper.DP-1]\nanimation_ms = 10000\n",  true, NULL },
+        { "effect=slide bad",     "[wallpaper.DP-1]\neffect = \"slide\"\n",      false, "effect" },
+        { "order=random bad",     "[wallpaper.DP-1]\norder = \"random\"\n",      false, "order" },
+        { "mode=tile bad",        "[wallpaper.DP-1]\nmode = \"tile\"\n",         false, "mode" },
+        { "animation_ms=-1 bad",  "[wallpaper.DP-1]\nanimation_ms = -1\n",     false, "animation_ms" },
+        { "animation_ms=10001 bad","[wallpaper.DP-1]\nanimation_ms = 10001\n", false, "animation_ms" },
+    };
+    bool all_ok = true;
+    int bad_idx = -1;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool res = config_load_str(cases[i].toml, err, sizeof(err));
+        if (res != cases[i].want_ok ||
+            (!res && cases[i].err_sub &&
+             (strstr(err, cases[i].err_sub) == NULL ||
+              strstr(err, "wallpaper.DP-1") == NULL))) {
+            all_ok = false;
+            bad_idx = (int)i;
+            break;
+        }
+    }
+    CHECK(all_ok, "wallpaper.MONITOR: all %zu validation cases passed (first fail=%d)",
+          sizeof(cases) / sizeof(cases[0]), bad_idx);
+}
+
+static void test_pill_config(void) {
+    char err[MAX_ERROR];
+    ConfigArena ca, ca2;
+    config_arena_init(&ca);
+    config_arena_init(&ca2);
+
+    const char *toml =
+        "[bar-1]\n"
+        "left = [\"pill-main\", \"pill-alias\"]\n"
+        "right = [\"pill-dflt\"]\n"
+        "[pill-main]\n"
+        "widgets = [\"taglist\", \"taskbar\"]\n"
+        "background = \"#112233\"\n"
+        "round = 12\n"
+        "padding = 10\n"
+        "spacing = 5\n"
+        "margin = 6\n"
+        "border_color = \"#445566\"\n"
+        "border_width = 2\n"
+        "opacity = 90\n"
+        "bg_opacity = 75\n"
+        "[pill-alias]\n"
+        "widgets = [\"clock\", \"lua:network\"]\n"
+        "bg = \"#abcdef\"\n"
+        "radius = 16\n"
+        "margin = 10\n"
+        "margin_x = 4\n"
+        "[pill-dflt]\n"
+        "widgets = [\"tray\"]\n";
+
+    bool ok = config_load_str_keep(&ca, toml, err, sizeof(err));
+    CHECK(ok, "pill: valid multi-pill config loads (%s)", err);
+    if (ok) {
+        CHECK(ca.cfg.npills == 3, "pill: parsed 3 pills (got %d)", ca.cfg.npills);
+        const PillCfg *pm = config_find_pill(&ca.cfg, "pill-main");
+        const PillCfg *pa = config_find_pill(&ca.cfg, "pill-alias");
+        const PillCfg *pd = config_find_pill(&ca.cfg, "pill-dflt");
+        CHECK(pm != NULL && pa != NULL && pd != NULL,
+              "pill: config_find_pill finds all 3 pills");
+        CHECK(config_find_pill(&ca.cfg, "pill-missing") == NULL &&
+              config_find_pill(&ca.cfg, "") == NULL &&
+              config_find_pill(&ca.cfg, NULL) == NULL &&
+              config_find_pill(NULL, "pill-main") == NULL,
+              "pill: config_find_pill returns NULL for missing/empty/NULL");
+        if (pm) {
+            CHECK(pm->nwidgets == 2 &&
+                  strcmp(pm->widgets[0], "taglist") == 0 &&
+                  strcmp(pm->widgets[1], "taskbar") == 0 &&
+                  strcmp(pm->background, "#112233") == 0 &&
+                  pm->round == 12 && pm->padding == 10 && pm->spacing == 5 &&
+                  pm->margin == 6 && pm->margin_x == 6 && pm->margin_y == 6 &&
+                  strcmp(pm->border_color, "#445566") == 0 &&
+                  pm->border_width == 2 &&
+                  pm->opacity == 90 && pm->bg_opacity == 75,
+                  "pill-main: all fields and margin shorthand parsed");
+        }
+        if (pa) {
+            CHECK(pa->nwidgets == 2 &&
+                  strcmp(pa->widgets[0], "clock") == 0 &&
+                  strcmp(pa->widgets[1], "lua:network") == 0 &&
+                  strcmp(pa->background, "#abcdef") == 0 &&
+                  pa->round == 16 &&
+                  pa->margin == 10 && pa->margin_x == 4 && pa->margin_y == 10,
+                  "pill-alias: bg/radius aliases, lua child, margin_x override parsed");
+        }
+        if (pd) {
+            CHECK(pd->nwidgets == 1 &&
+                  pd->background[0] == '\0' &&
+                  pd->round == 0 && pd->padding == 8 && pd->spacing == 6 &&
+                  pd->margin_x == 0 && pd->margin_y == 0 &&
+                  strcmp(pd->border_color, "#ffffff20") == 0 &&
+                  pd->border_width == 0 &&
+                  pd->opacity == OPACITY_UNSET && pd->bg_opacity == OPACITY_UNSET,
+                  "pill-dflt: defaults populated cleanly");
+        }
+
+        /* config_diff emits CONFIG_DIFF_BARS for pill changes. */
+        bool ok2 = config_load_str_keep(&ca2, toml, err, sizeof(err));
+        CHECK(ok2 && config_diff(&ca.cfg, &ca2.cfg) == CONFIG_DIFF_NONE,
+              "pill: identical configs yield CONFIG_DIFF_NONE");
+        if (ok2) {
+            Config mod = ca2.cfg;
+            PillCfg mpills[3];
+            memcpy(mpills, ca2.cfg.pills, sizeof(mpills));
+            mod.pills = mpills;
+
+            mpills[0].round = 20;
+            CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+                  "pill: round change emits only CONFIG_DIFF_BARS");
+            mpills[0].round = 12;
+
+            strcpy(mpills[0].background, "#ff0000");
+            CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+                  "pill: background change emits only CONFIG_DIFF_BARS");
+            strcpy(mpills[0].background, "#112233");
+
+            mpills[0].border_width = 4;
+            CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+                  "pill: border_width change emits only CONFIG_DIFF_BARS");
+            mpills[0].border_width = 2;
+
+            mpills[0].bg_opacity = 40;
+            CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+                  "pill: bg_opacity change emits only CONFIG_DIFF_BARS");
+            mpills[0].bg_opacity = 75;
+
+            mpills[0].margin_y = 9;
+            CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+                  "pill: margin_y change emits only CONFIG_DIFF_BARS");
+            mpills[0].margin_y = 6;
+
+            strcpy(mpills[2].name, "pill-renamed");
+            CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+                  "pill: name change emits only CONFIG_DIFF_BARS");
+            strcpy(mpills[2].name, "pill-dflt");
+
+            mod.npills = 2;
+            CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+                  "pill: pill count change emits only CONFIG_DIFF_BARS");
+        }
+    }
+    config_arena_destroy(&ca);
+    config_arena_destroy(&ca2);
+
+    static const struct {
+        const char *name;
+        const char *toml;
+        const char *err_sub;
+    } bad_cases[] = {
+        { "empty pill (no widgets key)", "[pill-empty]\nbackground = \"#111\"\n", "empty" },
+        { "empty pill (widgets = [])",   "[pill-empty]\nwidgets = []\n", "empty" },
+        { "unknown built-in child",      "[pill-x]\nwidgets = [\"bogus\"]\n", "unknown widget" },
+        { "date child rejected",         "[pill-x]\nwidgets = [\"date\"]\n", "unknown widget" },
+        { "nested pill rejected",        "[pill-a]\nwidgets = [\"clock\"]\n[pill-b]\nwidgets = [\"pill-a\"]\n", "nest" },
+        { "empty lua: child rejected",   "[pill-x]\nwidgets = [\"lua:\"]\n", "invalid lua" },
+        { "empty child string",          "[pill-x]\nwidgets = [\"\"]\n", "empty" },
+        { "dangling pill in left",       "[bar-1]\nleft = [\"pill-nope\"]\n", "unknown pill" },
+        { "dangling pill in center",     "[bar-1]\ncenter = [\"pill-nope\"]\n", "unknown pill" },
+        { "dangling pill in right",      "[bar-1]\nright = [\"pill-nope\"]\n", "unknown pill" },
+        { "malformed header [pill-]",    "[pill-]\nwidgets = [\"clock\"]\n", "invalid pill section" },
+        { "malformed header space",      "[pill-a b]\nwidgets = [\"clock\"]\n", "invalid pill section" },
+        { "malformed header dot",        "[pill-a.b]\nwidgets = [\"clock\"]\n", "invalid pill section" },
+        { "malformed header slash",      "[pill-a/b]\nwidgets = [\"clock\"]\n", "invalid pill section" },
+        { "round > 64",                  "[pill-x]\nwidgets = [\"clock\"]\nround = 65\n", "round" },
+        { "round < 0",                   "[pill-x]\nwidgets = [\"clock\"]\nround = -1\n", "round" },
+        { "padding > 64",                "[pill-x]\nwidgets = [\"clock\"]\npadding = 65\n", "padding" },
+        { "spacing > 64",                "[pill-x]\nwidgets = [\"clock\"]\nspacing = 65\n", "spacing" },
+        { "margin > 64",                 "[pill-x]\nwidgets = [\"clock\"]\nmargin = 65\n", "margin" },
+        { "margin_x > 64",               "[pill-x]\nwidgets = [\"clock\"]\nmargin_x = 65\n", "margin_x" },
+        { "margin_y < 0",                "[pill-x]\nwidgets = [\"clock\"]\nmargin_y = -1\n", "margin_y" },
+        { "border_width > 8",            "[pill-x]\nwidgets = [\"clock\"]\nborder_width = 9\n", "border_width" },
+        { "opacity > 100",               "[pill-x]\nwidgets = [\"clock\"]\nopacity = 101\n", "opacity" },
+        { "bg_opacity invalid",          "[pill-x]\nwidgets = [\"clock\"]\nbg_opacity = bad\n", "bg_opacity" },
+    };
+    bool all_bad_ok = true;
+    int bad_idx = -1;
+    for (size_t i = 0; i < sizeof(bad_cases) / sizeof(bad_cases[0]); i++) {
+        bool res = config_load_str(bad_cases[i].toml, err, sizeof(err));
+        if (res || (bad_cases[i].err_sub && strstr(err, bad_cases[i].err_sub) == NULL)) {
+            all_bad_ok = false;
+            bad_idx = (int)i;
+            break;
+        }
+    }
+    CHECK(all_bad_ok, "pill: all %zu invalid cases rejected cleanly (first fail=%d err=\"%s\")",
+          sizeof(bad_cases) / sizeof(bad_cases[0]), bad_idx, all_bad_ok ? "" : err);
+
+    /* Overlong pill section name (>= 64 bytes) rejected. */
+    char long_pill[160];
+    snprintf(long_pill, sizeof(long_pill),
+             "[pill-%060d]\nwidgets = [\"clock\"]\n", 1);
+    CHECK(!config_load_str(long_pill, err, sizeof(err)) &&
+          strstr(err, "invalid pill section") != NULL,
+          "pill: section name >= 64 chars rejected (%s)", err);
+}
+
+static void test_bar_round_margin_border(void) {
+    char err[MAX_ERROR];
+    ConfigArena ca;
+    config_arena_init(&ca);
+
+    const char *toml =
+        "[bar-1]\n"
+        "height = 32\n"
+        "round = 12\n"
+        "margin = 8\n"
+        "border = true\n"
+        "border_color = \"#223344\"\n"
+        "border_width = 2\n"
+        "[bar-2]\n"
+        "radius = 20\n"
+        "margin = 12\n"
+        "margin_x = 4\n"
+        "[bar-3]\n"
+        "margin = 12\n"
+        "margin_y = 2\n"
+        "[bar-4]\n"
+        "margin = 12\n"
+        "margin_x = 0\n"
+        "margin_y = 3\n";
+
+    bool ok = config_load_str_keep(&ca, toml, err, sizeof(err));
+    CHECK(ok, "bar floating: valid config loads (%s)", err);
+    if (ok) {
+        CHECK(ca.cfg.nbar == 4, "bar floating: 4 bars loaded (got %d)", ca.cfg.nbar);
+        const BarCfg *b1 = &ca.cfg.bars[0];
+        const BarCfg *b2 = &ca.cfg.bars[1];
+        const BarCfg *b3 = &ca.cfg.bars[2];
+        const BarCfg *b4 = &ca.cfg.bars[3];
+        CHECK(b1->round == 12 && b1->margin == 8 && b1->margin_x == 8 &&
+              b1->margin_y == 8 && b1->border &&
+              strcmp(b1->border_color, "#223344") == 0 && b1->border_width == 2,
+              "bar-1: round, margin shorthand, and 4-sided border parsed");
+        CHECK(b2->round == 20 && b2->margin == 12 &&
+              b2->margin_x == 4 && b2->margin_y == 12 && !b2->border,
+              "bar-2: radius alias and margin_x override precedence");
+        CHECK(b3->margin == 12 && b3->margin_x == 12 && b3->margin_y == 2,
+              "bar-3: margin_y override precedence");
+        CHECK(b4->margin == 12 && b4->margin_x == 0 && b4->margin_y == 3,
+              "bar-4: explicit margin_x=0 overrides margin=12");
+
+        Config mod = ca.cfg;
+        BarCfg mb[4];
+        memcpy(mb, ca.cfg.bars, sizeof(mb));
+        mod.bars = mb;
+        mb[0].round = 14;
+        CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+              "bar floating: round diff -> CONFIG_DIFF_BARS");
+        mb[0].round = 12;
+        mb[0].margin_x = 10;
+        CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+              "bar floating: margin_x diff -> CONFIG_DIFF_BARS");
+        mb[0].margin_x = 8;
+        mb[0].border = false;
+        CHECK(config_diff(&ca.cfg, &mod) == CONFIG_DIFF_BARS,
+              "bar floating: border diff -> CONFIG_DIFF_BARS");
+    }
+    config_arena_destroy(&ca);
+
+    static const struct {
+        const char *name;
+        const char *toml;
+        bool want_ok;
+        const char *err_sub;
+    } cases[] = {
+        { "round=0 ok",       "[bar-1]\nround = 0\n",     true,  NULL },
+        { "round=64 ok",      "[bar-1]\nround = 64\n",    true,  NULL },
+        { "round=-1 bad",     "[bar-1]\nround = -1\n",    false, "round" },
+        { "round=65 bad",     "[bar-1]\nround = 65\n",    false, "round" },
+        { "margin=0 ok",      "[bar-1]\nmargin = 0\n",    true,  NULL },
+        { "margin=256 ok",    "[bar-1]\nmargin = 256\n",  true,  NULL },
+        { "margin=-1 bad",    "[bar-1]\nmargin = -1\n",   false, "margin" },
+        { "margin=257 bad",   "[bar-1]\nmargin = 257\n",  false, "margin" },
+        { "margin_x=-1 bad",  "[bar-1]\nmargin_x = -1\n", false, "margin_x" },
+        { "margin_x=257 bad", "[bar-1]\nmargin_x = 257\n",false, "margin_x" },
+        { "margin_y=-1 bad",  "[bar-1]\nmargin_y = -1\n", false, "margin_y" },
+        { "margin_y=257 bad", "[bar-1]\nmargin_y = 257\n",false, "margin_y" },
+    };
+    bool all_ok = true;
+    int bad_idx = -1;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool res = config_load_str(cases[i].toml, err, sizeof(err));
+        if (res != cases[i].want_ok ||
+            (!res && cases[i].err_sub && strstr(err, cases[i].err_sub) == NULL)) {
+            all_ok = false;
+            bad_idx = (int)i;
+            break;
+        }
+    }
+    CHECK(all_ok, "bar floating: all %zu range cases passed (first fail=%d)",
+          sizeof(cases) / sizeof(cases[0]), bad_idx);
+
+    /* bar_effective_exclusive() */
+    CHECK(bar_effective_exclusive(32, 8, false) == 0 &&
+          bar_effective_exclusive(32, 0, false) == 0 &&
+          bar_effective_exclusive(-4, -8, false) == 0,
+          "bar_effective_exclusive: exclusive=false always returns 0");
+    CHECK(bar_effective_exclusive(32, 8, true) == 40 &&
+          bar_effective_exclusive(32, 0, true) == 32 &&
+          bar_effective_exclusive(32, -10, true) == 32 &&
+          bar_effective_exclusive(0, 6, true) == 6 &&
+          bar_effective_exclusive(-5, 6, true) == 6 &&
+          bar_effective_exclusive(-5, -3, true) == 0,
+          "bar_effective_exclusive: handles positive/zero/negative thick & margin");
+
+    /* bar_dropdown_place_margined() across all 4 positions, exclusive true/false */
+    BarDropdownPlace p;
+    p = bar_dropdown_place_margined("top", 1900, 32, 10, 6, true, 100, 240, 180);
+    CHECK(p.anchor_top && p.anchor_x == 0 && p.margin_x == 110 && p.margin_y == 2 &&
+          p.w == 240 && p.h == 180,
+          "dropdown_margined: top exclusive offsets only along-bar margin_x (got %d,%d)",
+          p.margin_x, p.margin_y);
+    p = bar_dropdown_place_margined("top", 1900, 32, 10, 6, false, 100, 240, 180);
+    CHECK(p.anchor_top && p.anchor_x == 0 && p.margin_x == 110 && p.margin_y == 40,
+          "dropdown_margined: top non-exclusive clears margin_y+bar_h+2 (got %d,%d)",
+          p.margin_x, p.margin_y);
+
+    p = bar_dropdown_place_margined("bottom", 1900, 32, 10, 6, true, 100, 240, 180);
+    CHECK(!p.anchor_top && p.anchor_x == 0 && p.margin_x == 110 && p.margin_y == 2,
+          "dropdown_margined: bottom exclusive avoids double-counting (got %d,%d)",
+          p.margin_x, p.margin_y);
+    p = bar_dropdown_place_margined("bottom", 1900, 32, 10, 6, false, 100, 240, 180);
+    CHECK(!p.anchor_top && p.anchor_x == 0 && p.margin_x == 110 && p.margin_y == 40,
+          "dropdown_margined: bottom non-exclusive clears margin_y+bar_h+2 (got %d,%d)",
+          p.margin_x, p.margin_y);
+
+    p = bar_dropdown_place_margined("left", 36, 1060, 8, 10, true, 150, 240, 180);
+    CHECK(p.anchor_top && p.anchor_x == 0 && p.margin_x == 2 && p.margin_y == 160,
+          "dropdown_margined: left exclusive offsets only margin_y (got %d,%d)",
+          p.margin_x, p.margin_y);
+    p = bar_dropdown_place_margined("left", 36, 1060, 8, 10, false, 150, 240, 180);
+    CHECK(p.anchor_top && p.anchor_x == 0 && p.margin_x == 46 && p.margin_y == 160,
+          "dropdown_margined: left non-exclusive clears margin_x+bar_w+2 (got %d,%d)",
+          p.margin_x, p.margin_y);
+
+    p = bar_dropdown_place_margined("right", 36, 1060, 8, 10, true, 150, 240, 180);
+    CHECK(p.anchor_top && p.anchor_x == 1 && p.margin_x == 2 && p.margin_y == 160,
+          "dropdown_margined: right exclusive avoids double-counting (got %d,%d)",
+          p.margin_x, p.margin_y);
+    p = bar_dropdown_place_margined("right", 36, 1060, 8, 10, false, 150, 240, 180);
+    CHECK(p.anchor_top && p.anchor_x == 1 && p.margin_x == 46 && p.margin_y == 160,
+          "dropdown_margined: right non-exclusive clears margin_x+bar_w+2 (got %d,%d)",
+          p.margin_x, p.margin_y);
+
+    p = bar_dropdown_place_margined("top", 1900, 32, -5, -7, false, 100, 240, 180);
+    CHECK(p.margin_x == 100 && p.margin_y == 34,
+          "dropdown_margined: negative margins clamped to 0 (got %d,%d)",
+          p.margin_x, p.margin_y);
+    p = bar_dropdown_place_margined("top", 1900, 32, 10, 6, false, 100, 0, 180);
+    CHECK(p.w == 0 && p.h == 0,
+          "dropdown_margined: invalid dd_w=0 returns empty placement");
+}
+
+static cairo_surface_t *make_test_surf(int w, int h, uint32_t px) {
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (!s || cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) return s;
+    unsigned char *data = cairo_image_surface_get_data(s);
+    int stride = cairo_image_surface_get_stride(s);
+    for (int y = 0; y < h; y++) {
+        uint32_t *row = (uint32_t *)(void *)(data + (size_t)y * (size_t)stride);
+        for (int x = 0; x < w; x++) row[x] = px;
+    }
+    cairo_surface_mark_dirty(s);
+    return s;
+}
+
+static void test_capture_cache_and_shm(void) {
+    /* 1. CaptureCache LRU by max_entries, refcount, replace, invalidate. */
+    cairo_surface_t *s1 = make_test_surf(2, 2, 0xFFFF0000u);
+    cairo_surface_t *s2 = make_test_surf(2, 2, 0xFF00FF00u);
+    cairo_surface_t *s3 = make_test_surf(2, 2, 0xFF0000FFu);
+    cairo_surface_t *s4 = make_test_surf(2, 2, 0xFFFFFF00u);
+    cairo_surface_t *sbig = make_test_surf(4, 4, 0xFF112233u);
+    size_t unit_bytes = (size_t)cairo_image_surface_get_stride(s1) * 2u;
+    size_t big_bytes = (size_t)cairo_image_surface_get_stride(sbig) * 4u;
+
+    CaptureCache *cc = capture_cache_create(3, unit_bytes * 10u);
+    CHECK(cc != NULL && capture_cache_count(cc) == 0 && capture_cache_bytes(cc) == 0,
+          "capture_cache: created empty");
+
+    capture_cache_put(cc, 1, 800, 600, 1000, s1);
+    capture_cache_put(cc, 2, 800, 600, 1010, s2);
+    capture_cache_put(cc, 3, 800, 600, 1020, s3);
+    CHECK(capture_cache_count(cc) == 3 &&
+          capture_cache_bytes(cc) == unit_bytes * 3u,
+          "capture_cache: holds 3 entries with exact byte count");
+
+    /* Get bumps id=1 to MRU and returns a new reference. */
+    int ww = 0, wh = 0;
+    uint64_t ts = 0;
+    unsigned ref_before = cairo_surface_get_reference_count(s1);
+    cairo_surface_t *got = capture_cache_get(cc, 1, &ww, &wh, &ts);
+    CHECK(got == s1 && ww == 800 && wh == 600 && ts == 1000 &&
+          cairo_surface_get_reference_count(s1) == ref_before + 1u,
+          "capture_cache: get returns referenced surface & metadata");
+    if (got) cairo_surface_destroy(got);
+    CHECK(cairo_surface_get_reference_count(s1) == ref_before,
+          "capture_cache: destroying returned ref restores refcount");
+
+    /* Order is now 1 (MRU), 3, 2 (LRU). Inserting 4 evicts 2. */
+    capture_cache_put(cc, 4, 640, 480, 1030, s4);
+    CHECK(capture_cache_count(cc) == 3 &&
+          capture_cache_get(cc, 2, NULL, NULL, NULL) == NULL,
+          "capture_cache: max_entries evicts LRU entry #2 after #1 bump");
+    cairo_surface_t *g1 = capture_cache_get(cc, 1, NULL, NULL, NULL);
+    cairo_surface_t *g3 = capture_cache_get(cc, 3, NULL, NULL, NULL);
+    cairo_surface_t *g4 = capture_cache_get(cc, 4, NULL, NULL, NULL);
+    CHECK(g1 == s1 && g3 == s3 && g4 == s4,
+          "capture_cache: MRU entries #1, #3, #4 survived eviction");
+    if (g1) cairo_surface_destroy(g1);
+    if (g3) cairo_surface_destroy(g3);
+    if (g4) cairo_surface_destroy(g4);
+
+    /* Replace existing entry updates metadata without increasing count. */
+    capture_cache_put(cc, 1, 1024, 768, 2000, s2);
+    g1 = capture_cache_get(cc, 1, &ww, &wh, &ts);
+    CHECK(g1 == s2 && ww == 1024 && wh == 768 && ts == 2000 &&
+          capture_cache_count(cc) == 3,
+          "capture_cache: put replaces existing client entry in place");
+    if (g1) cairo_surface_destroy(g1);
+
+    /* Invalidate removes target entry cleanly. */
+    capture_cache_invalidate(cc, 3);
+    CHECK(capture_cache_count(cc) == 2 &&
+          capture_cache_bytes(cc) == unit_bytes * 2u &&
+          capture_cache_get(cc, 3, NULL, NULL, NULL) == NULL,
+          "capture_cache: invalidate drops entry and updates byte count");
+    capture_cache_invalidate(cc, 999); /* no-op */
+    capture_cache_destroy(cc);
+
+    /* 2. Eviction by max_bytes + oversize rejection (including prior drop). */
+    cc = capture_cache_create(10, unit_bytes * 2u);
+    capture_cache_put(cc, 10, 100, 100, 500, s1);
+    capture_cache_put(cc, 20, 100, 100, 510, s2);
+    capture_cache_put(cc, 30, 100, 100, 520, s3);
+    CHECK(capture_cache_count(cc) == 2 &&
+          capture_cache_bytes(cc) == unit_bytes * 2u &&
+          capture_cache_get(cc, 10, NULL, NULL, NULL) == NULL,
+          "capture_cache: max_bytes evicts oldest entry #10");
+    /* Oversize surface (big_bytes > 2*unit_bytes) is rejected and drops #20. */
+    CHECK(big_bytes > unit_bytes * 2u, "capture_cache: test big surface exceeds max_bytes");
+    capture_cache_put(cc, 20, 400, 400, 600, sbig);
+    CHECK(capture_cache_count(cc) == 1 &&
+          capture_cache_get(cc, 20, NULL, NULL, NULL) == NULL,
+          "capture_cache: oversize put rejected and removes prior entry");
+    capture_cache_put(cc, 99, 400, 400, 610, sbig);
+    CHECK(capture_cache_count(cc) == 1 &&
+          capture_cache_get(cc, 99, NULL, NULL, NULL) == NULL,
+          "capture_cache: oversize new entry rejected cleanly");
+    capture_cache_destroy(cc);
+
+    /* 3. Reconcile (drop closed, keep resized) + needs_refresh. */
+    cc = capture_cache_create(8, unit_bytes * 16u);
+    capture_cache_put(cc, 1, 800, 600, 1000, s1);
+    capture_cache_put(cc, 2, 800, 600, 1000, s2);
+    capture_cache_put(cc, 3, 800, 600, 1000, s3);
+    CaptureClientSnap snaps[] = {
+        { .client_id = 1, .width = 800, .height = 600 },
+        { .client_id = 2, .width = 900, .height = 600 }, /* resized */
+    };
+    capture_cache_reconcile(cc, snaps, 2);
+    g1 = capture_cache_get(cc, 1, NULL, NULL, NULL);
+    cairo_surface_t *g2 = capture_cache_get(cc, 2, NULL, NULL, NULL);
+    g3 = capture_cache_get(cc, 3, NULL, NULL, NULL);
+    CHECK(capture_cache_count(cc) == 2 && g1 == s1 && g2 == s2 && g3 == NULL,
+          "capture_cache: reconcile drops closed #3 and keeps resized #2");
+    if (g1) cairo_surface_destroy(g1);
+    if (g2) cairo_surface_destroy(g2);
+
+    CHECK(capture_cache_needs_refresh(NULL, 1, 800, 600, 1000, 500),
+          "capture_cache: needs_refresh(NULL) is true");
+    CHECK(capture_cache_needs_refresh(cc, 3, 800, 600, 1000, 500),
+          "capture_cache: needs_refresh true for missing client");
+    CHECK(capture_cache_needs_refresh(cc, 2, 900, 600, 1050, 500),
+          "capture_cache: needs_refresh true for resized client");
+    CHECK(capture_cache_needs_refresh(cc, 1, 800, 600, 1500, 500),
+          "capture_cache: needs_refresh true at stale age boundary");
+    CHECK(!capture_cache_needs_refresh(cc, 1, 800, 600, 1499, 500),
+          "capture_cache: needs_refresh false when fresh and same size");
+    CHECK(!capture_cache_needs_refresh(cc, 1, 800, 600, 99999, 0),
+          "capture_cache: needs_refresh ignores age when max_age_ms=0");
+
+    capture_cache_reconcile(cc, NULL, 0);
+    CHECK(capture_cache_count(cc) == 0 && capture_cache_bytes(cc) == 0,
+          "capture_cache: reconcile(NULL, 0) clears cache");
+    capture_cache_destroy(cc);
+    capture_cache_destroy(NULL);
+    CHECK(capture_cache_count(NULL) == 0 && capture_cache_bytes(NULL) == 0,
+          "capture_cache: NULL count/bytes are 0");
+
+    cairo_surface_destroy(s1);
+    cairo_surface_destroy(s2);
+    cairo_surface_destroy(s3);
+    cairo_surface_destroy(s4);
+    cairo_surface_destroy(sbig);
+
+    /* 4. capture_shm_to_cairo(): all 4 formats. */
+    uint32_t fmt_src[1] = { 0x40112233u };
+    cairo_surface_t *f_argb = capture_shm_to_cairo(
+        (const uint8_t *)fmt_src, 1, 1, 4, CAPTURE_SHM_FORMAT_ARGB8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_NORMAL, 0, 0);
+    cairo_surface_t *f_xrgb = capture_shm_to_cairo(
+        (const uint8_t *)fmt_src, 1, 1, 4, CAPTURE_SHM_FORMAT_XRGB8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_NORMAL, 0, 0);
+    cairo_surface_t *f_abgr = capture_shm_to_cairo(
+        (const uint8_t *)fmt_src, 1, 1, 4, CAPTURE_SHM_FORMAT_ABGR8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_NORMAL, 0, 0);
+    cairo_surface_t *f_xbgr = capture_shm_to_cairo(
+        (const uint8_t *)fmt_src, 1, 1, 4, CAPTURE_SHM_FORMAT_XBGR8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_NORMAL, 0, 0);
+    CHECK(f_argb && pixel_at(f_argb, 0, 0) == 0x40112233u &&
+          f_xrgb && pixel_at(f_xrgb, 0, 0) == 0xFF112233u &&
+          f_abgr && pixel_at(f_abgr, 0, 0) == 0x40332211u &&
+          f_xbgr && pixel_at(f_xbgr, 0, 0) == 0xFF332211u,
+          "capture_shm: ARGB8888/XRGB8888/ABGR8888/XBGR8888 decoded accurately");
+    if (f_argb) cairo_surface_destroy(f_argb);
+    if (f_xrgb) cairo_surface_destroy(f_xrgb);
+    if (f_abgr) cairo_surface_destroy(f_abgr);
+    if (f_xbgr) cairo_surface_destroy(f_xbgr);
+
+    /* 5. Transforms on a 3x2 distinct-pixel buffer. */
+    const uint32_t grid[6] = {
+        0xFF000001u, 0xFF000002u, 0xFF000003u,
+        0xFF000011u, 0xFF000012u, 0xFF000013u,
+    };
+    cairo_surface_t *tn = capture_shm_to_cairo(
+        (const uint8_t *)grid, 3, 2, 12, CAPTURE_SHM_FORMAT_ARGB8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_NORMAL, 0, 0);
+    cairo_surface_t *t90 = capture_shm_to_cairo(
+        (const uint8_t *)grid, 3, 2, 12, CAPTURE_SHM_FORMAT_ARGB8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_90, 0, 0);
+    cairo_surface_t *t180 = capture_shm_to_cairo(
+        (const uint8_t *)grid, 3, 2, 12, CAPTURE_SHM_FORMAT_ARGB8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_180, 0, 0);
+    cairo_surface_t *t270 = capture_shm_to_cairo(
+        (const uint8_t *)grid, 3, 2, 12, CAPTURE_SHM_FORMAT_ARGB8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_270, 0, 0);
+    cairo_surface_t *tf90 = capture_shm_to_cairo(
+        (const uint8_t *)grid, 3, 2, 12, CAPTURE_SHM_FORMAT_ARGB8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_FLIPPED_90, 0, 0);
+
+    CHECK(tn && surface_w(tn) == 3 && surface_h(tn) == 2 &&
+          pixel_at(tn, 0, 0) == 0xFF000001u && pixel_at(tn, 2, 1) == 0xFF000013u,
+          "capture_shm: transform NORMAL preserves 3x2 pixels");
+    CHECK(t90 && surface_w(t90) == 2 && surface_h(t90) == 3 &&
+          pixel_at(t90, 0, 0) == 0xFF000011u && pixel_at(t90, 1, 0) == 0xFF000001u &&
+          pixel_at(t90, 0, 2) == 0xFF000013u && pixel_at(t90, 1, 2) == 0xFF000003u,
+          "capture_shm: transform 90 rotates to 2x3 accurately");
+    CHECK(t180 && surface_w(t180) == 3 && surface_h(t180) == 2 &&
+          pixel_at(t180, 0, 0) == 0xFF000013u && pixel_at(t180, 2, 1) == 0xFF000001u,
+          "capture_shm: transform 180 rotates accurately");
+    CHECK(t270 && surface_w(t270) == 2 && surface_h(t270) == 3 &&
+          pixel_at(t270, 0, 0) == 0xFF000003u && pixel_at(t270, 1, 0) == 0xFF000013u &&
+          pixel_at(t270, 0, 2) == 0xFF000001u && pixel_at(t270, 1, 2) == 0xFF000011u,
+          "capture_shm: transform 270 rotates to 2x3 accurately");
+    CHECK(tf90 && surface_w(tf90) == 2 && surface_h(tf90) == 3 &&
+          pixel_at(tf90, 0, 0) == 0xFF000001u && pixel_at(tf90, 1, 0) == 0xFF000011u &&
+          pixel_at(tf90, 0, 1) == 0xFF000002u && pixel_at(tf90, 1, 2) == 0xFF000013u,
+          "capture_shm: transform FLIPPED_90 transposes to 2x3 accurately");
+    if (tn) cairo_surface_destroy(tn);
+    if (t90) cairo_surface_destroy(t90);
+    if (t180) cairo_surface_destroy(t180);
+    if (t270) cairo_surface_destroy(t270);
+    if (tf90) cairo_surface_destroy(tf90);
+
+    /* 6. Crop clamping + downsampling (box-filter + aspect preservation). */
+    cairo_surface_t *cropped = capture_shm_to_cairo(
+        (const uint8_t *)grid, 3, 2, 12, CAPTURE_SHM_FORMAT_ARGB8888,
+        -2, -1, 4, 2, CAPTURE_TRANSFORM_NORMAL, 0, 0);
+    CHECK(cropped && surface_w(cropped) == 2 && surface_h(cropped) == 1 &&
+          pixel_at(cropped, 0, 0) == 0xFF000001u && pixel_at(cropped, 1, 0) == 0xFF000002u,
+          "capture_shm: crop clamps negative origin cleanly");
+    if (cropped) cairo_surface_destroy(cropped);
+
+    cairo_surface_t *cropped_br = capture_shm_to_cairo(
+        (const uint8_t *)grid, 3, 2, 12, CAPTURE_SHM_FORMAT_ARGB8888,
+        2, 1, 10, 10, CAPTURE_TRANSFORM_NORMAL, 0, 0);
+    CHECK(cropped_br && surface_w(cropped_br) == 1 && surface_h(cropped_br) == 1 &&
+          pixel_at(cropped_br, 0, 0) == 0xFF000013u,
+          "capture_shm: crop clamps oversized right/bottom edge cleanly");
+    if (cropped_br) cairo_surface_destroy(cropped_br);
+
+    CHECK(capture_shm_to_cairo((const uint8_t *)grid, 3, 2, 12,
+                               CAPTURE_SHM_FORMAT_ARGB8888,
+                               5, 5, 2, 2, CAPTURE_TRANSFORM_NORMAL, 0, 0) == NULL,
+          "capture_shm: out-of-bounds crop returns NULL");
+
+    /* 4x4 image -> max 2x2: average of each 2x2 block. */
+    uint32_t img4[16];
+    for (int i = 0; i < 16; i++) img4[i] = 0x00000000u;
+    img4[0] = 0xFF000000u; img4[1] = 0xFFFFFFFFu;
+    img4[4] = 0xFF000000u; img4[5] = 0xFFFFFFFFu;
+    /* Top-right 2x2 solid red, bottom-left solid green, bottom-right solid blue. */
+    img4[2] = img4[3] = img4[6] = img4[7] = 0x80FF0000u;
+    img4[8] = img4[9] = img4[12] = img4[13] = 0x0000FF00u;
+    img4[10] = img4[11] = img4[14] = img4[15] = 0xFF0000FFu;
+    cairo_surface_t *ds = capture_shm_to_cairo(
+        (const uint8_t *)img4, 4, 4, 16, CAPTURE_SHM_FORMAT_XRGB8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_NORMAL, 2, 2);
+    CHECK(ds && surface_w(ds) == 2 && surface_h(ds) == 2 &&
+          pixel_at(ds, 0, 0) == 0xFF808080u &&
+          pixel_at(ds, 1, 0) == 0xFFFF0000u &&
+          pixel_at(ds, 0, 1) == 0xFF00FF00u &&
+          pixel_at(ds, 1, 1) == 0xFF0000FFu,
+          "capture_shm: 4x4->2x2 XRGB8888 box-filter averages and forces alpha=0xFF");
+    if (ds) cairo_surface_destroy(ds);
+
+    /* Aspect-preserving downsample: 8x4 into max 4x4 -> 4x2. */
+    uint32_t img8x4[32];
+    for (int i = 0; i < 32; i++) img8x4[i] = 0x80204060u;
+    cairo_surface_t *ds_ar = capture_shm_to_cairo(
+        (const uint8_t *)img8x4, 8, 4, 32, CAPTURE_SHM_FORMAT_ARGB8888,
+        0, 0, 0, 0, CAPTURE_TRANSFORM_NORMAL, 4, 4);
+    CHECK(ds_ar && surface_w(ds_ar) == 4 && surface_h(ds_ar) == 2 &&
+          pixel_at(ds_ar, 0, 0) == 0x80204060u,
+          "capture_shm: 8x4 into max 4x4 preserves aspect (4x2)");
+    if (ds_ar) cairo_surface_destroy(ds_ar);
+
+    /* Invalid decode inputs. */
+    CHECK(capture_shm_to_cairo(NULL, 1, 1, 4, CAPTURE_SHM_FORMAT_ARGB8888, 0, 0, 0, 0, 0, 0, 0) == NULL &&
+          capture_shm_to_cairo((const uint8_t *)grid, 0, 2, 12, CAPTURE_SHM_FORMAT_ARGB8888, 0, 0, 0, 0, 0, 0, 0) == NULL &&
+          capture_shm_to_cairo((const uint8_t *)grid, 3, 2, 8, CAPTURE_SHM_FORMAT_ARGB8888, 0, 0, 0, 0, 0, 0, 0) == NULL &&
+          capture_shm_to_cairo((const uint8_t *)grid, 3, 2, 12, 0xDEADBEEFu, 0, 0, 0, 0, 0, 0, 0) == NULL,
+          "capture_shm: rejects NULL/zero-dim/short-stride/unsupported-format");
+}
+
+static void test_default_layout_and_sound(void) {
+    char err[MAX_ERROR];
+
+    /* Feature 6: default bar layout contains "clock" and NOT "date". */
+    ConfigArena defca;
+    config_arena_init(&defca);
+    bool ok = config_load_str_keep(&defca, "[general]\nfont = \"Sans 10\"\n", err, sizeof(err));
+    CHECK(ok, "default layout: minimal general-only config loads (%s)", err);
+    if (ok) {
+        const BarCfg *b = &defca.cfg.bars[0];
+        bool right_has_clock = false, any_has_date = false;
+        for (int i = 0; i < b->nright; i++) {
+            if (strcmp(b->right[i], "clock") == 0) right_has_clock = true;
+            if (strcmp(b->right[i], "date") == 0) any_has_date = true;
+        }
+        for (int i = 0; i < b->nleft; i++)
+            if (strcmp(b->left[i], "date") == 0) any_has_date = true;
+        for (int i = 0; i < b->ncenter; i++)
+            if (strcmp(b->center[i], "date") == 0) any_has_date = true;
+        CHECK(right_has_clock && !any_has_date,
+              "default layout: def_right includes clock and omits date (nright=%d)",
+              b->nright);
+        CHECK(strcmp(defca.cfg.notifications.sound, "none") == 0 &&
+              defca.cfg.notifications.sound_low[0] == '\0' &&
+              defca.cfg.notifications.sound_normal[0] == '\0' &&
+              defca.cfg.notifications.sound_critical[0] == '\0' &&
+              defca.cfg.notifications.sound_cmd[0] == '\0' &&
+              defca.cfg.notifications.sound_volume == 100 &&
+              defca.cfg.notifications.sound_cooldown_ms == 250 &&
+              defca.cfg.notifications.respect_sound_hints,
+              "notifications sound: defaults match v0.9.0 spec");
+    }
+    config_arena_destroy(&defca);
+
+    /* Feature 7: config_sound_value_valid() */
+    CHECK(config_sound_value_valid("none", false) &&
+          config_sound_value_valid("default", false) &&
+          config_sound_value_valid("pop", false) &&
+          config_sound_value_valid("chime", false) &&
+          config_sound_value_valid("bell", false) &&
+          config_sound_value_valid("alert", false),
+          "sound_valid: accepts none and all 5 built-in presets");
+    CHECK(!config_sound_value_valid("", false) &&
+          config_sound_value_valid("", true),
+          "sound_valid: empty string respects allow_empty");
+    CHECK(config_sound_value_valid("/usr/share/sounds/a.wav", false) &&
+          config_sound_value_valid("~/sounds/a.wav", false) &&
+          config_sound_value_valid("./a.wav", false) &&
+          config_sound_value_valid("../a.wav", false),
+          "sound_valid: accepts /, ~/, ./, ../ paths");
+    CHECK(!config_sound_value_valid(NULL, true) &&
+          !config_sound_value_valid("bareword", true) &&
+          !config_sound_value_valid("sound.wav", true) &&
+          !config_sound_value_valid("/", true) &&
+          !config_sound_value_valid("~/", true) &&
+          !config_sound_value_valid("~", true) &&
+          !config_sound_value_valid("~user/a.wav", true) &&
+          !config_sound_value_valid("./", true) &&
+          !config_sound_value_valid("../", true) &&
+          !config_sound_value_valid("default\n", true) &&
+          !config_sound_value_valid("/tmp/a\x07.wav", true) &&
+          !config_sound_value_valid("/tmp/a\x7f.wav", true),
+          "sound_valid: rejects NULL, bare words, root/empty prefixes, control chars");
+
+    /* [notifications] sound parsing, validation, and config_diff */
+    ConfigArena s1, s2;
+    config_arena_init(&s1);
+    config_arena_init(&s2);
+    const char *st =
+        "[notifications]\n"
+        "sound = \"chime\"\n"
+        "sound_low = \"none\"\n"
+        "sound_normal = \"~/norm.wav\"\n"
+        "sound_critical = \"/tmp/crit.wav\"\n"
+        "sound_cmd = \"pw-play %s\"\n"
+        "sound_volume = 75\n"
+        "sound_cooldown_ms = 500\n"
+        "respect_sound_hints = false\n";
+    bool ok1 = config_load_str_keep(&s1, st, err, sizeof(err));
+    bool ok2 = config_load_str_keep(&s2, st, err, sizeof(err));
+    CHECK(ok1 && ok2, "notifications sound: valid config loads (%s)", err);
+    if (ok1 && ok2) {
+        const NotificationCfg *nc = &s1.cfg.notifications;
+        CHECK(strcmp(nc->sound, "chime") == 0 &&
+              strcmp(nc->sound_low, "none") == 0 &&
+              strcmp(nc->sound_normal, "~/norm.wav") == 0 &&
+              strcmp(nc->sound_critical, "/tmp/crit.wav") == 0 &&
+              strcmp(nc->sound_cmd, "pw-play %s") == 0 &&
+              nc->sound_volume == 75 && nc->sound_cooldown_ms == 500 &&
+              !nc->respect_sound_hints,
+              "notifications sound: all fields parsed");
+
+        Config c = s2.cfg;
+        strcpy(c.notifications.sound, "bell");
+        CHECK(config_diff(&s1.cfg, &c) == CONFIG_DIFF_NOTIFICATIONS,
+              "notifications sound: sound diff -> CONFIG_DIFF_NOTIFICATIONS");
+        c = s2.cfg;
+        strcpy(c.notifications.sound_critical, "alert");
+        CHECK(config_diff(&s1.cfg, &c) == CONFIG_DIFF_NOTIFICATIONS,
+              "notifications sound: sound_critical diff -> CONFIG_DIFF_NOTIFICATIONS");
+        c = s2.cfg;
+        strcpy(c.notifications.sound_cmd, "paplay %s");
+        CHECK(config_diff(&s1.cfg, &c) == CONFIG_DIFF_NOTIFICATIONS,
+              "notifications sound: sound_cmd diff -> CONFIG_DIFF_NOTIFICATIONS");
+        c = s2.cfg;
+        c.notifications.sound_volume = 50;
+        CHECK(config_diff(&s1.cfg, &c) == CONFIG_DIFF_NOTIFICATIONS,
+              "notifications sound: sound_volume diff -> CONFIG_DIFF_NOTIFICATIONS");
+        c = s2.cfg;
+        c.notifications.sound_cooldown_ms = 100;
+        CHECK(config_diff(&s1.cfg, &c) == CONFIG_DIFF_NOTIFICATIONS,
+              "notifications sound: sound_cooldown_ms diff -> CONFIG_DIFF_NOTIFICATIONS");
+        c = s2.cfg;
+        c.notifications.respect_sound_hints = true;
+        CHECK(config_diff(&s1.cfg, &c) == CONFIG_DIFF_NOTIFICATIONS,
+              "notifications sound: respect_sound_hints diff -> CONFIG_DIFF_NOTIFICATIONS");
+    }
+    config_arena_destroy(&s1);
+    config_arena_destroy(&s2);
+
+    static const struct {
+        const char *name;
+        const char *toml;
+        bool want_ok;
+        const char *err_sub;
+    } cases[] = {
+        { "volume=0 ok",        "[notifications]\nsound_volume = 0\n",          true,  NULL },
+        { "volume=100 ok",      "[notifications]\nsound_volume = 100\n",        true,  NULL },
+        { "volume=-1 bad",      "[notifications]\nsound_volume = -1\n",         false, "sound_volume" },
+        { "volume=101 bad",     "[notifications]\nsound_volume = 101\n",        false, "sound_volume" },
+        { "cooldown=0 ok",      "[notifications]\nsound_cooldown_ms = 0\n",     true,  NULL },
+        { "cooldown=10000 ok",  "[notifications]\nsound_cooldown_ms = 10000\n", true,  NULL },
+        { "cooldown=-1 bad",    "[notifications]\nsound_cooldown_ms = -1\n",    false, "sound_cooldown_ms" },
+        { "cooldown=10001 bad", "[notifications]\nsound_cooldown_ms = 10001\n", false, "sound_cooldown_ms" },
+        { "sound empty bad",    "[notifications]\nsound = \"\"\n",              false, "sound" },
+        { "sound bare bad",     "[notifications]\nsound = \"beep\"\n",          false, "sound" },
+        { "sound_low bad",      "[notifications]\nsound_low = \"beep\"\n",      false, "sound_low" },
+        { "sound_normal bad",   "[notifications]\nsound_normal = \"~/\"\n",     false, "sound_normal" },
+        { "sound_critical bad", "[notifications]\nsound_critical = \"../\"\n",  false, "sound_critical" },
+    };
+    bool all_ok = true;
+    int bad_idx = -1;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool res = config_load_str(cases[i].toml, err, sizeof(err));
+        if (res != cases[i].want_ok ||
+            (!res && cases[i].err_sub && strstr(err, cases[i].err_sub) == NULL)) {
+            all_ok = false;
+            bad_idx = (int)i;
+            break;
+        }
+    }
+    CHECK(all_ok, "notifications sound: all %zu validation cases passed (first fail=%d)",
+          sizeof(cases) / sizeof(cases[0]), bad_idx);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void) {
     test_parse_color();
@@ -3424,6 +4298,11 @@ int main(void) {
     test_ipc_json_and_watch();
     test_icon_cache_and_desktop();
     test_keyboard_case_matching();
+    test_wallpaper_monitor_validation();
+    test_pill_config();
+    test_bar_round_margin_border();
+    test_capture_cache_and_shm();
+    test_default_layout_and_sound();
 
     icon_clear_cache();
 

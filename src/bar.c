@@ -66,7 +66,9 @@ void bar_redraw(Bar *bar) {
 bool bar_configured(Bar *bar) { return bar && bar->configured; }
 bool bar_dropdown_is_open(Bar *bar) { return bar && bar->dd.open; }
 
-bool bar_widget_hovered(Bar *bar, Widget *w) { return bar && w && bar->hover == w; }
+bool bar_widget_hovered(Bar *bar, Widget *w) {
+    return bar && w && (bar->hover == w || w->hovered);
+}
 
 void bar_set_panel_ops(Bar *bar, const BarPanelOps *ops, void *ud) {
     if (!bar) return;
@@ -431,9 +433,13 @@ static bool menu_dd_click(Widget *w, uint32_t button, int x, int y) {
         if (!bar->ah.enabled) {
             bar_autohide_show(&bar->ah);
             int thick = bar_cfg_thickness(&bar->bcfg);
-            wayland_surface_set_margin(bar->surface, 0, 0);
+            int outer_margin = bar_position_is_vertical(bar->bcfg.position)
+                                   ? bar->bcfg.margin_x : bar->bcfg.margin_y;
+            wayland_surface_set_margin(bar->surface,
+                                       bar->bcfg.margin_x, bar->bcfg.margin_y);
             wayland_surface_set_exclusive(bar->surface,
-                    bar->bcfg.exclusive ? thick : 0);
+                    bar_effective_exclusive(thick, outer_margin,
+                                            bar->bcfg.exclusive));
             bar_redraw(bar);
         }
         menu_rebuild_rows(bar);
@@ -513,8 +519,18 @@ static Widget *widget_at(Bar *bar, int x) {
 
 void bar_apply_keyboard_layout(Bar *bar, const char *layout) {
     if (!bar || !layout || !layout[0]) return;
-    for (int i = 0; i < bar->nwidgets; i++)
-        keyboard_widget_apply_layout(bar->widgets[i], layout);
+    for (int i = 0; i < bar->nwidgets; i++) {
+        Widget *w = bar->widgets[i];
+        if (w->ops && w->ops->child_count && w->ops->child_at) {
+            int nc = w->ops->child_count(w);
+            for (int j = 0; j < nc; j++) {
+                Widget *ch = w->ops->child_at(w, j);
+                if (ch) keyboard_widget_apply_layout(ch, layout);
+            }
+        } else {
+            keyboard_widget_apply_layout(w, layout);
+        }
+    }
 }
 
 /* Mark a set of state topics dirty. Bars only repaint the widgets that
@@ -601,12 +617,39 @@ static void bar_compute_layout(Bar *bar) {
                  bar->output_name);
 }
 
-/* Rounded highlight behind the hovered interactive widget. */
+static int bar_outer_margin(const BarCfg *bcfg) {
+    if (!bcfg) return 0;
+    return bar_position_is_vertical(bcfg->position)
+               ? bcfg->margin_x : bcfg->margin_y;
+}
+
+static bool bar_widget_owns(Widget *w, const Widget *target) {
+    if (!w || !target) return false;
+    if (w == target) return true;
+    return w->ops && w->ops->owns_widget && w->ops->owns_widget(w, target);
+}
+
+static void bar_update_cursor(Bar *bar, Widget *w, int wx, int wy) {
+    if (!bar || !bar->surface) return;
+    WlCursorShape shape = WL_CURSOR_DEFAULT;
+    if (w && w->ops && w->ops->cursor) {
+        WidgetCursor wc = w->ops->cursor(w, wx, wy);
+        if ((int)wc >= (int)WL_CURSOR_DEFAULT &&
+            (int)wc <= (int)WL_CURSOR_GRABBING)
+            shape = (WlCursorShape)wc;
+    }
+    if (shape != bar->last_cursor) {
+        bar->last_cursor = shape;
+        wayland_surface_set_cursor(bar->surface, shape);
+    }
+}
+
 static void bar_draw_hover_pill(Bar *bar, Widget *w) {
     bool hover_on = bar->bcfg.hover_set ? bar->bcfg.hover : true;
     if (!hover_on || bar->hover != w || w->opacity <= 0) return;
+    if (w->ops->hit_child) return; /* containers draw hover behind children */
     bool interactive = w->ops->click || w->ops->dropdown_size ||
-                       w->ops->scroll;
+                       w->ops->scroll || w->ops->press;
     if (!interactive) return;
     double hr, hg, hb, ha;
     if (!parse_color(bar->bcfg.hover_bg, &hr, &hg, &hb, &ha)) return;
@@ -729,6 +772,14 @@ static void bar_draw_content(Bar *bar) {
     bool use_group = bar_op < 100;
     if (use_group) cairo_push_group(bar->cr);
 
+    bool has_round = bar->bcfg.round > 0;
+    if (has_round) {
+        cairo_save(bar->cr);
+        draw_rounded_rect(bar->cr, 0, 0, bar->width, bar->height,
+                          bar->bcfg.round);
+        cairo_clip(bar->cr);
+    }
+
     bar_fill_background(bar, 0, 0, bar->width, bar->height);
 
     bool vert = bar_is_vertical(bar);
@@ -750,6 +801,12 @@ static void bar_draw_content(Bar *bar) {
             }
         }
         bar_draw_borders_upright(bar);
+        if (has_round) cairo_restore(bar->cr);
+        if (bar->bcfg.border && bar->bcfg.border_width > 0) {
+            draw_rounded_rect_stroke(bar->cr, 0, 0, bar->width, bar->height,
+                                     bar->bcfg.round, bar->bcfg.border_width,
+                                     bar->bcfg.border_color, OPACITY_UNSET);
+        }
         if (use_group) {
             cairo_pop_group_to_source(bar->cr);
             cairo_paint_with_alpha(bar->cr, opacity_to_alpha(bar_op));
@@ -774,6 +831,12 @@ static void bar_draw_content(Bar *bar) {
     bar_draw_borders_region(bar, 0, len);
     cairo_restore(bar->cr);
     if (vert && bar->layout) pango_cairo_update_layout(bar->cr, bar->layout);
+    if (has_round) cairo_restore(bar->cr);
+    if (bar->bcfg.border && bar->bcfg.border_width > 0) {
+        draw_rounded_rect_stroke(bar->cr, 0, 0, bar->width, bar->height,
+                                 bar->bcfg.round, bar->bcfg.border_width,
+                                 bar->bcfg.border_color, OPACITY_UNSET);
+    }
     if (use_group) {
         cairo_pop_group_to_source(bar->cr);
         cairo_paint_with_alpha(bar->cr, opacity_to_alpha(bar_op));
@@ -794,7 +857,7 @@ static void bar_mark_widget_dirty_idx(Bar *bar, int idx) {
 static void bar_mark_widget_dirty_ptr(Bar *bar, Widget *w) {
     if (!bar || !w) return;
     for (int i = 0; i < bar->nwidgets; i++) {
-        if (bar->widgets[i] == w) {
+        if (bar_widget_owns(bar->widgets[i], w)) {
             bar_mark_widget_dirty_idx(bar, i);
             return;
         }
@@ -812,7 +875,7 @@ static void bar_clear_dirty_widgets(Bar *bar) {
 
 static bool bar_widget_is_dirty(const Bar *bar, int idx) {
     const Widget *w = bar->widgets[idx];
-    if (w->ops->topics & bar->dirty_topics) return true;
+    if (w->topics & bar->dirty_topics) return true;
     return bar->has_dirty_widgets && bar->dirty_widgets && bar->dirty_widgets[idx];
 }
 
@@ -834,10 +897,17 @@ bool bar_draw_topics(Bar *bar) {
     int thick = bar_thick(bar);
 
     /* Geometry check first: any dirty widget that changed width moves its
-     * neighbours, so the whole bar must be laid out again. */
+     * neighbours, so the whole bar must be laid out again. Also fall back to
+     * a full redraw when a dirty slice could touch a rounded corner or panel
+     * border, avoiding clipped-corner or erased-border artifacts. */
+    bool has_border4 = bar->bcfg.border && bar->bcfg.border_width > 0;
+    int rad = bar->bcfg.round > 0 ? bar->bcfg.round : 0;
     for (int i = 0; i < bar->nwidgets; i++) {
         if (!bar_widget_is_dirty(bar, i)) continue;
         Widget *w = bar->widgets[i];
+        if (has_border4) return false;
+        if (rad > 0 && (w->x < rad || w->x + w->width > len - rad))
+            return false;
         int mw = w->ops->measure ? w->ops->measure(w, thick) : 0;
         if (mw < w->width_min) mw = w->width_min;
         if (mw != w->width) return false;
@@ -1164,25 +1234,115 @@ static void bar_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     bar_autohide_arm(&bar->ah, render_now_ms(), bar->cfg->hide_delay_ms);
 }
 
+static void bar_update_hover(Bar *bar, int sx, int sy, int lx, int ly) {
+    Widget *hit = widget_at(bar, lx);
+    if (hit != bar->hover) {
+        Widget *prev = bar->hover;
+        bool prev_dirty = bar->dirty;
+        bool prev_dirty_all = bar->dirty_all;
+        bar->dirty = false;
+        bar->dirty_all = false;
+        if (prev) {
+            prev->hovered = false;
+            if (prev->ops->hover_leave)
+                prev->ops->hover_leave(prev);
+        }
+        bar->hover = hit;
+        if (hit) {
+            hit->hovered = true;
+            if (hit->ops->hover_enter) {
+                int wx = 0, wy = 0;
+                bar_widget_local(bar, hit, sx, sy, lx, ly, &wx, &wy);
+                hit->ops->hover_enter(hit, wx, wy);
+            }
+        }
+        bar->dirty = prev_dirty;
+        bar->dirty_all = prev_dirty_all;
+        if (prev) bar_mark_widget_dirty_ptr(bar, prev);
+        if (hit) bar_mark_widget_dirty_ptr(bar, hit);
+    }
+    int wx = 0, wy = 0;
+    if (hit) {
+        bar_widget_local(bar, hit, sx, sy, lx, ly, &wx, &wy);
+        if (hit->ops->motion) {
+            bool prev_dirty = bar->dirty;
+            bool prev_dirty_all = bar->dirty_all;
+            bar->dirty = false;
+            bar->dirty_all = false;
+            hit->ops->motion(hit, wx, wy);
+            bool motion_dirty = bar->dirty;
+            bar->dirty = prev_dirty;
+            bar->dirty_all = prev_dirty_all;
+            if (motion_dirty)
+                bar_mark_widget_dirty_ptr(bar, hit);
+        }
+    }
+    bar_update_cursor(bar, hit, wx, wy);
+}
+
 static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
                        int32_t x, int32_t y, void *ud) {
     (void)s;
     Bar *bar = ud;
     int lx = 0, ly = 0;
     bar_pointer_logical(bar, x, y, &lx, &ly);
-    /* Keep the pointer position fresh even for release events. */
-    bar->ptr_inside = true;
     bar->ptr_x = lx;
     bar->ptr_y = ly;
-    bar_autohide_on_motion(&bar->ah, render_now_ms());
+
+    if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
+        if (bar->grab_widget && button == bar->grab_button) {
+            Widget *gw = bar->grab_widget;
+            bar->grab_widget = NULL;
+            bar->grab_button = 0;
+            int wx = 0, wy = 0;
+            bar_widget_local(bar, gw, x, y, lx, ly, &wx, &wy);
+            bool inside = bar->ptr_inside &&
+                          x >= 0 && x < bar->width &&
+                          y >= 0 && y < bar->height;
+            if (gw->ops && gw->ops->release)
+                gw->ops->release(gw, button, wx, wy, inside);
+            if (bar->ptr_inside) {
+                bar_update_hover(bar, x, y, lx, ly);
+            } else {
+                if (bar->hover) {
+                    Widget *prev = bar->hover;
+                    bool prev_dirty = bar->dirty;
+                    bool prev_dirty_all = bar->dirty_all;
+                    bar->dirty = false;
+                    bar->dirty_all = false;
+                    prev->hovered = false;
+                    if (prev->ops->hover_leave) prev->ops->hover_leave(prev);
+                    bar->hover = NULL;
+                    bar->dirty = prev_dirty;
+                    bar->dirty_all = prev_dirty_all;
+                    bar_mark_widget_dirty_ptr(bar, prev);
+                }
+                bar_update_cursor(bar, NULL, 0, 0);
+                bool ptr_in_dd = bar->dd.open && bar->dd.surface &&
+                                 wayland_surface_pointer_inside(bar->dd.surface);
+                bar_autohide_on_leave(&bar->ah, render_now_ms(),
+                                      bar->cfg->hide_delay_ms, ptr_in_dd);
+            }
+        }
+        return;
+    }
+
     if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
-    /* Clicking the owner widget toggles its drop-down; any other bar click
-     * closes an open drop-down first. */
+    bar->ptr_inside = true;
+    bar_autohide_on_motion(&bar->ah, render_now_ms());
+    /* Clicking the owner widget (or the same child inside a container) toggles
+     * its drop-down; any other bar click closes an open drop-down first. */
     for (int i = 0; i < bar->nwidgets; i++) {
         Widget *w = bar->widgets[i];
         if (lx >= w->x && lx < w->x + w->width) {
-            if (bar->dd.open && bar->dd.owner == w) {
-                if (!w->ops->multi_item_dropdown) {
+            int wx = 0, wy = 0;
+            bar_widget_local(bar, w, x, y, lx, ly, &wx, &wy);
+            Widget *target = (w->ops && w->ops->hit_child)
+                                 ? w->ops->hit_child(w, wx, wy)
+                                 : w;
+            if (!target) target = w;
+            if (bar->dd.open && bar->dd.owner == target) {
+                if (!target->ops->multi_item_dropdown) {
                     bar_dropdown_close(bar);
                     return;
                 }
@@ -1190,11 +1350,17 @@ static void bar_button(WlSurface *s, uint32_t button, uint32_t state,
                 bar_dropdown_close(bar);
             }
             /* Widget ops receive coordinates local to the widget. */
-            if (w->ops->click) {
-                int wx = 0, wy = 0;
-                bar_widget_local(bar, w, x, y, lx, ly, &wx, &wy);
-                w->ops->click(w, button, wx, wy);
+            if (w->ops && w->ops->press) {
+                if (w->ops->press(w, button, wx, wy)) {
+                    bar->grab_widget = w;
+                    bar->grab_button = button;
+                    bar_update_cursor(bar, w, wx, wy);
+                    return;
+                }
             }
+            if (w->ops && w->ops->click)
+                w->ops->click(w, button, wx, wy);
+            bar_update_cursor(bar, w, wx, wy);
             return;
         }
     }
@@ -1221,50 +1387,34 @@ static void bar_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
     bar->ptr_inside = true;
     bar->ptr_x = lx;
     bar->ptr_y = ly;
+    if (bar->grab_widget) {
+        Widget *gw = bar->grab_widget;
+        int wx = 0, wy = 0;
+        bar_widget_local(bar, gw, x, y, lx, ly, &wx, &wy);
+        if (gw->ops && gw->ops->drag_motion) {
+            bool prev_dirty = bar->dirty;
+            bool prev_dirty_all = bar->dirty_all;
+            bar->dirty = false;
+            bar->dirty_all = false;
+            gw->ops->drag_motion(gw, wx, wy);
+            bool drag_dirty = bar->dirty;
+            bool drag_dirty_all = bar->dirty_all;
+            bar->dirty = prev_dirty;
+            bar->dirty_all = prev_dirty_all;
+            if (drag_dirty_all) {
+                bar->dirty = true;
+                bar->dirty_all = true;
+            } else if (drag_dirty) {
+                bar_mark_widget_dirty_ptr(bar, gw);
+            }
+        }
+        bar_update_cursor(bar, gw, wx, wy);
+        return;
+    }
     /* Track which widget the pointer is over and notify widgets on changes,
      * so a widget can open its drop-down on hover (taskbar preview) and
      * repaint a hover highlight. */
-    Widget *hit = widget_at(bar, lx);
-    if (hit != bar->hover) {
-        Widget *prev = bar->hover;
-        bool prev_dirty = bar->dirty;
-        bool prev_dirty_all = bar->dirty_all;
-        bar->dirty = false;
-        bar->dirty_all = false;
-        if (prev) {
-            prev->hovered = false;
-            if (prev->ops->hover_leave)
-                prev->ops->hover_leave(prev);
-        }
-        bar->hover = hit;
-        if (hit) {
-            hit->hovered = true;
-            if (hit->ops->hover_enter) {
-                int wx = 0, wy = 0;
-                bar_widget_local(bar, hit, x, y, lx, ly, &wx, &wy);
-                hit->ops->hover_enter(hit, wx, wy);
-            }
-        }
-        bar->dirty = prev_dirty;
-        bar->dirty_all = prev_dirty_all;
-        if (prev) bar_mark_widget_dirty_ptr(bar, prev);
-        if (hit) bar_mark_widget_dirty_ptr(bar, hit);
-    }
-    /* Every motion inside the widget, with widget-local coordinates. */
-    if (hit && hit->ops->motion) {
-        int wx = 0, wy = 0;
-        bar_widget_local(bar, hit, x, y, lx, ly, &wx, &wy);
-        bool prev_dirty = bar->dirty;
-        bool prev_dirty_all = bar->dirty_all;
-        bar->dirty = false;
-        bar->dirty_all = false;
-        hit->ops->motion(hit, wx, wy);
-        bool motion_dirty = bar->dirty;
-        bar->dirty = prev_dirty;
-        bar->dirty_all = prev_dirty_all;
-        if (motion_dirty)
-            bar_mark_widget_dirty_ptr(bar, hit);
-    }
+    bar_update_hover(bar, x, y, lx, ly);
 }
 
 static void bar_axis(WlSurface *s, int32_t axis, int32_t value, void *ud) {
@@ -1286,9 +1436,12 @@ static void bar_enter(WlSurface *s, void *ud) {
     bar_autohide_on_enter(&bar->ah, render_now_ms());
     if (was_hidden) {
         int thick = bar_cfg_thickness(&bar->bcfg);
-        wayland_surface_set_margin(bar->surface, 0, 0);
+        int outer_margin = bar_outer_margin(&bar->bcfg);
+        wayland_surface_set_margin(bar->surface,
+                                   bar->bcfg.margin_x, bar->bcfg.margin_y);
         wayland_surface_set_exclusive(bar->surface,
-                bar->bcfg.exclusive ? thick : 0);
+                bar_effective_exclusive(thick, outer_margin,
+                                        bar->bcfg.exclusive));
         bar->dirty = true;
         bar->dirty_all = true;
     }
@@ -1298,6 +1451,11 @@ static void bar_leave(WlSurface *s, void *ud) {
     (void)s;
     Bar *bar = ud;
     bar->ptr_inside = false;
+    if (bar->grab_widget) {
+        /* Keep grab active and autohide suspended until button release. */
+        return;
+    }
+    bar->last_cursor = WL_CURSOR_DEFAULT;
     if (bar->hover) {
         Widget *prev = bar->hover;
         bool prev_dirty = bar->dirty;
@@ -1402,6 +1560,7 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
     bool vertical = bar_position_is_vertical(bcfg->position);
     bool anchor_right = strcmp(bcfg->position, "right") == 0;
     int thick = bar_cfg_thickness(bcfg);
+    int outer_margin = bar_outer_margin(bcfg);
 
     WlSurfaceCfg sc = {
         .ns = "mbar",
@@ -1413,9 +1572,10 @@ Bar *bar_create(const Config *cfg, const BarCfg *bcfg, const char *output,
         .full_height = vertical,
         .width = vertical ? thick : 0,
         .height = vertical ? 0 : thick,
-        .exclusive = bcfg->exclusive ? thick : 0,
-        .margin_x = 0,
-        .margin_y = 0,
+        .exclusive = bar_effective_exclusive(thick, outer_margin,
+                                             bcfg->exclusive),
+        .margin_x = bcfg->margin_x,
+        .margin_y = bcfg->margin_y,
         .keyboard = false,
     };
     WlCallbacks cb = {
@@ -1452,6 +1612,9 @@ void bar_destroy(Bar *bar) {
     bar_dropdown_close(bar);
     bar_dd_destroy(bar);
     menu_free_rows(bar);
+    bar->grab_widget = NULL;
+    bar->grab_button = 0;
+    bar->hover = NULL;
     for (int i = 0; i < bar->nwidgets; i++) widget_free(bar->widgets[i]);
     free(bar->widgets);
     free(bar->dirty_widgets);
@@ -1552,41 +1715,59 @@ bool bar_should_autohide(const Bar *bar, long long now) {
     return bar_autohide_should_hide(&bar->ah, now, bar->dd.open, ptr_in_dd);
 }
 
+static void bar_tick_widget(Bar *bar, Widget *owner, int owner_idx,
+                            Widget *target, long long now_ms) {
+    if (!target || !target->next_tick || now_ms < target->next_tick) return;
+    target->next_tick = 0;
+    /* Only redraw when the widget's tick actually requests one
+     * (widgets call bar_redraw() when their content changed).
+     * Measure the owner slot first so unchanged-width ticks (clock, sysmon,
+     * Lua, or children inside pills) only repaint their own slot instead of
+     * forcing a full-bar relayout and full-surface SHM blit. */
+    bool prev_dirty = bar->dirty;
+    bool prev_dirty_all = bar->dirty_all;
+    bar->dirty = false;
+    bar->dirty_all = false;
+    if (target->ops && target->ops->tick) target->ops->tick(target, now_ms);
+    bool tick_dirty = bar->dirty;
+    bar->dirty = prev_dirty;
+    bar->dirty_all = prev_dirty_all;
+    if (tick_dirty) {
+        if (!bar->configured || prev_dirty_all) {
+            bar->dirty = true;
+            bar->dirty_all = true;
+        } else {
+            int thick = bar_thick(bar);
+            int mw = (owner->ops && owner->ops->measure)
+                         ? owner->ops->measure(owner, thick) : 0;
+            if (mw < owner->width_min) mw = owner->width_min;
+            if (mw != owner->width) {
+                bar->dirty = true;
+                bar->dirty_all = true;
+            } else {
+                bar_mark_widget_dirty_idx(bar, owner_idx);
+            }
+        }
+    }
+}
+
 void bar_tick(Bar *bar, long long now_ms) {
     if (!bar) return;
     for (int i = 0; i < bar->nwidgets; i++) {
         Widget *w = bar->widgets[i];
-        if (w->next_tick && now_ms >= w->next_tick) {
-            w->next_tick = 0;
-            /* Only redraw when the widget's tick actually requests one
-             * (widgets call bar_redraw() when their content changed).
-             * Measure the ticked widget first so unchanged-width ticks
-             * (clock, sysmon, Lua) only repaint their own slot instead of
-             * forcing a full-bar relayout and full-surface SHM blit. */
-            bool prev_dirty = bar->dirty;
-            bool prev_dirty_all = bar->dirty_all;
-            bar->dirty = false;
-            bar->dirty_all = false;
-            if (w->ops->tick) w->ops->tick(w, now_ms);
-            bool tick_dirty = bar->dirty;
-            bar->dirty = prev_dirty;
-            bar->dirty_all = prev_dirty_all;
-            if (tick_dirty) {
-                if (!bar->configured || prev_dirty_all) {
-                    bar->dirty = true;
-                    bar->dirty_all = true;
-                } else {
-                    int thick = bar_thick(bar);
-                    int mw = w->ops->measure ? w->ops->measure(w, thick) : 0;
-                    if (mw < w->width_min) mw = w->width_min;
-                    if (mw != w->width) {
-                        bar->dirty = true;
-                        bar->dirty_all = true;
-                    } else {
-                        bar_mark_widget_dirty_idx(bar, i);
-                    }
-                }
+        if (w->ops && w->ops->child_count && w->ops->child_at) {
+            int nc = w->ops->child_count(w);
+            long long min_tick = 0;
+            for (int j = 0; j < nc; j++) {
+                Widget *ch = w->ops->child_at(w, j);
+                if (!ch) continue;
+                bar_tick_widget(bar, w, i, ch, now_ms);
+                if (ch->next_tick && (!min_tick || ch->next_tick < min_tick))
+                    min_tick = ch->next_tick;
             }
+            w->next_tick = min_tick;
+        } else {
+            bar_tick_widget(bar, w, i, w, now_ms);
         }
     }
     if (bar->dd.open && bar->dd.close_at && now_ms >= bar->dd.close_at) {
@@ -1615,7 +1796,16 @@ long long bar_next_deadline(Bar *bar, long long now_ms) {
     long long best = 0;
     for (int i = 0; i < bar->nwidgets; i++) {
         Widget *w = bar->widgets[i];
-        if (w->next_tick && (!best || w->next_tick < best)) best = w->next_tick;
+        if (w->ops && w->ops->child_count && w->ops->child_at) {
+            int nc = w->ops->child_count(w);
+            for (int j = 0; j < nc; j++) {
+                Widget *ch = w->ops->child_at(w, j);
+                if (ch && ch->next_tick && (!best || ch->next_tick < best))
+                    best = ch->next_tick;
+            }
+        } else if (w->next_tick && (!best || w->next_tick < best)) {
+            best = w->next_tick;
+        }
     }
     if (bar->dd.open && bar->dd.close_at &&
         (!best || bar->dd.close_at < best)) best = bar->dd.close_at;

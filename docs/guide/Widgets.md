@@ -6,13 +6,14 @@ Widgets are referenced by type name in a bar's `left`/`center`/`right` lists:
 [bar-1]
 left = ["taglist"]
 center = ["taskbar"]
-right = ["clock", "date", "sysmon", "tray", "notifications"]
+right = ["clock", "sysmon", "tray", "notifications"]
 ```
 
-The same type can appear in several bars; a bar entry can also be a custom Lua
-widget, `"lua:<name>"` (see [Lua Widgets](Lua-Widgets.md)). Every option, its
-default and accepted values live in **[Widget-Options](Widget-Options.md)** —
-this page only describes what each widget does.
+The same type can appear in several bars; a bar entry can also be a
+[`pill-NAME`](#pill-name-containers) container or a custom Lua widget,
+`"lua:<name>"` (see [Lua Widgets](Lua-Widgets.md)). Every option, its default
+and accepted values live in **[Widget-Options](Widget-Options.md)** — this page
+only describes what each widget does.
 
 Common click semantics: left click does the main action, right click the
 secondary one, scroll where documented.
@@ -42,47 +43,80 @@ stream). `clients` chooses between this output's clients (including minimised
 and other-tag windows), all outputs, or visible-only variants.
 
 **Actions:** left click focuses the window (switching monitor/tag first when
-needed); a hovered button is highlighted. Right click opens a preview menu with
-a live window snapshot, the title and **Close** (`killclient`) and
-**Hide**/**Restore** (`minimized` / `restore_minimized`); middle click toggles
-minimise/restore. With `preview = "hover"` the menu opens after the configured
-delay, closes after `preview-autohide-delay` once the pointer leaves the button
-and menu, and switches immediately when the pointer moves to another taskbar
-button. Clicking the preview closes it.
+needed); a hovered button is highlighted. Dragging a button past 6 px reorders
+it within that taskbar widget for the current session (showing grab/grabbing
+cursors and a 2 px insertion bar); releasing before 6 px performs a normal left
+click. Right click opens a preview menu with a live window snapshot, the title
+and **Close** (`killclient`) and **Hide**/**Restore** (`minimized` /
+`restore_minimized`); middle click toggles minimise/restore. With
+`preview = "hover"` the menu opens after the configured delay, closes after
+`preview-autohide-delay` once the pointer leaves the button and menu, and
+switches immediately when the pointer moves to another taskbar button. Clicking
+the preview closes it.
 
-The snapshot uses `grim` (see [Installation](Installation.md)); without it, or
-when the window is minimised or on another tag, the preview box is omitted and
-a compact menu with the app icon, title and a hint is shown. Icons resolve via
-`icon_lookup_app()`: icon-theme names from the app id and title, then a matching
-`.desktop` entry (`StartupWMClass`, file name, `Name`, `Exec`), then Steam
-library artwork for `steam_app_<id>` windows or installed `appmanifest`
-matches, and finally the `icon` fallback file. See
+Snapshots prefer native Wayland capture via `ext-image-copy-capture-v1`
+(foreign-toplevel handle from `ext-foreign-toplevel-list-v1`, falling back to
+output capture cropped to visible window bounds) and fall back to `grim` (see
+[Installation](Installation.md)) when native capture is unavailable. A
+stale-while-revalidate LRU thumbnail cache (up to 16 entries / 8 MiB, refreshed
+after 2 s or when a window resizes) shows cached frames immediately while
+fetching updates asynchronously. Without any available capture source, or when a
+window is minimised or on another tag with no native handle, the preview box is
+omitted and a compact menu with the app icon, title and a hint is shown. Icons
+resolve via `icon_lookup_app()`: icon-theme names from the app id and title,
+then a matching `.desktop` entry (`StartupWMClass`, file name, `Name`, `Exec`),
+then Steam library artwork for `steam_app_<id>` windows or installed
+`appmanifest` matches, and finally the `icon` fallback file. See
 [Widget-Options](Widget-Options.md#taskbar).
 
 ## tray
 
 StatusNotifierItem host — see [Tray](Tray.md) for watcher/observer behaviour,
-menus and troubleshooting, and [Widget-Options](Widget-Options.md#tray) for the
-widget options. The item under the pointer is highlighted.
-`com.canonical.dbusmenu` takes priority over native `ContextMenu`: when an item
-exposes a dbusmenu (Steam, EasyEffects, Discord, …), both left and right clicks
-open its menu as a bar drop-down; otherwise left click calls `Activate` and
-right click calls `ContextMenu` (when supported).
+collapsible mode, drag-to-reorder, menus and troubleshooting, and
+[Widget-Options](Widget-Options.md#tray) for the widget options. The item under
+the pointer is highlighted. Dragging an icon past 6 px reorders it within that
+tray widget for the current session without disturbing hidden/unpinned items;
+in collapsible mode, a toggle button folds unpinned icons while keeping `pinned`
+entries visible. `com.canonical.dbusmenu` takes priority over native
+`ContextMenu`: when an item exposes a dbusmenu (Steam, EasyEffects, Discord,
+…), both left and right clicks open its menu as a bar drop-down; otherwise left
+click calls `Activate` and right click calls `ContextMenu` (when supported).
 
 ## clock
 
-Shows the current time and opens a month calendar on click; click again to
-close. In the calendar `<` / `>` switch months, and `monday_first` changes the
-first column. The widget re-ticks on each wall-clock minute boundary by default
-(or every second when `format` contains `%S`, `%T` or `%X`), so it never drifts
+Unified date/time widget (replaces the removed `date` widget in `v0.9.0`). Shows
+the current date/time (`format` defaults to `"%a %d %b %H:%M"`) and, when
+`calendar = true` (default), opens a month calendar on left click; click again
+to close. In the calendar `<` / `>` switch months (resetting to the current
+month when closed), `monday_first` changes the first column, and `alt_format`
+(default `"%H:%M:%S"`) renders a secondary footer line below the grid. Tick
+scheduling parses `strftime` specifiers while ignoring escaped `%%`: second
+specifiers tick every second, minute/hour specifiers tick on each wall-clock
+minute boundary, and date-only formats tick at midnight so it never drifts
 behind the system clock. See [Widget-Options](Widget-Options.md#clock).
 
-## date
+## pill-NAME containers
 
-The same widget implementation rendered with a date format, ticking at midnight
-by default — or every second when `format` contains `%S`, `%T` or `%X`. It opens
-the same month calendar as the clock; see
-[Widget-Options](Widget-Options.md#date) for its options.
+Define a `[pill-NAME]` section to group multiple widgets (built-in or
+`lua:<name>`, non-nested) inside a single rounded capsule, then place
+`"pill-NAME"` in any bar's `left`, `center` or `right` list:
+
+```toml
+[bar-1]
+bg_opacity = 0
+right = ["pill-right"]
+
+[pill-right]
+widgets = ["clock", "tray"]
+background = "#202020"
+round = 12
+padding = 8
+spacing = 6
+```
+
+Children retain their own options, hover pills, drop-down anchoring, ticks,
+StateBus updates and drag-to-reorder behaviour. Full key table and validation
+rules live in [Configuration](Configuration.md#pill-name).
 
 ## keyboard
 
@@ -134,8 +168,10 @@ documented in [Widget-Options](Widget-Options.md#sysmon).
 
 ## notifications
 
-Bell with an unread counter that opens the notification-centre drop-down. The
-server, history and centre rows are documented in
-[Notifications](Notifications.md); widget options are in
+Bell with an unread counter that opens the notification-centre drop-down. Right
+click the bell (or click the **DND** button in the drop-down header) to toggle
+Do Not Disturb, muting alert sounds and dimming the bell/badge while keeping
+history and toasts. The server, sounds, history and centre rows are documented
+in [Notifications](Notifications.md); widget options are in
 [Widget-Options](Widget-Options.md#notifications) and popup styling in
 [Toasts](Toasts.md).

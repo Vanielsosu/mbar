@@ -21,7 +21,8 @@ mode = "fill"               # fill | fit | stretch
 - **`mode`** — `fill` covers the screen and crops, `fit` fits the whole image
   with letterboxing, `stretch` distorts to the screen aspect.
 - **Effects** — `fade` cross-fades, `slide-left` / `slide-up` slide the new
-  image in (use `slide-left`, not `slide`, which config validation rejects),
+  image in (use `slide-left`, not `slide`, which config validation rejects in
+  both `[wallpaper]` and per-monitor `[wallpaper.<MONITOR>]` sections),
   `wipe` sweeps it across, `none` switches instantly.
 - **Animation timing** — transitions advance on Wayland frame callbacks, so they
   are synchronised with the display refresh rate instead of a fixed timer.

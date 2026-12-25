@@ -42,6 +42,10 @@ int bar_layout_compute(BarLayout *layout, const BarLayoutSpec *spec,
                        Widget *const *center, int ncenter,
                        Widget *const *right, int nright);
 
+/* Effective exclusive zone for a bar of thickness `thick` and outer edge
+ * margin `outer_margin` (`margin_y` for top/bottom, `margin_x` for left/right). */
+int bar_effective_exclusive(int thick, int outer_margin, bool exclusive);
+
 /* Hit-test a bar-local point (x, y); returns the box or NULL in a gap.
  * Boxes are checked in left, centre, right order (left wins an overlap). */
 LayoutBox *bar_layout_hit(const BarLayout *layout, int x, int y);

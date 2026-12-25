@@ -2,6 +2,6 @@
 #ifndef MP_VERSION_H
 #define MP_VERSION_H
 
-#define MBAR_VERSION "0.8.4"
+#define MBAR_VERSION "0.9.0"
 
 #endif /* MP_VERSION_H */

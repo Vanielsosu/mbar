@@ -15,7 +15,7 @@ defaults and shared host options.
   `<n>%` (e.g. `82%`), or `<label> <n>%` when `label` is set.
 - Battery unreadable: falls back to `label` (default `power`).
 
-Truncated to `max_chars` (default 16). Icon `power` with `show_icon = true`.
+Truncated to `max_chars` (default 16). Icon `power` (or `icon` if set) with `show_icon = true`.
 Tick interval 5000 ms.
 
 ## Interactions

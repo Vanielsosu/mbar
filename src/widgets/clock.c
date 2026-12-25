@@ -11,17 +11,32 @@
 
 #define CAL_W 300
 #define CAL_H 262
+#define CAL_H_NO_FOOTER 236
+
+typedef enum ClockTickKind {
+    CLOCK_TICK_DAILY = 0,
+    CLOCK_TICK_MINUTE,
+    CLOCK_TICK_SECOND,
+} ClockTickKind;
 
 typedef struct {
-    char format[32];
+    char format[128];
+    char alt_format[128];
     int padding;
     int radius;
     int first_day; /* 0 sunday, 1 monday */
+    bool calendar;
     char fg[32];
     char bg[32];
     int view_y, view_m;
-    bool daily;    /* true for date widget: tick at midnight */
 } ClockData;
+
+static void format_time(const char *fmt, const struct tm *tm,
+                        char *buf, size_t len) {
+    if (len == 0) return;
+    if (!fmt || !fmt[0] || strftime(buf, len, fmt, tm) == 0)
+        buf[0] = '\0';
+}
 
 static void clock_text(ClockData *d, char *buf, size_t len) {
     /* Wall clock: render_now_ms() is CLOCK_MONOTONIC and is only used for
@@ -29,8 +44,53 @@ static void clock_text(ClockData *d, char *buf, size_t len) {
     time_t t = (time_t)(render_wall_ms() / 1000);
     struct tm tm;
     localtime_r(&t, &tm);
-    if (strftime(buf, len, d->format, &tm) == 0 && len > 0)
-        buf[0] = '\0';
+    format_time(d->format, &tm, buf, len);
+}
+
+static ClockTickKind clock_format_tick_kind(const char *fmt) {
+    ClockTickKind kind = CLOCK_TICK_DAILY;
+    if (!fmt) return kind;
+
+    for (const char *p = fmt; *p; p++) {
+        if (*p != '%') continue;
+        p++;
+        if (!*p) break;
+        if (*p == '%') continue; /* escaped literal '%' */
+
+        /* Skip optional strftime flags, field width, and E/O modifiers. */
+        while (*p == '-' || *p == '_' || *p == '0' || *p == '^' || *p == '#')
+            p++;
+        while (*p >= '0' && *p <= '9')
+            p++;
+        if (*p == 'E' || *p == 'O')
+            p++;
+        if (!*p) break;
+
+        switch (*p) {
+        case 'S':
+        case 'T':
+        case 'X':
+        case 'r':
+        case 'c':
+        case 's':
+            return CLOCK_TICK_SECOND;
+        case 'M':
+        case 'R':
+        case 'H':
+        case 'I':
+        case 'k':
+        case 'l':
+        case 'p':
+        case 'P':
+        case 'z':
+        case 'Z':
+            kind = CLOCK_TICK_MINUTE;
+            break;
+        default:
+            break;
+        }
+    }
+    return kind;
 }
 
 static void schedule_next_tick(Widget *w, ClockData *d) {
@@ -39,12 +99,13 @@ static void schedule_next_tick(Widget *w, ClockData *d) {
     long long wall = render_wall_ms();
     long long now = render_now_ms();
     long long until;
-    /* A format with seconds (e.g. "%H:%M:%S", "%T", "%X") must tick every
-     * second; minute alignment would leave the seconds display stale. */
-    bool has_seconds = d->format[0] &&
-        (strstr(d->format, "%S") || strstr(d->format, "%T") ||
-         strstr(d->format, "%X"));
-    if (d->daily && !has_seconds) {
+    ClockTickKind kind = clock_format_tick_kind(d->format);
+
+    if (kind == CLOCK_TICK_SECOND) {
+        until = 1000 - (wall % 1000) + 50;
+    } else if (kind == CLOCK_TICK_MINUTE) {
+        until = 60000 - (wall % 60000) + 50;
+    } else {
         time_t t = (time_t)(wall / 1000);
         struct tm tm;
         localtime_r(&t, &tm);
@@ -52,11 +113,10 @@ static void schedule_next_tick(Widget *w, ClockData *d) {
         tm.tm_mday++;
         tm.tm_isdst = -1;
         time_t next = mktime(&tm);
-        until = (next > t) ? (long long)(next - t) * 1000 + 50 : 60000;
-    } else if (has_seconds) {
-        until = 1000 - (wall % 1000) + 50;
-    } else {
-        until = 60000 - (wall % 60000) + 50;
+        long long next_ms = (long long)next * 1000;
+        until = (next != (time_t)-1 && next_ms > wall)
+                    ? (next_ms - wall) + 50
+                    : 60000;
     }
     w->next_tick = now + until;
 }
@@ -69,7 +129,7 @@ static int cl_measure(Widget *w, int h) {
     PangoLayout *layout = bar_layout(w->bar);
     pango_layout_set_font_description(layout, bar_font(w->bar));
     pango_layout_set_width(layout, -1);
-    char buf[64];
+    char buf[256];
     clock_text(d, buf, sizeof(buf));
     pango_layout_set_text(layout, buf, -1);
     int pw = 0, ph = 0;
@@ -82,13 +142,15 @@ static void cl_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     PangoLayout *layout = bar_layout(w->bar);
     draw_widget_bg(cr, d->bg, widget_eff_bg_opacity(w), x, y, w->width, h,
                    d->radius);
-    char buf[64];
+    char buf[256];
     clock_text(d, buf, sizeof(buf));
     draw_text(cr, layout, buf, x, y, w->width, h, d->fg, true);
 }
 
 static bool cl_click(Widget *w, uint32_t button, int x, int y) {
-    (void)button; (void)x; (void)y;
+    (void)x; (void)y;
+    ClockData *d = w->data;
+    if (button != BTN_LEFT || !d->calendar) return false;
     bar_dropdown_toggle(w->bar, w);
     return true;
 }
@@ -99,10 +161,21 @@ static void cl_tick(Widget *w, long long now_ms) {
     bar_redraw(w->bar);
 }
 
-static void cl_size(Widget *w, int *width, int *height) {
-    (void)w;
+static void cl_dd_size(Widget *w, int *width, int *height) {
+    ClockData *d = w->data;
+    if (!d->calendar) {
+        *width = 0;
+        *height = 0;
+        return;
+    }
     *width = CAL_W;
-    *height = CAL_H;
+    *height = d->alt_format[0] ? CAL_H : CAL_H_NO_FOOTER;
+}
+
+static void cl_dd_close(Widget *w) {
+    ClockData *d = w->data;
+    d->view_y = 0;
+    d->view_m = 0;
 }
 
 static void cal_prev(ClockData *d) {
@@ -130,6 +203,10 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     time_t t = (time_t)(render_wall_ms() / 1000);
     struct tm tm;
     localtime_r(&t, &tm);
+    if (d->view_y == 0 && d->view_m == 0) {
+        d->view_y = tm.tm_year;
+        d->view_m = tm.tm_mon;
+    }
 
     /* header: < Month YYYY > */
     char hdr[64];
@@ -187,9 +264,12 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
                   day == today ? "#201b14" : "#d4d4d4", true);
     }
 
-    char nowbuf[32];
-    if (strftime(nowbuf, sizeof(nowbuf), "%H:%M:%S", &tm) == 0) nowbuf[0] = '\0';
-    draw_text(cr, layout, nowbuf, 10, height - 30, width - 20, 26, "#a0a0a0", true);
+    if (d->alt_format[0]) {
+        char buf[256];
+        format_time(d->alt_format, &tm, buf, sizeof(buf));
+        draw_text(cr, layout, buf, 10, height - 30, width - 20, 26,
+                  "#a0a0a0", true);
+    }
     (void)cfg;
 }
 
@@ -197,6 +277,13 @@ static bool cl_dd_click(Widget *w, uint32_t button, int x, int y) {
     ClockData *d = w->data;
     if (button != BTN_LEFT) return false;
     if (y < 34) {
+        if (d->view_y == 0 && d->view_m == 0) {
+            time_t t = (time_t)(render_wall_ms() / 1000);
+            struct tm tm;
+            localtime_r(&t, &tm);
+            d->view_y = tm.tm_year;
+            d->view_m = tm.tm_mon;
+        }
         if (x < 30) cal_prev(d);
         else if (x > CAL_W - 34) cal_next(d);
         else return false;
@@ -208,30 +295,25 @@ static bool cl_dd_click(Widget *w, uint32_t button, int x, int y) {
 
 static void cl_destroy(Widget *w) { free(w->data); }
 
-static Widget *clock_create_kind(Bar *bar, const Config *cfg, const char *name,
-                                 const char *default_fmt, bool daily) {
+Widget *clock_widget_create(Bar *bar, const Config *cfg) {
     Widget *w = calloc(1, sizeof(*w));
     ClockData *d = calloc(1, sizeof(*d));
     if (!w || !d) { free(w); free(d); return NULL; }
-    snprintf(w->name, sizeof(w->name), "%s", name);
+    snprintf(w->name, sizeof(w->name), "clock");
     w->bar = bar;
     w->data = d;
-    d->daily = daily;
     snprintf(d->format, sizeof(d->format), "%s",
-             widget_opt_str(cfg, name, "format", default_fmt));
-    d->padding = widget_opt_int(cfg, name, "padding", 10);
-    d->radius = widget_opt_int(cfg, name, "radius", 4);
-    d->first_day = widget_opt_bool(cfg, name, "monday_first", false) ? 1 : 0;
+             widget_opt_str(cfg, "clock", "format", "%a %d %b %H:%M"));
+    snprintf(d->alt_format, sizeof(d->alt_format), "%s",
+             widget_opt_str(cfg, "clock", "alt_format", "%H:%M:%S"));
+    d->calendar = widget_opt_bool(cfg, "clock", "calendar", true);
+    d->padding = widget_opt_int(cfg, "clock", "padding", 10);
+    d->radius = widget_opt_int(cfg, "clock", "radius", 4);
+    d->first_day = widget_opt_bool(cfg, "clock", "monday_first", false) ? 1 : 0;
     snprintf(d->fg, sizeof(d->fg), "%s",
-             widget_opt_str(cfg, name, "fg", "#d4d4d4"));
+             widget_opt_str(cfg, "clock", "fg", "#d4d4d4"));
     snprintf(d->bg, sizeof(d->bg), "%s",
-             widget_opt_str(cfg, name, "bg", ""));
-
-    time_t t = (time_t)(render_wall_ms() / 1000);
-    struct tm tm;
-    localtime_r(&t, &tm);
-    d->view_y = tm.tm_year;
-    d->view_m = tm.tm_mon;
+             widget_opt_str(cfg, "clock", "bg", ""));
 
     schedule_next_tick(w, d);
     static const struct WidgetOps ops = {
@@ -239,19 +321,12 @@ static Widget *clock_create_kind(Bar *bar, const Config *cfg, const char *name,
         .draw = cl_draw,
         .click = cl_click,
         .tick = cl_tick,
-        .dropdown_size = cl_size,
+        .dropdown_size = cl_dd_size,
         .dropdown_draw = cl_dd_draw,
         .dropdown_click = cl_dd_click,
+        .dropdown_close = cl_dd_close,
         .destroy = cl_destroy,
     };
     w->ops = &ops;
     return w;
-}
-
-Widget *clock_widget_create(Bar *bar, const Config *cfg) {
-    return clock_create_kind(bar, cfg, "clock", "%H:%M", false);
-}
-
-Widget *date_widget_create(Bar *bar, const Config *cfg) {
-    return clock_create_kind(bar, cfg, "date", "%a %d %b", true);
 }

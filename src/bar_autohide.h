@@ -32,9 +32,11 @@ void bar_autohide_arm_if_idle(BarAutohide *ah, long long now, int delay_ms,
 /* True when the hide deadline passed and nothing blocks hiding. */
 bool bar_autohide_should_hide(const BarAutohide *ah, long long now,
                               bool dropdown_open, bool pointer_in_dropdown);
-/* Mark the bar hidden and clear the deadline (caller updates margins). */
+/* Mark the bar hidden and clear the deadline (caller sets negative off-screen
+ * margin via bar_autohide_hidden_margin(), overriding any floating margin). */
 void bar_autohide_hide(BarAutohide *ah);
-/* Reveal the bar and clear the deadline (caller restores margins). */
+/* Reveal the bar and clear the deadline (caller restores configured
+ * (margin_x, margin_y) and bar_effective_exclusive()). */
 void bar_autohide_show(BarAutohide *ah);
 /* Clear a pending hide deadline without changing hidden state. */
 void bar_autohide_cancel(BarAutohide *ah);

@@ -17,6 +17,9 @@
 #include <wayland-cursor.h>
 
 #include "cursor-shape-v1-client-protocol.h"
+#include "ext-foreign-toplevel-list-v1-client-protocol.h"
+#include "ext-image-capture-source-v1-client-protocol.h"
+#include "ext-image-copy-capture-v1-client-protocol.h"
 #include "idle-inhibit-unstable-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
@@ -39,6 +42,7 @@ struct WlSurface {
     bool inside;
     bool has_enter;
     int32_t px, py;
+    WlCursorShape cursor_shape;
 
     int shm_fd;
     size_t buffer_size;
@@ -55,6 +59,22 @@ struct WlSurface {
     struct WlSurface *next_surface;
 };
 
+typedef struct WlToplevel {
+    Wl *wl;
+    struct ext_foreign_toplevel_handle_v1 *handle;
+    char identifier[128];
+    char app_id[128];
+    char title[256];
+    char pending_identifier[128];
+    char pending_app_id[128];
+    char pending_title[256];
+    bool has_pending_identifier;
+    bool has_pending_app_id;
+    bool has_pending_title;
+    bool ready;
+    struct WlToplevel *next;
+} WlToplevel;
+
 struct Wl {
     struct wl_display *display;
     struct wl_registry *registry;
@@ -70,10 +90,25 @@ struct Wl {
     struct wp_cursor_shape_device_v1 *cursor_shape_device;
     struct wl_cursor_theme *cursor_theme;
     struct wl_surface *cursor_surface;
+    uint32_t last_pointer_serial;
+    bool has_pointer_serial;
+    WlCursorShape applied_cursor_shape;
+    bool has_applied_cursor;
     uint32_t idle_inhibit_mgr_name;
+
+    struct ext_foreign_toplevel_list_v1 *toplevel_list;
+    uint32_t toplevel_list_name;
+    struct ext_foreign_toplevel_image_capture_source_manager_v1 *toplevel_source_mgr;
+    uint32_t toplevel_source_mgr_name;
+    struct ext_output_image_capture_source_manager_v1 *output_source_mgr;
+    uint32_t output_source_mgr_name;
+    struct ext_image_copy_capture_manager_v1 *copy_capture_mgr;
+    uint32_t copy_capture_mgr_name;
+    WlToplevel *toplevels;
 
     WlOutputInfo outputs[MAX_OUTPUTS];
     uint32_t output_names[MAX_OUTPUTS];
+    int32_t output_transforms[MAX_OUTPUTS];
     int noutputs;
     void (*outputs_cb)(void *ud);
     void *outputs_ud;
@@ -92,10 +127,14 @@ static void out_geometry(void *data, struct wl_output *o, int32_t x, int32_t y,
                          int32_t pw, int32_t ph, int32_t subpixel,
                          const char *make, const char *model, int32_t transform) {
     (void)o; (void)pw; (void)ph; (void)subpixel; (void)make; (void)model;
-    (void)transform;
     WlOutputInfo *oi = data;
     oi->x = x;
     oi->y = y;
+    if (oi->owner) {
+        ptrdiff_t idx = oi - oi->owner->outputs;
+        if (idx >= 0 && idx < MAX_OUTPUTS)
+            oi->owner->output_transforms[idx] = transform;
+    }
 }
 
 static void out_mode(void *data, struct wl_output *o, uint32_t flags,
@@ -139,6 +178,134 @@ static const struct wl_output_listener output_listener = {
     .scale = out_scale,
     .name = out_name,
     .description = out_description,
+};
+
+/* ------------------------------------------------------------------ */
+/* Foreign toplevel list                                               */
+/* ------------------------------------------------------------------ */
+
+static void toplevel_unlink_and_destroy(Wl *wl, WlToplevel *tl) {
+    if (!wl || !tl) return;
+    if (wl->toplevels == tl) {
+        wl->toplevels = tl->next;
+    } else {
+        for (WlToplevel *p = wl->toplevels; p; p = p->next) {
+            if (p->next == tl) {
+                p->next = tl->next;
+                break;
+            }
+        }
+    }
+    if (tl->handle) {
+        ext_foreign_toplevel_handle_v1_destroy(tl->handle);
+        tl->handle = NULL;
+    }
+    free(tl);
+}
+
+static void toplevel_clear_all(Wl *wl) {
+    while (wl->toplevels)
+        toplevel_unlink_and_destroy(wl, wl->toplevels);
+}
+
+static void tl_closed(void *data,
+                      struct ext_foreign_toplevel_handle_v1 *handle) {
+    (void)handle;
+    WlToplevel *tl = data;
+    if (!tl || !tl->wl) return;
+    toplevel_unlink_and_destroy(tl->wl, tl);
+}
+
+static void tl_done(void *data,
+                    struct ext_foreign_toplevel_handle_v1 *handle) {
+    (void)handle;
+    WlToplevel *tl = data;
+    if (tl->has_pending_identifier) {
+        snprintf(tl->identifier, sizeof(tl->identifier), "%s",
+                 tl->pending_identifier);
+        tl->has_pending_identifier = false;
+    }
+    if (tl->has_pending_app_id) {
+        snprintf(tl->app_id, sizeof(tl->app_id), "%s", tl->pending_app_id);
+        tl->has_pending_app_id = false;
+    }
+    if (tl->has_pending_title) {
+        snprintf(tl->title, sizeof(tl->title), "%s", tl->pending_title);
+        tl->has_pending_title = false;
+    }
+    tl->ready = true;
+}
+
+static void tl_title(void *data,
+                     struct ext_foreign_toplevel_handle_v1 *handle,
+                     const char *title) {
+    (void)handle;
+    WlToplevel *tl = data;
+    snprintf(tl->pending_title, sizeof(tl->pending_title), "%s",
+             title ? title : "");
+    tl->has_pending_title = true;
+}
+
+static void tl_app_id(void *data,
+                      struct ext_foreign_toplevel_handle_v1 *handle,
+                      const char *app_id) {
+    (void)handle;
+    WlToplevel *tl = data;
+    snprintf(tl->pending_app_id, sizeof(tl->pending_app_id), "%s",
+             app_id ? app_id : "");
+    tl->has_pending_app_id = true;
+}
+
+static void tl_identifier(void *data,
+                          struct ext_foreign_toplevel_handle_v1 *handle,
+                          const char *identifier) {
+    (void)handle;
+    WlToplevel *tl = data;
+    snprintf(tl->pending_identifier, sizeof(tl->pending_identifier), "%s",
+             identifier ? identifier : "");
+    tl->has_pending_identifier = true;
+}
+
+static const struct ext_foreign_toplevel_handle_v1_listener toplevel_handle_listener = {
+    .closed = tl_closed,
+    .done = tl_done,
+    .title = tl_title,
+    .app_id = tl_app_id,
+    .identifier = tl_identifier,
+};
+
+static void tl_list_toplevel(void *data,
+                             struct ext_foreign_toplevel_list_v1 *list,
+                             struct ext_foreign_toplevel_handle_v1 *handle) {
+    (void)list;
+    Wl *wl = data;
+    WlToplevel *tl = calloc(1, sizeof(*tl));
+    if (!tl) {
+        ext_foreign_toplevel_handle_v1_destroy(handle);
+        return;
+    }
+    tl->wl = wl;
+    tl->handle = handle;
+    tl->next = wl->toplevels;
+    wl->toplevels = tl;
+    ext_foreign_toplevel_handle_v1_add_listener(handle,
+                                                &toplevel_handle_listener, tl);
+}
+
+static void tl_list_finished(void *data,
+                             struct ext_foreign_toplevel_list_v1 *list) {
+    Wl *wl = data;
+    toplevel_clear_all(wl);
+    if (wl->toplevel_list == list) {
+        ext_foreign_toplevel_list_v1_destroy(wl->toplevel_list);
+        wl->toplevel_list = NULL;
+        wl->toplevel_list_name = 0;
+    }
+}
+
+static const struct ext_foreign_toplevel_list_v1_listener toplevel_list_listener = {
+    .toplevel = tl_list_toplevel,
+    .finished = tl_list_finished,
 };
 
 /* ------------------------------------------------------------------ */
@@ -194,6 +361,30 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         wl->cursor_shape_mgr = wl_registry_bind(reg, name,
                                   &wp_cursor_shape_manager_v1_interface,
                                   version < 1 ? version : 1);
+    } else if (strcmp(iface, ext_foreign_toplevel_list_v1_interface.name) == 0 &&
+               !wl->toplevel_list) {
+        wl->toplevel_list_name = name;
+        wl->toplevel_list = wl_registry_bind(reg, name,
+                                  &ext_foreign_toplevel_list_v1_interface, 1);
+        ext_foreign_toplevel_list_v1_add_listener(wl->toplevel_list,
+                                                  &toplevel_list_listener, wl);
+    } else if (strcmp(iface,
+                      ext_foreign_toplevel_image_capture_source_manager_v1_interface.name) == 0 &&
+               !wl->toplevel_source_mgr) {
+        wl->toplevel_source_mgr_name = name;
+        wl->toplevel_source_mgr = wl_registry_bind(reg, name,
+            &ext_foreign_toplevel_image_capture_source_manager_v1_interface, 1);
+    } else if (strcmp(iface,
+                      ext_output_image_capture_source_manager_v1_interface.name) == 0 &&
+               !wl->output_source_mgr) {
+        wl->output_source_mgr_name = name;
+        wl->output_source_mgr = wl_registry_bind(reg, name,
+            &ext_output_image_capture_source_manager_v1_interface, 1);
+    } else if (strcmp(iface, ext_image_copy_capture_manager_v1_interface.name) == 0 &&
+               !wl->copy_capture_mgr) {
+        wl->copy_capture_mgr_name = name;
+        wl->copy_capture_mgr = wl_registry_bind(reg, name,
+                                  &ext_image_copy_capture_manager_v1_interface, 1);
     } else if (strcmp(iface, wl_output_interface.name) == 0 && wl->noutputs < MAX_OUTPUTS) {
         int idx = wl->noutputs++;
         WlOutputInfo *oi = &wl->outputs[idx];
@@ -201,6 +392,7 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         oi->scale = 1;
         oi->owner = wl;
         wl->output_names[idx] = name;
+        wl->output_transforms[idx] = WL_OUTPUT_TRANSFORM_NORMAL;
         oi->output = wl_registry_bind(reg, name, &wl_output_interface,
                                       version < 4 ? version : 4);
         wl_output_add_listener(oi->output, &output_listener, oi);
@@ -220,12 +412,39 @@ static void registry_global_remove(void *data, struct wl_registry *reg,
         wp_cursor_shape_manager_v1_destroy(wl->cursor_shape_mgr);
         wl->cursor_shape_mgr = NULL;
         wl->cursor_shape_mgr_name = 0;
+        wl->has_applied_cursor = false;
         return;
     }
     if (wl->idle_inhibit_mgr && wl->idle_inhibit_mgr_name == name) {
         zwp_idle_inhibit_manager_v1_destroy(wl->idle_inhibit_mgr);
         wl->idle_inhibit_mgr = NULL;
         wl->idle_inhibit_mgr_name = 0;
+        return;
+    }
+    if (wl->toplevel_list && wl->toplevel_list_name == name) {
+        toplevel_clear_all(wl);
+        ext_foreign_toplevel_list_v1_destroy(wl->toplevel_list);
+        wl->toplevel_list = NULL;
+        wl->toplevel_list_name = 0;
+        return;
+    }
+    if (wl->toplevel_source_mgr && wl->toplevel_source_mgr_name == name) {
+        ext_foreign_toplevel_image_capture_source_manager_v1_destroy(
+            wl->toplevel_source_mgr);
+        wl->toplevel_source_mgr = NULL;
+        wl->toplevel_source_mgr_name = 0;
+        return;
+    }
+    if (wl->output_source_mgr && wl->output_source_mgr_name == name) {
+        ext_output_image_capture_source_manager_v1_destroy(wl->output_source_mgr);
+        wl->output_source_mgr = NULL;
+        wl->output_source_mgr_name = 0;
+        return;
+    }
+    if (wl->copy_capture_mgr && wl->copy_capture_mgr_name == name) {
+        ext_image_copy_capture_manager_v1_destroy(wl->copy_capture_mgr);
+        wl->copy_capture_mgr = NULL;
+        wl->copy_capture_mgr_name = 0;
         return;
     }
     for (int i = 0; i < wl->noutputs; i++) {
@@ -238,6 +457,7 @@ static void registry_global_remove(void *data, struct wl_registry *reg,
         for (int j = i + 1; j < wl->noutputs; j++) {
             wl->outputs[j - 1] = wl->outputs[j];
             wl->output_names[j - 1] = wl->output_names[j];
+            wl->output_transforms[j - 1] = wl->output_transforms[j];
             if (wl->outputs[j - 1].output)
                 wl_proxy_set_user_data((struct wl_proxy *)wl->outputs[j - 1].output,
                                        &wl->outputs[j - 1]);
@@ -245,6 +465,7 @@ static void registry_global_remove(void *data, struct wl_registry *reg,
         wl->noutputs--;
         memset(&wl->outputs[wl->noutputs], 0, sizeof(wl->outputs[wl->noutputs]));
         wl->output_names[wl->noutputs] = 0;
+        wl->output_transforms[wl->noutputs] = WL_OUTPUT_TRANSFORM_NORMAL;
         if (wl->outputs_cb) wl->outputs_cb(wl->outputs_ud);
         return;
     }
@@ -259,15 +480,62 @@ static const struct wl_registry_listener registry_listener = {
 /* Seat / pointer / keyboard                                           */
 /* ------------------------------------------------------------------ */
 
-static void set_default_cursor(Wl *wl, struct wl_pointer *p, uint32_t serial) {
+static WlCursorShape normalize_cursor_shape(WlCursorShape shape) {
+    if (shape < WL_CURSOR_DEFAULT || shape > WL_CURSOR_GRABBING)
+        return WL_CURSOR_DEFAULT;
+    return shape;
+}
+
+static enum wp_cursor_shape_device_v1_shape to_wp_cursor_shape(WlCursorShape shape) {
+    switch (shape) {
+    case WL_CURSOR_POINTER:
+        return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER;
+    case WL_CURSOR_GRAB:
+        return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRAB;
+    case WL_CURSOR_GRABBING:
+        return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRABBING;
+    case WL_CURSOR_DEFAULT:
+    default:
+        return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+    }
+}
+
+static struct wl_cursor *lookup_fallback_cursor(struct wl_cursor_theme *theme,
+                                                WlCursorShape shape) {
+    static const char *const default_names[] = { "left_ptr", "default", NULL };
+    static const char *const pointer_names[] = { "pointer", "hand2", "hand1", "left_ptr", "default", NULL };
+    static const char *const grab_names[] = { "grab", "openhand", "hand2", "left_ptr", "default", NULL };
+    static const char *const grabbing_names[] = { "grabbing", "closedhand", "fleur", "left_ptr", "default", NULL };
+    const char *const *names = default_names;
+    switch (shape) {
+    case WL_CURSOR_POINTER:  names = pointer_names;  break;
+    case WL_CURSOR_GRAB:     names = grab_names;     break;
+    case WL_CURSOR_GRABBING: names = grabbing_names; break;
+    case WL_CURSOR_DEFAULT:
+    default:                 names = default_names;  break;
+    }
+    for (int i = 0; names[i]; i++) {
+        struct wl_cursor *cur = wl_cursor_theme_get_cursor(theme, names[i]);
+        if (cur && cur->image_count > 0) return cur;
+    }
+    return NULL;
+}
+
+static void apply_cursor(Wl *wl, struct wl_pointer *p, uint32_t serial,
+                         WlCursorShape shape) {
+    if (!wl || !p) return;
+    shape = normalize_cursor_shape(shape);
+    if (wl->has_applied_cursor && wl->applied_cursor_shape == shape) return;
+
     if (wl->cursor_shape_mgr) {
         if (!wl->cursor_shape_device)
             wl->cursor_shape_device = wp_cursor_shape_manager_v1_get_pointer(
                 wl->cursor_shape_mgr, p);
         if (wl->cursor_shape_device) {
             wp_cursor_shape_device_v1_set_shape(
-                wl->cursor_shape_device, serial,
-                WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+                wl->cursor_shape_device, serial, to_wp_cursor_shape(shape));
+            wl->applied_cursor_shape = shape;
+            wl->has_applied_cursor = true;
             return;
         }
     }
@@ -285,9 +553,8 @@ static void set_default_cursor(Wl *wl, struct wl_pointer *p, uint32_t serial) {
             (theme_name && *theme_name) ? theme_name : NULL, size, wl->shm);
         if (!wl->cursor_theme) return;
     }
-    struct wl_cursor *cur = wl_cursor_theme_get_cursor(wl->cursor_theme, "left_ptr");
-    if (!cur) cur = wl_cursor_theme_get_cursor(wl->cursor_theme, "default");
-    if (!cur || cur->image_count == 0) return;
+    struct wl_cursor *cur = lookup_fallback_cursor(wl->cursor_theme, shape);
+    if (!cur) return;
     struct wl_cursor_image *img = cur->images[0];
     struct wl_buffer *buf = wl_cursor_image_get_buffer(img);
     if (!buf) return;
@@ -300,6 +567,8 @@ static void set_default_cursor(Wl *wl, struct wl_pointer *p, uint32_t serial) {
     wl_surface_commit(wl->cursor_surface);
     wl_pointer_set_cursor(p, serial, wl->cursor_surface,
                           (int32_t)img->hotspot_x, (int32_t)img->hotspot_y);
+    wl->applied_cursor_shape = shape;
+    wl->has_applied_cursor = true;
 }
 
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
@@ -307,8 +576,11 @@ static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
     Wl *wl = data;
     WlSurface *s = surface_from_wl_surface(wl, ws);
     wl->pointer_surface = s;
+    wl->last_pointer_serial = serial;
+    wl->has_pointer_serial = (s != NULL);
+    wl->has_applied_cursor = false;
     if (!s) return;
-    set_default_cursor(wl, p, serial);
+    apply_cursor(wl, p, serial, s->cursor_shape);
     s->inside = true;
     s->px = wl_fixed_to_int(sx);
     s->py = wl_fixed_to_int(sy);
@@ -326,7 +598,11 @@ static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
         s->inside = false;
         if (s->cb.leave) s->cb.leave(s, s->cb.ud);
     }
-    if (wl->pointer_surface == s) wl->pointer_surface = NULL;
+    if (wl->pointer_surface == s) {
+        wl->pointer_surface = NULL;
+        wl->has_pointer_serial = false;
+        wl->has_applied_cursor = false;
+    }
 }
 
 static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time,
@@ -451,6 +727,8 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps) {
         wl_pointer_destroy(wl->pointer);
         wl->pointer = NULL;
         wl->pointer_surface = NULL;
+        wl->has_pointer_serial = false;
+        wl->has_applied_cursor = false;
     }
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !wl->keyboard) {
         wl->keyboard = wl_seat_get_keyboard(seat);
@@ -606,6 +884,14 @@ Wl *wayland_init(char *err, unsigned errlen) {
 void wayland_destroy(Wl *wl) {
     if (!wl) return;
     while (wl->surfaces) wayland_surface_destroy(wl->surfaces);
+    toplevel_clear_all(wl);
+    if (wl->toplevel_list) ext_foreign_toplevel_list_v1_destroy(wl->toplevel_list);
+    if (wl->toplevel_source_mgr)
+        ext_foreign_toplevel_image_capture_source_manager_v1_destroy(wl->toplevel_source_mgr);
+    if (wl->output_source_mgr)
+        ext_output_image_capture_source_manager_v1_destroy(wl->output_source_mgr);
+    if (wl->copy_capture_mgr)
+        ext_image_copy_capture_manager_v1_destroy(wl->copy_capture_mgr);
     if (wl->cursor_shape_device) wp_cursor_shape_device_v1_destroy(wl->cursor_shape_device);
     if (wl->cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(wl->cursor_shape_mgr);
     if (wl->cursor_surface) wl_surface_destroy(wl->cursor_surface);
@@ -687,6 +973,10 @@ bool wayland_read_events(Wl *wl) {
 
 void wayland_cancel_read(Wl *wl) {
     if (wl) wl_display_cancel_read(wl->display);
+}
+
+void wayland_flush(Wl *wl) {
+    if (wl && wl->display) (void)wl_display_flush(wl->display);
 }
 
 void wayland_set_outputs_callback(Wl *wl, void (*cb)(void *ud), void *ud) {
@@ -984,7 +1274,11 @@ void wayland_surface_destroy(WlSurface *s) {
         for (WlSurface *p = wl->surfaces; p; p = p->next_surface)
             if (p->next_surface == s) { p->next_surface = s->next_surface; break; }
     }
-    if (wl->pointer_surface == s) wl->pointer_surface = NULL;
+    if (wl->pointer_surface == s) {
+        wl->pointer_surface = NULL;
+        wl->has_pointer_serial = false;
+        wl->has_applied_cursor = false;
+    }
     if (wl->keyboard_surface == s) wl->keyboard_surface = NULL;
     if (s->frame_cb) { wl_callback_destroy(s->frame_cb); s->frame_cb = NULL; }
     if (s->inhibitor) { zwp_idle_inhibitor_v1_destroy(s->inhibitor); s->inhibitor = NULL; }
@@ -1056,4 +1350,135 @@ bool wayland_surface_set_idle_inhibit(WlSurface *s, bool on) {
 
 bool wayland_has_idle_inhibit(Wl *wl) {
     return wl && wl->idle_inhibit_mgr != NULL;
+}
+
+void wayland_surface_set_cursor(WlSurface *s, WlCursorShape shape) {
+    if (!s || !s->wl) return;
+    Wl *wl = s->wl;
+    shape = normalize_cursor_shape(shape);
+    if (s->cursor_shape == shape &&
+        (wl->pointer_surface != s ||
+         (wl->has_applied_cursor && wl->applied_cursor_shape == shape))) {
+        return;
+    }
+    s->cursor_shape = shape;
+    if (wl->pointer_surface == s && wl->pointer && wl->has_pointer_serial) {
+        apply_cursor(wl, wl->pointer, wl->last_pointer_serial, shape);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Capture helpers (ext-image-copy-capture-v1)                         */
+/* ------------------------------------------------------------------ */
+
+bool wayland_capture_available(const Wl *wl) {
+    return wl && wl->shm && wl->copy_capture_mgr &&
+           (wl->toplevel_source_mgr || wl->output_source_mgr);
+}
+
+bool wayland_has_toplevel_list(const Wl *wl) {
+    return wl && wl->toplevel_list != NULL;
+}
+
+struct wl_shm *wayland_shm(const Wl *wl) {
+    return wl ? wl->shm : NULL;
+}
+
+struct ext_image_copy_capture_manager_v1 *wayland_copy_capture_mgr(const Wl *wl) {
+    return wl ? wl->copy_capture_mgr : NULL;
+}
+
+struct ext_foreign_toplevel_image_capture_source_manager_v1 *
+wayland_toplevel_source_mgr(const Wl *wl) {
+    return wl ? wl->toplevel_source_mgr : NULL;
+}
+
+struct ext_output_image_capture_source_manager_v1 *
+wayland_output_source_mgr(const Wl *wl) {
+    return wl ? wl->output_source_mgr : NULL;
+}
+
+struct ext_foreign_toplevel_handle_v1 *wayland_find_toplevel(
+    const Wl *wl, const char *identifier, const char *app_id,
+    const char *title, bool *ambiguous) {
+    if (ambiguous) *ambiguous = false;
+    if (!wl) return NULL;
+
+    if (identifier && identifier[0]) {
+        for (const WlToplevel *tl = wl->toplevels; tl; tl = tl->next) {
+            if (tl->ready && tl->identifier[0] &&
+                strcmp(tl->identifier, identifier) == 0) {
+                return tl->handle;
+            }
+        }
+    }
+
+    if (app_id && app_id[0] && title) {
+        struct ext_foreign_toplevel_handle_v1 *match = NULL;
+        int nmatches = 0;
+        for (const WlToplevel *tl = wl->toplevels; tl; tl = tl->next) {
+            if (!tl->ready) continue;
+            if (strcmp(tl->app_id, app_id) == 0 &&
+                strcmp(tl->title, title) == 0) {
+                match = tl->handle;
+                nmatches++;
+            }
+        }
+        if (nmatches == 1) return match;
+        if (nmatches > 1 && ambiguous) *ambiguous = true;
+    }
+
+    return NULL;
+}
+
+struct wl_output *wayland_find_output_for_rect(const Wl *wl,
+                                               int x, int y, int w, int h,
+                                               int *out_x, int *out_y,
+                                               int *out_scale) {
+    if (!wl || w <= 0 || h <= 0) return NULL;
+    int64_t rx0 = x;
+    int64_t ry0 = y;
+    int64_t rx1 = (int64_t)x + w;
+    int64_t ry1 = (int64_t)y + h;
+
+    int best_idx = -1;
+    int64_t best_area = 0;
+    for (int i = 0; i < wl->noutputs; i++) {
+        const WlOutputInfo *oi = &wl->outputs[i];
+        if (!oi->output || oi->width <= 0 || oi->height <= 0) continue;
+        int scale = oi->scale > 0 ? oi->scale : 1;
+        int ow = oi->width / scale;
+        int oh = oi->height / scale;
+        int32_t tr = wl->output_transforms[i];
+        if (tr == WL_OUTPUT_TRANSFORM_90 ||
+            tr == WL_OUTPUT_TRANSFORM_270 ||
+            tr == WL_OUTPUT_TRANSFORM_FLIPPED_90 ||
+            tr == WL_OUTPUT_TRANSFORM_FLIPPED_270) {
+            int tmp = ow;
+            ow = oh;
+            oh = tmp;
+        }
+        if (ow <= 0 || oh <= 0) continue;
+        int64_t ox0 = oi->x;
+        int64_t oy0 = oi->y;
+        int64_t ox1 = ox0 + ow;
+        int64_t oy1 = oy0 + oh;
+        int64_t ix0 = rx0 > ox0 ? rx0 : ox0;
+        int64_t iy0 = ry0 > oy0 ? ry0 : oy0;
+        int64_t ix1 = rx1 < ox1 ? rx1 : ox1;
+        int64_t iy1 = ry1 < oy1 ? ry1 : oy1;
+        if (ix1 > ix0 && iy1 > iy0) {
+            int64_t area = (ix1 - ix0) * (iy1 - iy0);
+            if (area > best_area) {
+                best_area = area;
+                best_idx = i;
+            }
+        }
+    }
+    if (best_idx < 0) return NULL;
+    const WlOutputInfo *best = &wl->outputs[best_idx];
+    if (out_x) *out_x = best->x;
+    if (out_y) *out_y = best->y;
+    if (out_scale) *out_scale = best->scale > 0 ? best->scale : 1;
+    return best->output;
 }

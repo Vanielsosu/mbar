@@ -3,12 +3,18 @@
  * [general]              font, font_icon, icons-path, refresh_interval_ms,
  *                        autohide, hide_delay_ms, theme
  * [bar-N]                output, position, height, layer, left/center/right,
- *                        background, padding, spacing, exclusive, autohide
+ *                        background, padding, spacing, exclusive, autohide,
+ *                        round, margin, margin_x, margin_y, border
+ * [pill-NAME]            widgets, background/bg, bg_opacity, opacity,
+ *                        round/radius, padding, spacing, margin, margin_x,
+ *                        margin_y, border_color, border_width
  * [widget.NAME]          free-form per-widget options
  * [wallpaper]            enabled, folder, interval_sec, effect, animation_ms,
  *                        order, mode
  * [wallpaper.MONITOR]    per-monitor overrides (same keys as [wallpaper])
- * [notifications]        enabled, history, max_items, icon
+ * [notifications]        enabled, history, max_items, icon, sound, sound_low,
+ *                        sound_normal, sound_critical, sound_cmd,
+ *                        sound_volume, sound_cooldown_ms, respect_sound_hints
  * [toast]                enabled, position, monitor, margin, width, max_visible
  * [lua]                  dir — folder with custom Lua widget modules
  *                        ("lua:<name>" bar entries; options in [widget.lua.<name>])
@@ -67,8 +73,16 @@ typedef struct {
     int  pill_margin_y;             /* active pill inset from bar top/bottom */
     bool border_top;                /* draw an inner edge line along the top */
     bool border_bottom;             /* draw an inner edge line along the bottom */
-    char border_color[32];          /* edge line colour, default #ffffff20 */
-    int  border_width;              /* edge line thickness in px, 1..8, default 1 */
+    bool border;                    /* draw a 4-sided border following bar rounding */
+    char border_color[32];          /* edge/border colour, default #ffffff20 */
+    int  border_width;              /* edge/border thickness in px, 1..8, default 1 */
+    int  round;                     /* panel corner radius in px, 0..64 (alias: radius) */
+    int  margin;                    /* shorthand for margin_x/margin_y, 0..256 */
+    int  margin_x;                  /* horizontal panel margin in px, 0..256 */
+    int  margin_y;                  /* vertical panel margin in px, 0..256 */
+    bool margin_set;
+    bool margin_x_set;
+    bool margin_y_set;
     bool rotate;                    /* vertical bars: rotate content 90 deg (default true);
                                        false stacks upright full-width rows */
     int  opacity;                   /* OPACITY_UNSET (inherits [general]) or 0..100 */
@@ -76,6 +90,27 @@ typedef struct {
     int  dropdown_opacity;          /* OPACITY_UNSET (inherits [general]) or 0..100 */
     int  dropdown_bg_opacity;       /* OPACITY_UNSET (inherits [general]) or 0..100 */
 } BarCfg;
+
+typedef struct {
+    char name[64];                  /* full section name, e.g. "pill-clock" */
+    char **widgets;                 /* arena array of child widget names */
+    int  nwidgets;
+    int  widgets_cap;
+    char background[32];            /* fill colour (alias: bg), "" = none */
+    int  bg_opacity;                /* OPACITY_UNSET or 0..100 */
+    int  opacity;                   /* OPACITY_UNSET or 0..100 */
+    int  round;                     /* corner radius in px, 0..64 (alias: radius) */
+    int  padding;                   /* inner padding in px, 0..64, default 8 */
+    int  spacing;                   /* gap between children in px, 0..64, default 6 */
+    int  margin;                    /* shorthand for margin_x/margin_y, 0..64 */
+    int  margin_x;                  /* horizontal margin in px, 0..64, default 0 */
+    int  margin_y;                  /* vertical margin in px, 0..64, default 0 */
+    bool margin_set;
+    bool margin_x_set;
+    bool margin_y_set;
+    char border_color[32];          /* border colour, default #ffffff20 */
+    int  border_width;              /* border thickness in px, 0..8, default 0 */
+} PillCfg;
 
 typedef struct {
     char *name;                     /* arena string */
@@ -117,6 +152,14 @@ typedef struct {
     int  history;                   /* max stored notifications */
     int  max_items;                 /* dropdown rows */
     char icon[32];
+    char sound[MAX_STRING];         /* "none" | preset | file path */
+    char sound_low[MAX_STRING];     /* "" = inherit sound */
+    char sound_normal[MAX_STRING];  /* "" = inherit sound */
+    char sound_critical[MAX_STRING];/* "" = inherit sound */
+    char sound_cmd[MAX_STRING];     /* optional custom player command */
+    int  sound_volume;              /* 0..100, default 100 */
+    int  sound_cooldown_ms;         /* 0..10000, default 250 */
+    bool respect_sound_hints;       /* honour suppress-sound / sound-* hints */
 } NotificationCfg;
 
 typedef struct {
@@ -180,6 +223,10 @@ typedef struct {
     int  nbar;
     BarCfg *bars;                   /* arena array of nbar bars */
 
+    PillCfg *pills;                 /* arena array of npills pill containers */
+    int  npills;
+    int  pills_cap;
+
     WidgetTypeCfg *widgets;         /* arena array of nwidget_types types */
     int  nwidget_types;
     int  widget_types_cap;
@@ -215,6 +262,14 @@ void config_arena_destroy(ConfigArena *ca);
  * allocations remain) and false is returned with `err` filled in. */
 bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen);
 bool config_validate(const Config *cfg, char *err, size_t errlen);
+
+/* True when `val` is a valid [notifications] sound value ("none", a built-in
+ * preset name, or a file path starting with '/', '~', "./", or "../"). When
+ * `allow_empty` is true, "" is also accepted (meaning "inherit sound"). */
+bool config_sound_value_valid(const char *val, bool allow_empty);
+
+/* Look up a [pill-NAME] container by its full name (e.g. "pill-clock"). */
+const PillCfg *config_find_pill(const Config *cfg, const char *name);
 
 /* Compare two validated configs and return a CONFIG_DIFF_* bitmask. */
 unsigned config_diff(const Config *oldcfg, const Config *newcfg);

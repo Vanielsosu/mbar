@@ -34,6 +34,43 @@ ARGB32, scales it with its aspect ratio and centres it in the slot; themed and
 file icons are rendered at the requested size too. The item under the pointer
 is highlighted, and clicks in the gaps between icons are ignored.
 
+### Inline collapsible mode
+
+Set `collapsible = true` under `[widget.tray]` to fold unpinned icons behind a
+toggle button directly inside the bar:
+
+- `collapsed` defaults to `true` when `collapsible = true` (set `false` to
+  start expanded).
+- `pinned` is a comma-separated list of case-insensitive substrings matched
+  against each item's title (or its numeric item ID when the title is empty).
+  Pinned items stay visible while collapsed; unpinned items appear when the
+  toggle button is clicked.
+- `collapse_icon` / `expand_icon` pick custom icon names from `icons-path`
+  (falling back to `▸`/`◂` on horizontal/rotated bars and `▾`/`▴` on upright
+  vertical bars).
+- `toggle_position` places the toggle at `"start"` (default) or `"end"`.
+- `hide_empty` (`true` by default) hides the toggle button when there are no
+  tray items.
+
+```toml
+[widget.tray]
+collapsible = true
+collapsed = true
+pinned = "nm-applet, discord"
+toggle_position = "start"
+hide_empty = true
+```
+
+### Drag-to-reorder
+
+Press and drag any tray icon past 6 px to reorder it within that tray widget
+for the current session (each tray widget maintains its own order without
+mutating the global SNI list). During a drag the pointer switches from `grab`
+to `grabbing`, the dragged icon dims and a 2 px cyan insertion bar marks the
+drop slot; releasing before crossing 6 px triggers the normal left-click action.
+In collapsed mode, reordering pinned icons preserves the relative positions of
+hidden (unpinned) items.
+
 ## Troubleshooting
 
 - **No icons at all** — check whether a tray host is running at all:
@@ -44,8 +81,9 @@ is highlighted, and clicks in the gaps between icons are ignored.
   SNI item at startup; if its item process is gone, restart the application.
 - **Icon shows but does nothing** — check that the item exposes a
   `dbusmenu`: run `gdbus introspect --session --dest <item-service>
-  --object-path <item-path>` or look for `[tray] resolved ... (activate=0
-  context=0 dbusmenu=1)` in `MBAR_DEBUG=1` output. `Activate` is a no-op for
+  --object-path <item-path>` or look for `[tray] resolved ... (iface=...
+  dbusmenu=1)` and `[tray] caps ... (activate=0 context=0 dbusmenu=1)` in
+  `MBAR_DEBUG=1` output. `Activate` is a no-op for
   items that only implement a menu.
 - **An app that was started before the bar shows no icon** — the app registered
   its SNI item when no watcher existed; restart the app once with mbar running

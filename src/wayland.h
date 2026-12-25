@@ -6,6 +6,19 @@
 #include <stdint.h>
 
 struct wl_buffer;
+struct wl_output;
+struct wl_shm;
+struct ext_foreign_toplevel_handle_v1;
+struct ext_foreign_toplevel_image_capture_source_manager_v1;
+struct ext_image_copy_capture_manager_v1;
+struct ext_output_image_capture_source_manager_v1;
+
+typedef enum WlCursorShape {
+    WL_CURSOR_DEFAULT = 0,
+    WL_CURSOR_POINTER,
+    WL_CURSOR_GRAB,
+    WL_CURSOR_GRABBING,
+} WlCursorShape;
 
 typedef struct Wl Wl;
 typedef struct WlSurface WlSurface;
@@ -63,6 +76,7 @@ bool wayland_dispatch(Wl *wl);
 bool wayland_prepare_read(Wl *wl);
 bool wayland_read_events(Wl *wl);
 void wayland_cancel_read(Wl *wl);
+void wayland_flush(Wl *wl);
 /* Print why the display connection died (errno + protocol error details).
  * Diagnostic only: call before tearing down after a failed read/prepare. */
 void wayland_log_error(Wl *wl);
@@ -100,5 +114,23 @@ void wayland_surface_pointer_pos(WlSurface *s, int32_t *x, int32_t *y);
 const char *wayland_surface_output_name(WlSurface *s);
 bool wayland_surface_set_idle_inhibit(WlSurface *s, bool on);
 bool wayland_has_idle_inhibit(Wl *wl);
+void wayland_surface_set_cursor(WlSurface *s, WlCursorShape shape);
+
+/* ext-image-copy-capture-v1 & ext-foreign-toplevel-list-v1 helpers. */
+bool wayland_capture_available(const Wl *wl);
+bool wayland_has_toplevel_list(const Wl *wl);
+struct wl_shm *wayland_shm(const Wl *wl);
+struct ext_image_copy_capture_manager_v1 *wayland_copy_capture_mgr(const Wl *wl);
+struct ext_foreign_toplevel_image_capture_source_manager_v1 *
+wayland_toplevel_source_mgr(const Wl *wl);
+struct ext_output_image_capture_source_manager_v1 *
+wayland_output_source_mgr(const Wl *wl);
+struct ext_foreign_toplevel_handle_v1 *wayland_find_toplevel(
+    const Wl *wl, const char *identifier, const char *app_id,
+    const char *title, bool *ambiguous);
+struct wl_output *wayland_find_output_for_rect(const Wl *wl,
+                                               int x, int y, int w, int h,
+                                               int *out_x, int *out_y,
+                                               int *out_scale);
 
 #endif

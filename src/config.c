@@ -223,6 +223,27 @@ static WallpaperMonitorCfg *wallpaper_mon_slot(Arena *a, Config *cfg, const char
     return m;
 }
 
+static bool pill_section_name_valid(const char *sec) {
+    if (!sec || strncmp(sec, "pill-", 5) != 0) return false;
+    size_t len = strlen(sec);
+    if (len <= 5 || len >= sizeof(((PillCfg *)0)->name)) return false;
+    for (const char *p = sec + 5; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (!isalnum(c) && c != '-' && c != '_') return false;
+    }
+    return true;
+}
+
+static bool pill_child_builtin_valid(const char *name) {
+    static const char *const builtins[] = {
+        "taglist", "taskbar", "tray", "clock", "weather",
+        "sysmon", "notifications", "caffeine", "keyboard",
+    };
+    for (size_t i = 0; i < ARRAY_LEN(builtins); i++)
+        if (strcmp(name, builtins[i]) == 0) return true;
+    return false;
+}
+
 static void widget_put(Arena *a, WidgetTypeCfg *w, const char *key, const char *val) {
     for (int i = 0; i < w->nkeys; i++) {
         if (strcmp(w->keys[i], key) == 0) {
@@ -318,14 +339,51 @@ static const FieldSpec bar_fields[] = {
     { "pill_margin_y",       FT_INT,      MEM(BarCfg, pill_margin_y),       .flags = FF_RANGE, .min = 0, .max = 32 },
     { "border_top",          FT_BOOL,     MEM(BarCfg, border_top) },
     { "border_bottom",       FT_BOOL,     MEM(BarCfg, border_bottom) },
+    { "border",              FT_BOOL,     MEM(BarCfg, border) },
     { "border_color",        FT_STR,      MEM(BarCfg, border_color),        .dflt_str = "#ffffff20" },
     { "border_width",        FT_INT,      MEM(BarCfg, border_width),        .flags = FF_RANGE | FF_CLAMP_SET, .min = 1, .max = 8, .dflt_int = 1 },
+    { "round",               FT_INT,      MEM(BarCfg, round),               .flags = FF_RANGE, .min = 0, .max = 64, .alias = "radius" },
+    { "margin",              FT_INT,      MEM(BarCfg, margin),              .flags = FF_RANGE | FF_HAS_SET, .set_off = offsetof(BarCfg, margin_set),   .min = 0, .max = 256 },
+    { "margin_x",            FT_INT,      MEM(BarCfg, margin_x),            .flags = FF_RANGE | FF_HAS_SET, .set_off = offsetof(BarCfg, margin_x_set), .min = 0, .max = 256 },
+    { "margin_y",            FT_INT,      MEM(BarCfg, margin_y),            .flags = FF_RANGE | FF_HAS_SET, .set_off = offsetof(BarCfg, margin_y_set), .min = 0, .max = 256 },
     { "rotate",              FT_BOOL,     MEM(BarCfg, rotate),              .dflt_int = 1 },
     { "opacity",             FT_OPACITY,  MEM(BarCfg, opacity),             .dflt_int = OPACITY_UNSET },
     { "bg_opacity",          FT_OPACITY,  MEM(BarCfg, bg_opacity),          .dflt_int = OPACITY_UNSET },
     { "dropdown_opacity",    FT_OPACITY,  MEM(BarCfg, dropdown_opacity),    .dflt_int = OPACITY_UNSET },
     { "dropdown_bg_opacity", FT_OPACITY,  MEM(BarCfg, dropdown_bg_opacity), .dflt_int = OPACITY_UNSET },
 };
+
+static const FieldSpec pill_fields[] = {
+    { "widgets",      FT_STR_LIST, LIST(PillCfg, widgets, nwidgets, widgets_cap) },
+    { "background",   FT_STR,      MEM(PillCfg, background),   .alias = "bg" },
+    { "bg_opacity",   FT_OPACITY,  MEM(PillCfg, bg_opacity),   .dflt_int = OPACITY_UNSET },
+    { "opacity",      FT_OPACITY,  MEM(PillCfg, opacity),      .dflt_int = OPACITY_UNSET },
+    { "round",        FT_INT,      MEM(PillCfg, round),        .flags = FF_RANGE, .min = 0, .max = 64, .alias = "radius" },
+    { "padding",      FT_INT,      MEM(PillCfg, padding),      .flags = FF_RANGE, .min = 0, .max = 64, .dflt_int = 8 },
+    { "spacing",      FT_INT,      MEM(PillCfg, spacing),      .flags = FF_RANGE, .min = 0, .max = 64, .dflt_int = 6 },
+    { "margin",       FT_INT,      MEM(PillCfg, margin),       .flags = FF_RANGE | FF_HAS_SET, .set_off = offsetof(PillCfg, margin_set),   .min = 0, .max = 64 },
+    { "margin_x",     FT_INT,      MEM(PillCfg, margin_x),     .flags = FF_RANGE | FF_HAS_SET, .set_off = offsetof(PillCfg, margin_x_set), .min = 0, .max = 64 },
+    { "margin_y",     FT_INT,      MEM(PillCfg, margin_y),     .flags = FF_RANGE | FF_HAS_SET, .set_off = offsetof(PillCfg, margin_y_set), .min = 0, .max = 64 },
+    { "border_color", FT_STR,      MEM(PillCfg, border_color), .dflt_str = "#ffffff20" },
+    { "border_width", FT_INT,      MEM(PillCfg, border_width), .flags = FF_RANGE, .min = 0, .max = 8 },
+};
+
+static void schema_defaults(void *obj, const FieldSpec *specs, size_t nspecs);
+
+static PillCfg *pill_slot(Arena *a, Config *cfg, const char *name) {
+    for (int i = 0; i < cfg->npills; i++)
+        if (strcmp(cfg->pills[i].name, name) == 0) return &cfg->pills[i];
+    if (cfg->npills >= cfg->pills_cap) {
+        PillCfg *np = arena_grow_zero(a, cfg->pills, &cfg->pills_cap,
+                                      sizeof(PillCfg), 4);
+        if (!np) return NULL;
+        cfg->pills = np;
+    }
+    PillCfg *p = &cfg->pills[cfg->npills++];
+    schema_defaults(p, pill_fields, ARRAY_LEN(pill_fields));
+    set_str(p->name, sizeof(p->name), name);
+    return p;
+}
 
 static const FieldSpec wallpaper_fields[] = {
     { "enabled",      FT_BOOL, MEM(WallpaperCfg, enabled) },
@@ -341,17 +399,29 @@ static const FieldSpec wallpaper_mon_fields[] = {
     { "enabled",      FT_BOOL, MEM(WallpaperMonitorCfg, enabled),      .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, enabled_set) },
     { "folder",       FT_STR,  MEM(WallpaperMonitorCfg, folder),       .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, folder_set) },
     { "interval_sec", FT_INT,  MEM(WallpaperMonitorCfg, interval_sec), .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, interval_sec_set) },
-    { "effect",       FT_STR,  MEM(WallpaperMonitorCfg, effect),       .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, effect_set) },
-    { "animation_ms", FT_INT,  MEM(WallpaperMonitorCfg, animation_ms), .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, animation_ms_set) },
-    { "order",        FT_STR,  MEM(WallpaperMonitorCfg, order),        .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, order_set) },
-    { "mode",         FT_STR,  MEM(WallpaperMonitorCfg, mode),         .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, mode_set) },
+    { "effect",       FT_STR,  MEM(WallpaperMonitorCfg, effect),       .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, effect_set),
+      .choices = "fade|slide-left|slide-up|wipe|none" },
+    { "animation_ms", FT_INT,  MEM(WallpaperMonitorCfg, animation_ms), .flags = FF_HAS_SET | FF_RANGE, .set_off = offsetof(WallpaperMonitorCfg, animation_ms_set),
+      .min = 0, .max = 10000 },
+    { "order",        FT_STR,  MEM(WallpaperMonitorCfg, order),        .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, order_set),
+      .choices = "shuffle|sequential" },
+    { "mode",         FT_STR,  MEM(WallpaperMonitorCfg, mode),         .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, mode_set),
+      .choices = "fill|fit|stretch" },
 };
 
 static const FieldSpec notifications_fields[] = {
-    { "enabled",   FT_BOOL, MEM(NotificationCfg, enabled),   .dflt_int = 1 },
-    { "history",   FT_INT,  MEM(NotificationCfg, history),   .flags = FF_RANGE, .min = 1, .max = 128, .dflt_int = 100 },
-    { "max_items", FT_INT,  MEM(NotificationCfg, max_items), .flags = FF_RANGE, .min = 1, .max = 32,  .dflt_int = 10 },
-    { "icon",      FT_STR,  MEM(NotificationCfg, icon),      .dflt_str = "bell" },
+    { "enabled",             FT_BOOL, MEM(NotificationCfg, enabled),             .dflt_int = 1 },
+    { "history",             FT_INT,  MEM(NotificationCfg, history),             .flags = FF_RANGE, .min = 1, .max = 128,   .dflt_int = 100 },
+    { "max_items",           FT_INT,  MEM(NotificationCfg, max_items),           .flags = FF_RANGE, .min = 1, .max = 32,    .dflt_int = 10 },
+    { "icon",                FT_STR,  MEM(NotificationCfg, icon),                .dflt_str = "bell" },
+    { "sound",               FT_STR,  MEM(NotificationCfg, sound),               .dflt_str = "none" },
+    { "sound_low",           FT_STR,  MEM(NotificationCfg, sound_low) },
+    { "sound_normal",        FT_STR,  MEM(NotificationCfg, sound_normal) },
+    { "sound_critical",      FT_STR,  MEM(NotificationCfg, sound_critical) },
+    { "sound_cmd",           FT_STR,  MEM(NotificationCfg, sound_cmd) },
+    { "sound_volume",        FT_INT,  MEM(NotificationCfg, sound_volume),        .flags = FF_RANGE, .min = 0, .max = 100,   .dflt_int = 100 },
+    { "sound_cooldown_ms",   FT_INT,  MEM(NotificationCfg, sound_cooldown_ms),   .flags = FF_RANGE, .min = 0, .max = 10000, .dflt_int = 250 },
+    { "respect_sound_hints", FT_BOOL, MEM(NotificationCfg, respect_sound_hints), .dflt_int = 1 },
 };
 
 static const FieldSpec toast_fields[] = {
@@ -456,6 +526,9 @@ static bool schema_validate(const void *obj, const FieldSpec *specs, size_t nspe
     const unsigned char *base = obj;
     for (size_t i = 0; i < nspecs; i++) {
         const FieldSpec *f = &specs[i];
+        if ((f->flags & FF_HAS_SET) &&
+            !*(const bool *)(const void *)(base + f->set_off))
+            continue;
         const void *p = base + f->off;
         if (f->type == FT_STR) {
             const char *s = (const char *)p;
@@ -627,6 +700,19 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
             if (!end) { set_err(err, errlen, "line %d: missing ']'", lineno); goto fail; }
             *end = '\0';
             set_str(sec, sizeof(sec), trim(s + 1));
+            if (strncmp(sec, "pill-", 5) == 0) {
+                if (!pill_section_name_valid(sec)) {
+                    log_warn("config: warning: line %d: invalid pill section [%s]\n",
+                             lineno, sec);
+                    set_err(err, errlen, "line %d: invalid pill section [%s]",
+                            lineno, sec);
+                    goto fail;
+                }
+                if (!pill_slot(a, cfg, sec)) {
+                    set_err(err, errlen, "line %d: out of memory", lineno);
+                    goto fail;
+                }
+            }
             continue;
         }
 
@@ -649,6 +735,10 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
             if (!b) { set_err(err, errlen, "line %d: out of memory", lineno); goto fail; }
             if (b->height == 0 && b->position[0] == '\0') bar_defaults(b);
             schema_set(a, b, bar_fields, ARRAY_LEN(bar_fields), sec, key, vbuf);
+        } else if (strncmp(sec, "pill-", 5) == 0) {
+            PillCfg *p = pill_slot(a, cfg, sec);
+            if (!p) { set_err(err, errlen, "line %d: out of memory", lineno); goto fail; }
+            schema_set(a, p, pill_fields, ARRAY_LEN(pill_fields), sec, key, vbuf);
         } else if (strncmp(sec, "widget.", 7) == 0) {
             WidgetTypeCfg *w = widget_slot(a, cfg, sec + 7);
             if (!w) { set_err(err, errlen, "line %d: out of memory", lineno); goto fail; }
@@ -691,13 +781,26 @@ bool config_load(ConfigArena *ca, const char *path, char *err, size_t errlen) {
         set_err(err, errlen, "out of memory");
         goto fail;
     }
-    for (int i = 0; i < cfg->nbar; i++)
-        if (cfg->bars[i].height == 0 && cfg->bars[i].position[0] == '\0')
-            bar_defaults(&cfg->bars[i]);
+    for (int i = 0; i < cfg->nbar; i++) {
+        BarCfg *b = &cfg->bars[i];
+        if (b->height == 0 && b->position[0] == '\0')
+            bar_defaults(b);
+        if (b->margin_set) {
+            if (!b->margin_x_set) b->margin_x = b->margin;
+            if (!b->margin_y_set) b->margin_y = b->margin;
+        }
+    }
+    for (int i = 0; i < cfg->npills; i++) {
+        PillCfg *p = &cfg->pills[i];
+        if (p->margin_set) {
+            if (!p->margin_x_set) p->margin_x = p->margin;
+            if (!p->margin_y_set) p->margin_y = p->margin;
+        }
+    }
     if (cfg->nbar >= 1 && cfg->bars[0].height != 0 &&
         cfg->bars[0].nleft == 0 && cfg->bars[0].ncenter == 0 &&
         cfg->bars[0].nright == 0) {
-        static const char *const def_right[] = { "clock", "date", "sysmon", "tray" };
+        static const char *const def_right[] = { "clock", "sysmon", "tray" };
         BarCfg *b = &cfg->bars[0];
         side_append(a, &b->left, &b->nleft, &b->left_cap, "taglist");
         side_append(a, &b->center, &b->ncenter, &b->center_cap, "taskbar");
@@ -718,6 +821,39 @@ fail:
 /* Validation & hot-reload diff                                        */
 /* ------------------------------------------------------------------ */
 
+bool config_sound_value_valid(const char *val, bool allow_empty) {
+    if (!val) return false;
+    if (val[0] == '\0') return allow_empty;
+    for (const unsigned char *p = (const unsigned char *)val; *p; p++)
+        if (*p < 0x20 || *p == 0x7f) return false;
+    if (enum_match("none|default|pop|chime|bell|alert", val)) return true;
+    if (val[0] == '/') return val[1] != '\0';
+    if (val[0] == '~') return val[1] == '/' && val[2] != '\0';
+    if (strncmp(val, "./", 2) == 0) return val[2] != '\0';
+    if (strncmp(val, "../", 3) == 0) return val[3] != '\0';
+    return false;
+}
+
+const PillCfg *config_find_pill(const Config *cfg, const char *name) {
+    if (!cfg || !name || !name[0]) return NULL;
+    for (int i = 0; i < cfg->npills; i++)
+        if (strcmp(cfg->pills[i].name, name) == 0) return &cfg->pills[i];
+    return NULL;
+}
+
+static bool validate_bar_pills(const Config *cfg, const char *sec,
+                               char *const *list, int n,
+                               char *err, size_t errlen) {
+    for (int j = 0; j < n; j++) {
+        const char *name = list[j];
+        if (name && strncmp(name, "pill-", 5) == 0 && !config_find_pill(cfg, name)) {
+            set_err(err, errlen, "[%s] unknown pill '%s'", sec, name);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool config_validate(const Config *cfg, char *err, size_t errlen) {
     if (!cfg) { set_err(err, errlen, "invalid config"); return false; }
     if (!schema_validate(cfg, general_fields, ARRAY_LEN(general_fields),
@@ -727,11 +863,59 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
         set_err(err, errlen, "need at least 1 bar, got %d", cfg->nbar);
         return false;
     }
+    for (int i = 0; i < cfg->npills; i++) {
+        const PillCfg *p = &cfg->pills[i];
+        if (!pill_section_name_valid(p->name)) {
+            set_err(err, errlen, "invalid pill name '%s'", p->name);
+            return false;
+        }
+        if (!schema_validate(p, pill_fields, ARRAY_LEN(pill_fields),
+                             p->name, err, errlen))
+            return false;
+        if (p->nwidgets <= 0) {
+            set_err(err, errlen, "[%s] widgets must not be empty", p->name);
+            return false;
+        }
+        for (int j = 0; j < p->nwidgets; j++) {
+            const char *ch = p->widgets[j];
+            if (!ch || !ch[0]) {
+                set_err(err, errlen, "[%s] widgets[%d] must not be empty",
+                        p->name, j);
+                return false;
+            }
+            if (strncmp(ch, "pill-", 5) == 0) {
+                set_err(err, errlen, "[%s] cannot nest pill '%s'", p->name, ch);
+                return false;
+            }
+            if (strncmp(ch, "lua:", 4) == 0) {
+                if (!ch[4]) {
+                    set_err(err, errlen, "[%s] invalid lua widget '%s'",
+                            p->name, ch);
+                    return false;
+                }
+            } else if (!pill_child_builtin_valid(ch)) {
+                set_err(err, errlen, "[%s] unknown widget '%s'", p->name, ch);
+                return false;
+            }
+        }
+    }
     for (int i = 0; i < cfg->nbar; i++) {
         char sec[24];
         snprintf(sec, sizeof(sec), "bar-%d", i + 1);
-        if (!schema_validate(&cfg->bars[i], bar_fields, ARRAY_LEN(bar_fields),
+        const BarCfg *b = &cfg->bars[i];
+        if (!schema_validate(b, bar_fields, ARRAY_LEN(bar_fields),
                              sec, err, errlen))
+            return false;
+        if (!validate_bar_pills(cfg, sec, b->left, b->nleft, err, errlen) ||
+            !validate_bar_pills(cfg, sec, b->center, b->ncenter, err, errlen) ||
+            !validate_bar_pills(cfg, sec, b->right, b->nright, err, errlen))
+            return false;
+    }
+    for (int i = 0; i < cfg->nwallpaper_monitors; i++) {
+        char sec[96];
+        snprintf(sec, sizeof(sec), "wallpaper.%s", cfg->wallpaper_monitors[i].name);
+        if (!schema_validate(&cfg->wallpaper_monitors[i], wallpaper_mon_fields,
+                             ARRAY_LEN(wallpaper_mon_fields), sec, err, errlen))
             return false;
     }
     for (size_t i = 1; i < ARRAY_LEN(core_sections); i++) {
@@ -740,6 +924,26 @@ bool config_validate(const Config *cfg, char *err, size_t errlen) {
             !schema_validate((const unsigned char *)cfg + s->off,
                              s->fields, s->nfields, s->name, err, errlen))
             return false;
+    }
+    if (!config_sound_value_valid(cfg->notifications.sound, false)) {
+        set_err(err, errlen,
+                "[notifications] sound must be none, default|pop|chime|bell|alert, or a file path");
+        return false;
+    }
+    if (!config_sound_value_valid(cfg->notifications.sound_low, true)) {
+        set_err(err, errlen,
+                "[notifications] sound_low must be empty, none, default|pop|chime|bell|alert, or a file path");
+        return false;
+    }
+    if (!config_sound_value_valid(cfg->notifications.sound_normal, true)) {
+        set_err(err, errlen,
+                "[notifications] sound_normal must be empty, none, default|pop|chime|bell|alert, or a file path");
+        return false;
+    }
+    if (!config_sound_value_valid(cfg->notifications.sound_critical, true)) {
+        set_err(err, errlen,
+                "[notifications] sound_critical must be empty, none, default|pop|chime|bell|alert, or a file path");
+        return false;
     }
     return true;
 }
@@ -775,6 +979,22 @@ unsigned config_diff(const Config *oldcfg, const Config *newcfg) {
                              bar_fields, ARRAY_LEN(bar_fields), CONFIG_DIFF_BARS);
         if (!(d & CONFIG_DIFF_BARS) && widgets_diff(oldcfg, newcfg))
             d |= CONFIG_DIFF_BARS;
+    }
+    if (!(d & CONFIG_DIFF_BARS)) {
+        if (oldcfg->npills != newcfg->npills) {
+            d |= CONFIG_DIFF_BARS;
+        } else {
+            for (int i = 0; i < oldcfg->npills; i++) {
+                const PillCfg *a = &oldcfg->pills[i];
+                const PillCfg *b = &newcfg->pills[i];
+                if (strcmp(a->name, b->name) != 0 ||
+                    schema_diff(a, b, pill_fields, ARRAY_LEN(pill_fields),
+                                CONFIG_DIFF_BARS)) {
+                    d |= CONFIG_DIFF_BARS;
+                    break;
+                }
+            }
+        }
     }
     if (!(d & CONFIG_DIFF_WALLPAPER)) {
         if (oldcfg->nwallpaper_monitors != newcfg->nwallpaper_monitors) {

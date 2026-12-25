@@ -9,9 +9,13 @@
 
 #include "core/statebus.h"
 #include "capture.h"
+#include "capture_cache.h"
 #include "icon.h"
 #include "render.h"
 #include "widget_int.h"
+
+#define TB_DRAG_THRESHOLD_PX 6
+#define TB_PREVIEW_MAX_AGE_MS 2000
 
 /* Drop-down geometry (see tb_dropdown_*). */
 #define DD_W 320
@@ -73,12 +77,30 @@ typedef struct {
     bool cached_upright;
     int cached_row_h;
     const PangoFontDescription *cached_font;
+    /* Per-widget session-only button order (client IDs). */
+    int *order_ids;
+    int order_count;
+    int order_cap;
+    /* Drag-to-reorder state. */
+    int press_client_id;
+    int drag_client_id;
+    int press_x;
+    int press_y;
+    int drag_x;
+    int drag_y;
+    int drag_drop_idx;
+    bool dragging;
+    bool press_active;
     /* Drop-down state: cached preview image and target client id. */
     int dd_client_id;
     cairo_surface_t *dd_img;
+    CaptureCache *cache;
     CaptureReq *capture_req;
     bool capture_pending;
     int capture_client_id;
+    int capture_win_w;
+    int capture_win_h;
+    uint64_t capture_ts_ms;
     /* Preview-on-hover state (see tb_hover_* / tb_tick). */
     int preview_hover;   /* 1 = open the preview menu when hovering a button */
     int preview_delay_ms;
@@ -138,11 +160,128 @@ static void tb_clear_button_icons(TaskbarData *d) {
     }
 }
 
-/* Ensure d->buttons[] matches the current bar client list and layout mode.
- * Fast path: when the matched client sequence (id, appid, label) and layout
- * parameters are unchanged (e.g. hover motion, measure->draw pair, focus
- * switch, window move/resize), updates state flags in O(N) with zero Pango
- * measurements and zero icon lookups. */
+static int tb_find_client_idx(const BarState *st, int id) {
+    for (int i = 0; i < st->client_count; i++) {
+        if (st->clients[i].id == id) return i;
+    }
+    return -1;
+}
+
+static bool tb_order_append(TaskbarData *d, int id) {
+    if (d->order_count >= d->order_cap) {
+        int ncap = d->order_cap ? d->order_cap * 2 : 8;
+        int *no = realloc(d->order_ids, (size_t)ncap * sizeof(*no));
+        if (!no) return false;
+        d->order_ids = no;
+        d->order_cap = ncap;
+    }
+    d->order_ids[d->order_count++] = id;
+    return true;
+}
+
+static void tb_reconcile_cache(TaskbarData *d, const BarState *st) {
+    if (!d->cache) return;
+    int n = st->client_count;
+    CaptureClientSnap snap_stack[64];
+    CaptureClientSnap *snaps = snap_stack;
+    if (n > 64) {
+        snaps = malloc((size_t)n * sizeof(*snaps));
+        if (!snaps) return;
+    }
+    for (int i = 0; i < n; i++) {
+        snaps[i].client_id = st->clients[i].id;
+        snaps[i].width = st->clients[i].width;
+        snaps[i].height = st->clients[i].height;
+    }
+    capture_cache_reconcile(d->cache, snaps, n);
+    if (snaps != snap_stack) free(snaps);
+}
+
+/* Reconcile d->order_ids with st->clients[]: keep existing IDs in their
+ * user-arranged order, prune closed IDs, and append newly opened client IDs
+ * in compositor order. Returns the number of entries written to out_cidx
+ * (matching d->order_ids when allocation succeeds). */
+static bool tb_reconcile_order(TaskbarData *d, const BarState *st,
+                               int *out_cidx, int *out_count) {
+    int n = st->client_count;
+    if (n <= 0) {
+        d->order_count = 0;
+        *out_count = 0;
+        return true;
+    }
+
+    bool seen_stack[64];
+    bool *seen = seen_stack;
+    if (n > 64) {
+        seen = calloc((size_t)n, sizeof(*seen));
+        if (!seen) {
+            *out_count = 0;
+            return false;
+        }
+    } else {
+        memset(seen_stack, 0, (size_t)n * sizeof(seen_stack[0]));
+    }
+
+    int wpos = 0;
+    for (int k = 0; k < d->order_count; k++) {
+        int id = d->order_ids[k];
+        int ci = tb_find_client_idx(st, id);
+        if (ci >= 0 && !seen[ci]) {
+            seen[ci] = true;
+            d->order_ids[wpos] = id;
+            out_cidx[wpos] = ci;
+            wpos++;
+        }
+    }
+    d->order_count = wpos;
+
+    bool ok = true;
+    for (int ci = 0; ci < n; ci++) {
+        if (!seen[ci]) {
+            if (tb_order_append(d, st->clients[ci].id)) {
+                out_cidx[wpos++] = ci;
+            } else {
+                ok = false;
+            }
+        }
+    }
+
+    if (seen != seen_stack) free(seen);
+    *out_count = wpos;
+    return ok;
+}
+
+static void tb_clear_drag_state(TaskbarData *d) {
+    d->press_active = false;
+    d->dragging = false;
+    d->press_client_id = 0;
+    d->drag_client_id = 0;
+    d->drag_drop_idx = -1;
+}
+
+static void tb_validate_drag_state(TaskbarData *d) {
+    if (!d->dragging && !d->press_active) return;
+    int target_id = d->dragging ? d->drag_client_id : d->press_client_id;
+    bool found = false;
+    for (int i = 0; i < d->nbuttons; i++) {
+        if (d->buttons[i].client_id == target_id) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        tb_clear_drag_state(d);
+    } else if (d->dragging) {
+        if (d->drag_drop_idx < 0) d->drag_drop_idx = 0;
+        if (d->drag_drop_idx > d->nbuttons) d->drag_drop_idx = d->nbuttons;
+    }
+}
+
+/* Ensure d->buttons[] matches the ordered bar client list and layout mode.
+ * Fast path: when the ordered matched client sequence (id, appid, label) and
+ * layout parameters are unchanged (e.g. hover motion, measure->draw pair,
+ * focus switch, window move/resize), updates state flags in O(N) with zero
+ * Pango measurements and zero icon lookups. */
 static void tb_ensure_layout(Widget *w) {
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
@@ -151,14 +290,37 @@ static void tb_ensure_layout(Widget *w) {
     int row_h = up ? bar_upright_row_height(bar_bcfg(bar)) : 0;
     const PangoFontDescription *font = bar_font(bar);
 
+    tb_reconcile_cache(d, st);
+
+    int cidx_stack[64];
+    int *order_cidx = cidx_stack;
+    int n = st->client_count;
+    if (n > 64) {
+        order_cidx = malloc((size_t)n * sizeof(*order_cidx));
+        if (!order_cidx) {
+            tb_validate_drag_state(d);
+            return;
+        }
+    }
+
+    int ord_n = 0;
+    bool ord_ok = tb_reconcile_order(d, st, order_cidx, &ord_n);
+    if (!ord_ok && ord_n == 0 && n > 0) {
+        /* Fallback to compositor order if OOM prevented tracking seen clients. */
+        for (int i = 0; i < n; i++) order_cidx[i] = i;
+        ord_n = n;
+    }
+
     if (d->layout_valid &&
+        ord_ok &&
         d->cached_upright == up &&
         (!up || d->cached_row_h == row_h) &&
         d->cached_font == font) {
         int bi = 0;
         bool same = true;
-        for (int i = 0; i < st->client_count; i++) {
-            const IpcClient *c = &st->clients[i];
+        for (int k = 0; k < ord_n; k++) {
+            int ci = order_cidx[k];
+            const IpcClient *c = &st->clients[ci];
             if (!client_matches(d, bar, c)) continue;
             if (bi >= d->nbuttons) {
                 same = false;
@@ -172,14 +334,17 @@ static void tb_ensure_layout(Widget *w) {
                 same = false;
                 break;
             }
-            b->client_idx = i;
+            b->client_idx = ci;
             b->is_focused = c->is_focused;
             b->is_minimized = c->is_minimized;
             b->is_urgent = c->is_urgent;
             bi++;
         }
-        if (same && bi == d->nbuttons)
+        if (same && bi == d->nbuttons) {
+            tb_validate_drag_state(d);
+            if (order_cidx != cidx_stack) free(order_cidx);
             return;
+        }
     }
 
     tb_clear_button_icons(d);
@@ -194,9 +359,10 @@ static void tb_ensure_layout(Widget *w) {
     }
 
     int pos = 0;
-    bool oom = false;
-    for (int i = 0; i < st->client_count; i++) {
-        const IpcClient *c = &st->clients[i];
+    bool oom = !ord_ok;
+    for (int k = 0; k < ord_n; k++) {
+        int ci = order_cidx[k];
+        const IpcClient *c = &st->clients[ci];
         if (!client_matches(d, bar, c)) continue;
 
         if (d->nbuttons >= d->buttons_cap) {
@@ -212,7 +378,7 @@ static void tb_ensure_layout(Widget *w) {
 
         TbButton *b = &d->buttons[d->nbuttons];
         b->client_id = c->id;
-        b->client_idx = i;
+        b->client_idx = ci;
         b->is_focused = c->is_focused;
         b->is_minimized = c->is_minimized;
         b->is_urgent = c->is_urgent;
@@ -255,6 +421,8 @@ static void tb_ensure_layout(Widget *w) {
         d->nbuttons++;
     }
 
+    if (order_cidx != cidx_stack) free(order_cidx);
+
     d->cached_total_extent = d->nbuttons > 0 ? pos - d->spacing : 0;
     d->cached_upright = up;
     d->cached_row_h = row_h;
@@ -262,6 +430,7 @@ static void tb_ensure_layout(Widget *w) {
     d->layout_valid = !oom && (up || d->show == 1 || layout != NULL);
     if (d->hover_btn >= d->nbuttons)
         d->hover_btn = -1;
+    tb_validate_drag_state(d);
 }
 
 static int tb_measure(Widget *w, int h) {
@@ -277,6 +446,9 @@ static void tb_draw_button(Widget *w, cairo_t *cr, PangoLayout *layout,
                            int btn_idx, const TbButton *btn) {
     TaskbarData *d = w->data;
     double r, g, b, a;
+
+    bool is_dragged = d->dragging && btn->client_id == d->drag_client_id;
+    if (is_dragged) cairo_push_group(cr);
 
     const char *bg = btn->is_focused ? d->active_bg : d->bg;
     const char *fg = btn->is_focused ? d->active_fg : d->fg;
@@ -294,7 +466,7 @@ static void tb_draw_button(Widget *w, cairo_t *cr, PangoLayout *layout,
         cairo_fill(cr);
     }
     /* Hover highlight for a non-focused button (on top of its bg). */
-    if (!btn->is_focused && btn_idx == d->hover_btn) {
+    if (!btn->is_focused && !d->dragging && btn_idx == d->hover_btn) {
         cairo_set_source_rgba(cr, 1, 1, 1, 0.09);
         draw_rounded_rect(cr, dx, dy, dw, dh, d->radius);
         cairo_fill(cr);
@@ -329,6 +501,19 @@ static void tb_draw_button(Widget *w, cairo_t *cr, PangoLayout *layout,
             draw_text(cr, layout, btn->label, tx, by, max_tw,
                       rect_h, fg, false);
     }
+
+    if (is_dragged) {
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, 0.55);
+        if (dw > 1 && dh > 1) {
+            cairo_save(cr);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.45);
+            cairo_set_line_width(cr, 1.0);
+            draw_rounded_rect(cr, dx + 0.5, dy + 0.5, dw - 1, dh - 1, d->radius);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+        }
+    }
 }
 
 static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
@@ -346,8 +531,11 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     int rect_h = row_h - 8;
     if (rect_h < 8) rect_h = 8;
 
+    int drag_src_idx = -1;
     for (int i = 0; i < d->nbuttons; i++) {
         const TbButton *btn = &d->buttons[i];
+        if (d->dragging && btn->client_id == d->drag_client_id)
+            drag_src_idx = i;
         if (up) {
             int bw = w->width; /* bar.c sets width = bar thickness during draw */
             int by = y + btn->x_offset + (row_h - rect_h) / 2;
@@ -356,6 +544,45 @@ static void tb_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
             int bx = x + btn->x_offset;
             int by = y + (row_h - rect_h) / 2;
             tb_draw_button(w, cr, layout, bx, by, btn->width, rect_h, i, btn);
+        }
+    }
+
+    if (d->dragging && drag_src_idx >= 0 &&
+        d->drag_drop_idx >= 0 && d->drag_drop_idx <= d->nbuttons &&
+        d->drag_drop_idx != drag_src_idx &&
+        d->drag_drop_idx != drag_src_idx + 1) {
+        int slot_pos;
+        if (d->drag_drop_idx == 0) {
+            slot_pos = 0;
+        } else if (d->drag_drop_idx == d->nbuttons) {
+            slot_pos = d->cached_total_extent - 2;
+        } else {
+            int prev_end = d->buttons[d->drag_drop_idx - 1].x_offset +
+                           d->buttons[d->drag_drop_idx - 1].width;
+            int next_start = d->buttons[d->drag_drop_idx].x_offset;
+            slot_pos = (prev_end + next_start) / 2 - 1;
+        }
+        if (slot_pos < 0) slot_pos = 0;
+        if (d->cached_total_extent >= 2 && slot_pos > d->cached_total_extent - 2)
+            slot_pos = d->cached_total_extent - 2;
+
+        double r = 0.51, g = 0.88, b = 0.95, a = 1.0;
+        if (!parse_color(d->underline_color, &r, &g, &b, &a)) {
+            r = 0.51; g = 0.88; b = 0.95; a = 1.0;
+        }
+        cairo_set_source_rgba(cr, r, g, b, a);
+        if (up) {
+            int lx = x + d->pill_margin_x;
+            int lw = w->width - 2 * d->pill_margin_x;
+            if (lw < 2) lw = 2;
+            draw_rounded_rect(cr, lx, y + slot_pos, lw, 2, 1);
+            cairo_fill(cr);
+        } else {
+            int ly = y + (row_h - rect_h) / 2 + d->pill_margin_y;
+            int lh = rect_h - 2 * d->pill_margin_y;
+            if (lh < 4) lh = 4;
+            draw_rounded_rect(cr, x + slot_pos, ly, 2, lh, 1);
+            cairo_fill(cr);
         }
     }
 }
@@ -380,6 +607,9 @@ static void dd_clear_preview(TaskbarData *d) {
     }
     d->capture_pending = false;
     d->capture_client_id = 0;
+    d->capture_win_w = 0;
+    d->capture_win_h = 0;
+    d->capture_ts_ms = 0;
     if (d->dd_img) {
         cairo_surface_destroy(d->dd_img);
         d->dd_img = NULL;
@@ -425,31 +655,51 @@ static int button_x_of(TaskbarData *d, Widget *w, int client_id) {
     return w->x;
 }
 
-static void tb_on_capture_done(cairo_surface_t *surf, void *ud) {
+static void tb_on_capture_done(cairo_surface_t *img, void *ud) {
     Widget *w = ud;
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
     int cap_id = d->capture_client_id;
+    int cap_win_w = d->capture_win_w;
+    int cap_win_h = d->capture_win_h;
+    uint64_t cap_ts_ms = d->capture_ts_ms;
     d->capture_req = NULL;
     d->capture_pending = false;
     d->capture_client_id = 0;
+    d->capture_win_w = 0;
+    d->capture_win_h = 0;
+    d->capture_ts_ms = 0;
 
     if (!bar_dropdown_is_open(bar) || bar_dropdown_owner(bar) != w ||
-        d->dd_client_id <= 0 || d->dd_client_id != cap_id) {
-        if (surf) cairo_surface_destroy(surf);
+        cap_id <= 0 || d->dd_client_id != cap_id) {
+        if (img) cairo_surface_destroy(img);
         return;
     }
-    if (d->dd_img) {
-        cairo_surface_destroy(d->dd_img);
-        d->dd_img = NULL;
+    if (img) {
+        if (d->cache) {
+            capture_cache_put(d->cache, cap_id, cap_win_w, cap_win_h,
+                              cap_ts_ms, img);
+        }
+        if (d->dd_img) {
+            cairo_surface_destroy(d->dd_img);
+            d->dd_img = NULL;
+        }
+        /* Ownership of img transfers from capture_toplevel_async() to dd_img;
+         * capture_cache_put() takes its own cairo_surface_reference(). */
+        d->dd_img = img;
+        bar_dropdown_resize(bar, DD_W, DD_H);
+        return;
     }
-    d->dd_img = surf;
-    bar_dropdown_redraw(bar);
+    if (!d->dd_img) {
+        bar_dropdown_resize(bar, DD_W, DD_H_SMALL);
+    } else {
+        bar_dropdown_redraw(bar);
+    }
 }
 
 /* Close any currently open drop-down and open the preview for `client_id`
- * anchored beneath its button. Starts an asynchronous, downscaled preview
- * capture when the window is capturable so the event loop never blocks. */
+ * anchored beneath its button. Uses the stale-while-revalidate LRU cache for
+ * instant display and refreshes asynchronously when missing, resized, or stale. */
 static void tb_open_preview(Widget *w, int client_id) {
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
@@ -460,16 +710,47 @@ static void tb_open_preview(Widget *w, int client_id) {
     dd_clear_preview(d);
     d->dd_client_id = client_id;
 
-    bool capturable = c->is_visible && !c->is_minimized &&
-                      c->width > 0 && c->height > 0 && capture_available();
-    if (capturable) {
-        d->capture_client_id = client_id;
-        d->capture_req = capture_region_async(c->x, c->y, c->width, c->height,
-                                              DD_PREVIEW_W, DD_PREVIEW_H,
-                                              500, tb_on_capture_done, w);
+    if (d->cache)
+        d->dd_img = capture_cache_get(d->cache, c->id, NULL, NULL, NULL);
+
+    bool capturable = capture_has_native_toplevel() ||
+                      (c->is_visible && !c->is_minimized &&
+                       c->width > 0 && c->height > 0 &&
+                       capture_available());
+    long long now_raw = render_now_ms();
+    uint64_t now_ms = now_raw > 0 ? (uint64_t)now_raw : 0;
+    bool needs_refresh = !d->cache ||
+                         capture_cache_needs_refresh(d->cache, c->id,
+                                                     c->width, c->height,
+                                                     now_ms,
+                                                     TB_PREVIEW_MAX_AGE_MS);
+    if (capturable && needs_refresh) {
+        CaptureTarget target = {
+            .client_id = c->id,
+            .foreign_id = c->foreign_id,
+            .app_id = c->appid,
+            .title = c->title,
+            .x = c->x,
+            .y = c->y,
+            .width = c->width,
+            .height = c->height,
+            .is_visible = c->is_visible,
+            .is_minimized = c->is_minimized,
+        };
+        d->capture_client_id = c->id;
+        d->capture_win_w = c->width;
+        d->capture_win_h = c->height;
+        d->capture_ts_ms = now_ms;
+        d->capture_req = capture_toplevel_async(&target,
+                                                DD_PREVIEW_W, DD_PREVIEW_H,
+                                                500, tb_on_capture_done, w);
         d->capture_pending = (d->capture_req != NULL);
-        if (!d->capture_req)
+        if (!d->capture_req) {
             d->capture_client_id = 0;
+            d->capture_win_w = 0;
+            d->capture_win_h = 0;
+            d->capture_ts_ms = 0;
+        }
     }
 
     bar_dropdown_open_at(bar, w, anchor_x);
@@ -655,6 +936,183 @@ static bool tb_dropdown_click(Widget *w, uint32_t button, int x, int y) {
     return false;
 }
 
+static void tb_activate_client(Widget *w, int client_id) {
+    Bar *bar = w->bar;
+    const IpcClient *c = find_client(bar, client_id);
+    if (!c) return;
+    if (bar_dropdown_is_open(bar) && bar_dropdown_owner(bar) == w)
+        bar_dropdown_close(bar);
+    char cmd[80];
+    /* If the client lives on another monitor, focus that output
+     * first so the compositor focuses the right screen. Failure is
+     * ignored: focusid below still tries. */
+    const BarState *st = bar_state(bar);
+    if (c->monitor[0] && strcmp(c->monitor, st->monitor_name) != 0) {
+        snprintf(cmd, sizeof(cmd), "focusmon,%s", c->monitor);
+        backend_dispatch(bar_backend(bar), cmd);
+    }
+    /* A minimized window must be restored before it can take focus. */
+    if (c->is_minimized) {
+        snprintf(cmd, sizeof(cmd), "restore_minimized client,%d", c->id);
+        backend_dispatch(bar_backend(bar), cmd);
+    }
+    /* mango's focusid takes the target client through the dispatch
+     * "client,<id>" suffix: "focusid client,<id>". */
+    snprintf(cmd, sizeof(cmd), "focusid client,%d", c->id);
+    backend_dispatch(bar_backend(bar), cmd);
+    bar_redraw(bar);
+}
+
+static int tb_compute_drop_idx(const TaskbarData *d, Widget *w, int x, int y) {
+    int pos = tb_pos(w, x, y);
+    for (int i = 0; i < d->nbuttons; i++) {
+        int mid = d->buttons[i].x_offset + d->buttons[i].width / 2;
+        if (pos < mid) return i;
+    }
+    return d->nbuttons;
+}
+
+static bool tb_reorder_to_drop_slot(TaskbarData *d, int drag_id, int drop_idx) {
+    if (d->nbuttons < 2 || drop_idx < 0 || drop_idx > d->nbuttons)
+        return false;
+
+    int src_btn = -1;
+    for (int i = 0; i < d->nbuttons; i++) {
+        if (d->buttons[i].client_id == drag_id) {
+            src_btn = i;
+            break;
+        }
+    }
+    if (src_btn < 0) return false;
+    if (drop_idx == src_btn || drop_idx == src_btn + 1)
+        return false;
+
+    int src_ord = -1;
+    for (int i = 0; i < d->order_count; i++) {
+        if (d->order_ids[i] == drag_id) {
+            src_ord = i;
+            break;
+        }
+    }
+    if (src_ord < 0) return false;
+
+    bool insert_after = (drop_idx == d->nbuttons);
+    int anchor_id = insert_after ? d->buttons[d->nbuttons - 1].client_id
+                                 : d->buttons[drop_idx].client_id;
+    if (anchor_id == drag_id) return false;
+
+    for (int i = src_ord; i < d->order_count - 1; i++)
+        d->order_ids[i] = d->order_ids[i + 1];
+    int remaining = d->order_count - 1;
+
+    int anchor_ord = -1;
+    for (int i = 0; i < remaining; i++) {
+        if (d->order_ids[i] == anchor_id) {
+            anchor_ord = i;
+            break;
+        }
+    }
+    int dst_ord = (anchor_ord >= 0)
+                      ? (insert_after ? anchor_ord + 1 : anchor_ord)
+                      : remaining;
+
+    for (int i = remaining; i > dst_ord; i--)
+        d->order_ids[i] = d->order_ids[i - 1];
+    d->order_ids[dst_ord] = drag_id;
+    return true;
+}
+
+static bool tb_press(Widget *w, uint32_t button, int x, int y) {
+    if (button != BTN_LEFT) return false;
+    TaskbarData *d = w->data;
+    tb_ensure_layout(w);
+    int idx = button_index_at_cached(d, w, x, y);
+    const IpcClient *c = button_client(d, w->bar, idx);
+    if (!c) return false;
+
+    d->press_active = true;
+    d->dragging = false;
+    d->press_client_id = c->id;
+    d->drag_client_id = 0;
+    d->press_x = x;
+    d->press_y = y;
+    d->drag_x = x;
+    d->drag_y = y;
+    d->drag_drop_idx = -1;
+    d->hover_client_id = 0;
+    d->hover_at = 0;
+    w->next_tick = 0;
+    return true;
+}
+
+static void tb_drag_motion(Widget *w, int x, int y) {
+    TaskbarData *d = w->data;
+    if (!d->press_active) return;
+    d->drag_x = x;
+    d->drag_y = y;
+
+    bool started = false;
+    if (!d->dragging) {
+        int delta = w->upright ? abs(y - d->press_y) : abs(x - d->press_x);
+        if (delta < TB_DRAG_THRESHOLD_PX) return;
+        d->dragging = true;
+        d->drag_client_id = d->press_client_id;
+        d->hover_client_id = 0;
+        d->hover_at = 0;
+        w->next_tick = 0;
+        if (bar_dropdown_is_open(w->bar) && bar_dropdown_owner(w->bar) == w)
+            bar_dropdown_close(w->bar);
+        started = true;
+    }
+
+    tb_ensure_layout(w);
+    if (!d->dragging) {
+        bar_redraw(w->bar);
+        return;
+    }
+    int drop_idx = tb_compute_drop_idx(d, w, x, y);
+    if (started || drop_idx != d->drag_drop_idx) {
+        d->drag_drop_idx = drop_idx;
+        bar_redraw(w->bar);
+    }
+}
+
+static void tb_release(Widget *w, uint32_t button, int x, int y, bool inside) {
+    TaskbarData *d = w->data;
+    (void)x;
+    (void)y;
+    if (button != BTN_LEFT) return;
+
+    bool was_dragging = d->dragging;
+    bool was_pressed = d->press_active;
+    int press_id = d->press_client_id;
+    int drag_id = d->drag_client_id;
+    int drop_idx = d->drag_drop_idx;
+    tb_clear_drag_state(d);
+
+    if (was_dragging) {
+        tb_ensure_layout(w);
+        if (tb_reorder_to_drop_slot(d, drag_id, drop_idx)) {
+            d->layout_valid = false;
+            tb_ensure_layout(w);
+        }
+        bar_redraw(w->bar);
+        return;
+    }
+    if (inside && was_pressed)
+        tb_activate_client(w, press_id);
+}
+
+static WidgetCursor tb_cursor(Widget *w, int x, int y) {
+    TaskbarData *d = w->data;
+    if (d->dragging)
+        return WIDGET_CURSOR_GRABBING;
+    tb_ensure_layout(w);
+    if (button_index_at_cached(d, w, x, y) >= 0)
+        return WIDGET_CURSOR_GRAB;
+    return WIDGET_CURSOR_DEFAULT;
+}
+
 static bool tb_click(Widget *w, uint32_t button, int x, int y) {
     if (button != BTN_LEFT && button != BTN_RIGHT && button != BTN_MIDDLE)
         return false;
@@ -666,27 +1124,7 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
     if (!c) return false;
 
     if (button == BTN_LEFT) {
-        if (bar_dropdown_is_open(bar) && bar_dropdown_owner(bar) == w)
-            bar_dropdown_close(bar);
-        char cmd[80];
-        /* If the client lives on another monitor, focus that output
-         * first so the compositor focuses the right screen. Failure is
-         * ignored: focusid below still tries. */
-        const BarState *st = bar_state(bar);
-        if (c->monitor[0] && strcmp(c->monitor, st->monitor_name) != 0) {
-            snprintf(cmd, sizeof(cmd), "focusmon,%s", c->monitor);
-            backend_dispatch(bar_backend(bar), cmd);
-        }
-        /* A minimized window must be restored before it can take focus. */
-        if (c->is_minimized) {
-            snprintf(cmd, sizeof(cmd), "restore_minimized client,%d", c->id);
-            backend_dispatch(bar_backend(bar), cmd);
-        }
-        /* mango's focusid takes the target client through the dispatch
-         * "client,<id>" suffix: "focusid client,<id>". */
-        snprintf(cmd, sizeof(cmd), "focusid client,%d", c->id);
-        backend_dispatch(bar_backend(bar), cmd);
-        bar_redraw(bar);
+        tb_activate_client(w, c->id);
         return true;
     }
 
@@ -724,6 +1162,12 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
 static void tb_update_hover_preview_idx(Widget *w, int idx) {
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
+    if (d->press_active || d->dragging) {
+        d->hover_client_id = 0;
+        d->hover_at = 0;
+        w->next_tick = 0;
+        return;
+    }
     const IpcClient *c = button_client(d, bar, idx);
     bool dd_ours = bar_dropdown_is_open(bar) && bar_dropdown_owner(bar) == w;
 
@@ -801,6 +1245,12 @@ static void tb_hover_leave(Widget *w) {
 
 static void tb_tick(Widget *w, long long now_ms) {
     TaskbarData *d = w->data;
+    if (d->press_active || d->dragging) {
+        d->hover_client_id = 0;
+        d->hover_at = 0;
+        w->next_tick = 0;
+        return;
+    }
     if (!d->hover_client_id || now_ms < d->hover_at) {
         w->next_tick = d->hover_client_id ? d->hover_at : 0;
         return;
@@ -825,6 +1275,12 @@ static void tb_dropdown_close(Widget *w) {
 static void tb_destroy(Widget *w) {
     TaskbarData *d = w->data;
     dd_clear_preview(d);
+    capture_cache_destroy(d->cache);
+    d->cache = NULL;
+    free(d->order_ids);
+    d->order_ids = NULL;
+    d->order_count = 0;
+    d->order_cap = 0;
     tb_clear_button_icons(d);
     free(d->buttons);
     d->buttons = NULL;
@@ -841,6 +1297,9 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
     w->bar = bar;
     w->data = d;
     d->hover_btn = -1;
+    d->drag_drop_idx = -1;
+    d->cache = capture_cache_create(CAPTURE_CACHE_DEFAULT_MAX_ENTRIES,
+                                    CAPTURE_CACHE_DEFAULT_MAX_BYTES);
 
     const char *show = widget_opt_str(cfg, "taskbar", "show", "both");
     if (!strcmp(show, "icon") || !strcmp(show, "icons")) d->show = 1;
@@ -910,6 +1369,10 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
         .measure = tb_measure,
         .draw = tb_draw,
         .click = tb_click,
+        .press = tb_press,
+        .drag_motion = tb_drag_motion,
+        .release = tb_release,
+        .cursor = tb_cursor,
         .dropdown_size = tb_dropdown_size,
         .dropdown_draw = tb_dropdown_draw,
         .dropdown_click = tb_dropdown_click,

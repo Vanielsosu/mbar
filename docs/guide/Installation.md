@@ -11,11 +11,13 @@
 
 - `wayland` (client and cursor libraries), `cairo`, `pango`, `gdk-pixbuf2`,
   `dbus`, `lua`
-- optional: `curl` for the weather widget, `librsvg` for SVG icons, `grim` for
-  taskbar window previews, `pactl` (PulseAudio/PipeWire) for the bundled Lua
-  audio widgets, `nmcli` for the NetworkManager Lua module, `playerctl` (or
-  `gdbus`) for the MPRIS media module, `rofi` and `gtk-launch` for the launcher
-  module, `loginctl` and `systemctl` for the power module
+- optional: `curl` for the weather widget, `librsvg` for SVG icons, `grim` as a
+  taskbar window-preview fallback (native `ext-image-copy-capture-v1` is used
+  when supported), `pw-play` (PipeWire) / `paplay` (PulseAudio) / `aplay`
+  (alsa-utils) for notification sound alerts, `pactl` (PulseAudio/PipeWire) for
+  the bundled Lua audio widgets, `nmcli` for the NetworkManager Lua module,
+  `playerctl` (or `gdbus`) for the MPRIS media module, `rofi` and `gtk-launch`
+  for the launcher module, `loginctl` and `systemctl` for the power module
 - a MangoWM session (mbar speaks MangoWM's IPC protocol)
 
 See [Credits](Credits.md) for the licenses of mbar and of everything it uses.
@@ -33,19 +35,20 @@ makepkg -si
 Or install the release package (`.pkg.tar.zst` from the releases page):
 
 ```sh
-sudo pacman -U mbar-0.8.4-1-x86_64.pkg.tar.zst
+sudo pacman -U mbar-0.9.0-1-x86_64.pkg.tar.zst
 ```
 
 The package installs `/usr/bin/mbar`, `/usr/share/mbar/config.toml`,
 `/usr/share/mbar/modules/*.lua`, `/usr/share/mbar/icons/*.png` (default icon
-set) and the license.
+set), `/usr/share/mbar/sounds/*.wav` (notification sound presets) and the
+license.
 
 ## Debian / Ubuntu
 
 Install the release package:
 
 ```sh
-sudo apt install ./mbar_0.8.4_amd64.deb
+sudo apt install ./mbar_0.9.0_amd64.deb
 ```
 
 Or build from a checkout (the `debian/` directory is standard Debian
@@ -54,20 +57,20 @@ packaging):
 ```sh
 sudo apt build-dep .
 dpkg-buildpackage -b -uc -us
-sudo apt install ../mbar_0.8.4_amd64.deb
+sudo apt install ../mbar_0.9.0_amd64.deb
 ```
 
 ## Fedora / RHEL / openSUSE
 
 ```sh
-sudo dnf install ./mbar-0.8.4-1.x86_64.rpm
+sudo dnf install ./mbar-0.9.0-1.x86_64.rpm
 ```
 
 Or build from a checkout:
 
 ```sh
 sudo dnf builddep rpm/mbar.spec
-make rpm          # produces mbar-0.8.4-1.x86_64.rpm
+make rpm          # produces mbar-0.9.0-1.x86_64.rpm
 ```
 
 ## Manual build (any distribution)
@@ -78,8 +81,9 @@ sudo make install PREFIX=/usr
 ```
 
 `make install` accepts `PREFIX` (default `/usr/local`) and `DESTDIR` and also
-installs the default icon set to `/usr/share/mbar/icons/`; `make uninstall`
-removes the files again.
+installs the default icon set to `/usr/share/mbar/icons/` and the built-in
+notification WAV presets to `/usr/share/mbar/sounds/`; `make uninstall` removes
+the files again.
 
 ## Building packages
 

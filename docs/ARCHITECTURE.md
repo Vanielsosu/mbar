@@ -1,6 +1,6 @@
 # mbar architecture
 
-This page describes how mbar 0.8.x is put together: the runtime layers, the
+This page describes how mbar 0.9.x is put together: the runtime layers, the
 event/reload model, the widget and Lua hosts, the compositor backend seam, the
 internal build archives and the test strategy. It is meant for contributors
 who need to change the internals or reuse pieces of mbar.
@@ -46,8 +46,11 @@ configuration into a `ConfigArena` and either exits (`-p`) or calls
 - cached monitor/client/keyboard state and periodic refresh/memory timers;
 - the signalfd carrying `SIGINT`/`SIGTERM`/`SIGUSR1`/`SIGHUP`.
 
-`app_run` tears everything down symmetrically before returning; the caller keeps
-the log open so startup errors and the final `[MEM] shutdown` line are recorded.
+`app_run` tears everything down symmetrically before returning; in
+`app_cleanup()`, `capture_set_wayland(NULL)` and `capture_set_reactor(NULL)` run
+**before** `wayland_destroy(a->wl)` so active Wayland capture sessions release
+their protocol objects before the display closes. The caller keeps the log open
+so startup errors and the final `[MEM] shutdown` line are recorded.
 
 ## Reactor event loop
 
@@ -81,11 +84,29 @@ handlers are not used. Lua child processes reset the signal mask before `exec`
 
 ## Performance mechanisms
 
-- **Async capture** — `src/capture.c` runs `grim` and streams raw PPM over a
-  non-blocking pipe watched by the Reactor instead of writing temp files
-  (`CAPTURE_DEFAULT_TIMEOUT_MS` 500, `CAPTURE_MAX_BYTES` 32 MiB,
-  `CAPTURE_SYNC_MAX_BYTES` 64 MiB, `CAPTURE_MAX_DIM` 16384); a bounded
-  synchronous fallback remains for callers that cannot wait.
+- **Async capture & thumbnail cache** — `src/capture.c` captures window
+  previews asynchronously on the Reactor via a three-step fallback chain:
+  native `ext-image-copy-capture-v1` foreign-toplevel capture (matched through
+  `ext-foreign-toplevel-list-v1` using optional `IpcClient.foreign_id` or
+  unambiguous `app_id`+`title`), native output capture cropped to visible window
+  bounds, and `grim` streaming raw PPM over a non-blocking pipe (no temp files;
+  `CAPTURE_DEFAULT_TIMEOUT_MS` 500, `CAPTURE_MAX_BYTES` 32 MiB,
+  `CAPTURE_SYNC_MAX_BYTES` 64 MiB, `CAPTURE_MAX_DIM` 16384; bounded sync
+  fallback remains). `src/capture_cache.{h,c}` is a pure C+Cairo module
+  providing `capture_shm_to_cairo()` (`XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888`,
+  inverse `wl_output_transform`, crop, aspect-preserving box-filter downsample)
+  and a stale-while-revalidate LRU thumbnail cache (`16` entries, `8 MiB`,
+  `TB_PREVIEW_MAX_AGE_MS` 2000).
+- **Cursor shapes** — `src/wayland.{h,c}` defines `WlCursorShape`
+  (`WL_CURSOR_DEFAULT`, `POINTER`, `GRAB`, `GRABBING`) and
+  `wayland_surface_set_cursor()`, backed by `wp_cursor_shape_device_v1` with a
+  `libwayland-cursor` theme fallback.
+- **Notification sounds & DND** — `src/notify.c` updates live config via
+  `notify_update_cfg()` (preserving history and process-wide `g_dnd`), parses
+  freedesktop sound hints, checks `sound_cooldown_ms`, and plays resolved WAV
+  presets (`sounds/*.wav`) or custom paths via detached `fork()` + `setsid()` +
+  direct `execvp()` (`pw-play` → `paplay` → `aplay`, or whitespace-split
+  `sound_cmd`).
 - **Icon cache** — `src/icon.c` keeps positive/negative LRU caches (256 entries
   each) plus desktop/Steam icon caches and the theme-directory chain; caches are
   invalidated when `icon_set_path()` reloads configuration.
@@ -138,13 +159,15 @@ state.
    pointers into it), swap the arenas, then recreate bars/Wayland state from the
    new config and republish monitor/client/keyboard/tray/notify state.
 4. Apply service changes: `[notifications]` enable/disable is synced at runtime
-   (`app_notifications_sync()`); an enabled notification server is kept as-is,
-   so history survives unrelated reloads, and a disabled one is destroyed with
-   its D-Bus glue. Toast is synced via `app_toast_sync()`: when toast stays
-   enabled (and notifications remain active), it calls `toast_reload()` in
-   place; it only calls `toast_destroy()` / `toast_init()` when toggled off or
-   on, or destroys the toast service if notifications are disabled.
-   `[wallpaper]` is recreated only when `CONFIG_DIFF_WALLPAPER` is set.
+   (`app_notifications_sync()`); when notifications stay enabled and
+   `CONFIG_DIFF_NOTIFICATIONS` is set, `notify_update_cfg()` updates sound and
+   limits in place so history and Do Not Disturb (`g_dnd`) survive reloads; a
+   disabled server is destroyed with its D-Bus glue. Toast is synced via
+   `app_toast_sync()`: when toast stays enabled (and notifications remain
+   active), it calls `toast_reload()` in place; it only calls `toast_destroy()`
+   / `toast_init()` when toggled off or on, or destroys the toast service if
+   notifications are disabled. `[wallpaper]` is recreated only when
+   `CONFIG_DIFF_WALLPAPER` is set.
 5. The compositor connection, tray host/observer, backend watches and keyboard
    state survive. Log `[reload] configuration and Lua modules reloaded (SIGHUP)`.
 
@@ -188,14 +211,25 @@ explicitly split components:
 - **`src/bar_layout.{h,c}`** — pure layout engine. `BarLayoutSpec { width, height,
   padding, spacing }`, explicit `left`/`center`/`right` widget arrays,
   `bar_layout_compute()` (measures widgets, assigns boxes, shrinks the center
-  proportionally when space runs out), `bar_layout_hit()` and
-  `bar_layout_free()`. No Wayland dependency, so hit-testing/overflow rules are
-  unit tested headless.
+  proportionally when space runs out), `bar_effective_exclusive(thick,
+  outer_margin, exclusive)` (adds the bar's outer edge margin when `exclusive`
+  is enabled), `bar_layout_hit()` and `bar_layout_free()`. No Wayland
+  dependency, so hit-testing/overflow/exclusive rules are unit tested headless.
 - **`src/bar_autohide.{h,c}`** — pure autohide state machine
   (`enabled`/`hidden`/`hide_at`; `on_enter`/`on_motion`/`on_leave`/`arm`/`poll`/
   `cancel`/`should_hide`/`hide`/`show`). No Wayland calls.
-- **`src/bar_dropdown.c`** — popup surface lifecycle, input grab and deferred
-  close, extracted from `bar.c`; rendering helpers draw unified Lua rows.
+- **`src/bar_dropdown.c`** — popup surface lifecycle, input grab, dynamic
+  resizing (`bar_dropdown_resize()` for async previews) and deferred close,
+  extracted from `bar.c`; placement accounts for floating bar margins and
+  exclusive zones via `bar_dropdown_place_margined()` in `src/bar.h`, and
+  rendering helpers draw unified Lua rows.
+
+`Bar` also owns active pointer grab state (`grab_widget` / `grab_button`) so
+drag gestures keep receiving `drag_motion()` and `release()` even outside the
+widget or bar bounds while suspending autohide and `bar_leave` teardown, and
+caches `last_cursor` when calling `wayland_surface_set_cursor()`. Rounded
+panels and 4-sided borders (`round`, `border`) fall back from partial widget
+damage to a full bar redraw when a dirty slice could clip corners or borders.
 
 The drop-down popup surface itself is still created through `wayland.c`; the
 split only separates its lifetime/close logic from the bar coordinator.
@@ -204,13 +238,27 @@ split only separates its lifetime/close logic from the bar coordinator.
 
 `src/widget.h` defines `Widget`, `WidgetOps` (init, measure, draw, click,
 scroll, tick, drop-down size/draw/click/motion/close, hover enter/motion/leave,
-destroy and the `topics` mask) and `WIDGET_NAME_MAX`. `src/widget.c` maps a
-configured widget name to its implementation: the `lua:*` prefix creates a Lua
-widget, and a uniform creation factory dispatches built-in widgets
-(taglist, taskbar, tray, clock, date, weather, sysmon, notifications, caffeine,
-keyboard). After creation `widget_create()` calls `ops->init` exactly once for
-every widget, including `lua:*`; Lua widgets use `lw_init_op` for that call.
-There is no separate special path that skips init.
+pointer grab `press`/`drag_motion`/`release`, `cursor`, container hooks
+`hit_child`/`owns_widget`/`child_count`/`child_at`, destroy,
+`multi_item_dropdown` and the `topics` mask) and `WIDGET_NAME_MAX`.
+`src/widget.c` maps a configured widget name to its implementation: the `pill-`
+prefix creates a pill container (`src/widgets/pill.c`), the `lua:*` prefix
+creates a Lua widget, and a uniform creation factory dispatches built-in
+widgets (`taglist`, `taskbar`, `tray`, unified `clock`, `weather`, `sysmon`,
+`notifications`, `caffeine`, `keyboard`). After creation `widget_create()` calls
+`ops->init` exactly once for every widget, including pills and `lua:*`; Lua
+widgets use `lw_init_op` for that call. There is no separate special path that
+skips init.
+
+`src/widgets/pill.c` implements `[pill-NAME]` containers: it instantiates
+non-nested child widgets, lays them out in absolute bar-logical coordinates so
+drop-down anchoring, hover highlights, ticks, StateBus topics and pointer
+press/drag/release work unchanged, forwards `child_count`/`child_at` (used by
+`bar_apply_keyboard_layout()`), `hit_child` and `owns_widget`, and draws the
+capsule background, hover highlight behind interactive children and optional
+4-sided border. `src/widgets/clock.c` is the unified clock/date widget (the
+legacy `date` widget is removed), with `%%`-aware `strftime` tick scheduling,
+`BTN_LEFT`-only toggling and month reset on close.
 
 Built-in widgets only know `BarState` (parsed monitors/tags/clients) and the
 compositor backend through `bar_backend()`; they do not parse raw MangoWM IPC
@@ -333,14 +381,15 @@ widgets subscribe to with `mbar.subscribe()`.
 | Archive | Sources |
 |---|---|
 | `libmbar_core.a` | `src/core/*` (`arena`, `bytebuf`, `reactor`, `statebus`, `dbus_glue`, `app`), `src/config.c`, `src/log.c` |
-| `libmbar_gfx.a` | `src/render.c`, `src/theme.c`, `src/icon.c`, `src/capture.c` |
-| `libmbar_wayland.a` | `src/wayland.c`, `src/platform/mango_ipc.c`, `src/xdg-popup-stub.c`, generated layer-shell, idle-inhibit and cursor-shape protocols |
+| `libmbar_gfx.a` | `src/render.c`, `src/theme.c`, `src/icon.c`, `src/capture.c`, `src/capture_cache.c` |
+| `libmbar_wayland.a` | `src/wayland.c`, `src/platform/mango_ipc.c`, `src/xdg-popup-stub.c`, generated `wlr-layer-shell-unstable-v1`, `idle-inhibit-unstable-v1`, `cursor-shape-v1`, `ext-foreign-toplevel-list-v1`, `ext-image-capture-source-v1` and `ext-image-copy-capture-v1` protocols |
 | `libmbar_services.a` | `src/notify.c`, `src/toast.c`, `src/tray.c`, `src/tray_icon.c`, `src/dbusmenu.c`, `src/wallpaper.c` |
 
-UI objects (`main`, `bar*`, `widget`, `lua*`, `widgets/*`) link against the
-archives with `-Wl,--start-group ... -Wl,--end-group` so the archives can refer
-to each other. `make clean` removes the archives, and `make dist` still copies
-`src/` including `src/platform/`.
+UI objects (`main`, `bar*`, `widget`, `lua*`, `widgets/*` including `pill.c`)
+link against the archives with `-Wl,--start-group ... -Wl,--end-group` so the
+archives can refer to each other. `make clean` removes the archives, and
+`make dist` copies `src/` (including `src/platform/`), `protocols/` and
+`sounds/`.
 
 Header dependencies are generated per object with `-MMD -MP` and pulled in with
 `-include $(DEPS)`; there is no full-tree `HDR` rule any more, so editing a
@@ -352,10 +401,13 @@ header rebuilds only the objects that actually include it. `.gitignore` ignores
 Run `make test` to execute every automated suite (current release check counts
 are tracked in [README.md](../README.md) and [SPEC.md](SPEC.md)):
 
-- **C unit tests** — `tests/test_unit.c` links the config, core and parser
-  sources and exercises config parsing/validation/rollback, fixture files in
-  `tests/fixtures/` (`config-minimal.toml`, `config-invalid.toml`,
-  `config-hover.toml`, `config-many.toml`) and backend NULL safety.
+- **C unit tests** — `tests/test_unit.c` links the config, core (`arena`,
+  `bytebuf`, `statebus`), layout/autohide (`bar_layout`, `bar_autohide`),
+  `icon`, `mango_ipc`, `render`, `theme`, `log`, `keyboard_parse.c` and
+  `capture_cache.c` sources (see `TEST_SRC` in `Makefile`) and exercises config
+  parsing/validation/rollback, fixture files in `tests/fixtures/`
+  (`config-minimal.toml`, `config-invalid.toml`, `config-hover.toml`,
+  `config-many.toml`), thumbnail cache/decoder behavior and backend NULL safety.
 - **Core self-tests** — `tests/core_selftest.c` links `arena.c` and `reactor.c`
   and verifies allocator alignment/growth and reactor timers/fd/prepare hooks.
 - **ByteBuf self-tests** — `tests/bytebuf_selftest.c` links `bytebuf.c` and
@@ -395,22 +447,27 @@ src/
 ├── bar_autohide.{c,h}    pure autohide state machine
 ├── bar_dropdown.c        drop-down popup surface lifecycle
 ├── widget.{c,h}          widget factory and lifecycle
-├── widgets/              taglist, taskbar, tray, clock (incl. date), weather,
+├── widgets/              taglist, taskbar, tray, clock, pill, weather,
 │                         sysmon, notifications, caffeine, keyboard, keyboard_parse.c
 ├── lua_widget.{c,h}      Lua host, module envs, drop-down rows, StateBus API
 ├── lua_widget_internal.h shared Lua widget structs/constants
 ├── lua_children.c        panel.exec/watch/exec_async children
-├── wayland.{c,h}         wl_display, layer-shell, shm, input, damage commits
-├── render/theme/icon/capture  drawing, palettes, icon lookup, screenshots
-├── notify.{c,h}          org.freedesktop.Notifications server
+├── wayland.{c,h}         wl_display, layer-shell, shm, input, cursor shapes,
+│                         ext-foreign-toplevel-list, ext-image-copy-capture
+├── render/theme/icon/capture  drawing, palettes, icon lookup, async capture
+├── capture_cache.{c,h}   pure C+Cairo LRU thumbnail cache and SHM pixel decoder
+├── notify.{c,h}          org.freedesktop.Notifications server, sounds, DND
 ├── toast.{c,h}           notification popup surfaces
 ├── tray.{c,h}, tray_icon.c, tray_internal.h, dbusmenu.{c,h}
 ├── wallpaper.{c,h}       per-output wallpaper surfaces
 ├── xdg-popup-stub.c      xdg-popup protocol stub
-└── wlr-layer-shell-…, idle-inhibit-…, cursor-shape-v1-protocol.c / cursor-shape-v1-client-protocol.h
-                          generated protocol code
+└── wlr-layer-shell-…, idle-inhibit-…, cursor-shape-v1-…,
+    ext-foreign-toplevel-list-v1-…, ext-image-capture-source-v1-…,
+    ext-image-copy-capture-v1-…   generated protocol C/H files
+sounds/
+└── default, pop, chime, bell, alert (.wav)  synthesized notification presets
 modules/
-├── _util.lua             shared Lua helpers (quoting, UTF-8 truncate, opt_bool, exec)
+├── _util.lua             shared Lua helpers (quoting, trim, opt_bool/num, UTF-8 truncate, exec/exec_async/exec_detached)
 ├── _pactl.lua            shared PulseAudio/PipeWire factory for audio & audio_mic
 └── *.lua                 12 bundled Lua widget modules
 tests/

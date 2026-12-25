@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.8.4
+VERSION := 0.9.0
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client wayland-cursor dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
@@ -22,11 +22,14 @@ endif
 CORE_SRC := src/core/arena.c src/core/bytebuf.c src/core/reactor.c \
             src/core/statebus.c src/core/dbus_glue.c src/core/app.c \
             src/config.c src/log.c
-GFX_SRC := src/render.c src/theme.c src/icon.c src/capture.c
+GFX_SRC := src/render.c src/theme.c src/icon.c src/capture.c src/capture_cache.c
 WAYLAND_SRC := src/wayland.c src/platform/mango_ipc.c src/xdg-popup-stub.c \
                src/wlr-layer-shell-unstable-v1-protocol.c \
                src/idle-inhibit-unstable-v1-protocol.c \
-               src/cursor-shape-v1-protocol.c
+               src/cursor-shape-v1-protocol.c \
+               src/ext-foreign-toplevel-list-v1-protocol.c \
+               src/ext-image-capture-source-v1-protocol.c \
+               src/ext-image-copy-capture-v1-protocol.c
 SERVICES_SRC := src/notify.c src/toast.c src/tray.c src/tray_icon.c \
                 src/dbusmenu.c src/wallpaper.c
 UI_SRC := src/main.c src/bar.c src/bar_layout.c src/bar_autohide.c \
@@ -35,7 +38,7 @@ UI_SRC := src/main.c src/bar.c src/bar_layout.c src/bar_autohide.c \
           src/widgets/clock.c src/widgets/weather.c \
           src/widgets/sysmon.c src/widgets/notifications.c \
           src/widgets/caffeine.c src/widgets/keyboard.c \
-          src/widgets/keyboard_parse.c
+          src/widgets/keyboard_parse.c src/widgets/pill.c
 SRC := $(UI_SRC) $(CORE_SRC) $(GFX_SRC) $(WAYLAND_SRC) $(SERVICES_SRC)
 OBJ := $(SRC:.c=.o)
 UI_OBJ := $(UI_SRC:.c=.o)
@@ -54,7 +57,7 @@ BIN := mbar
 TESTBIN := tests/test_unit
 TEST_SRC := src/config.c src/core/arena.c src/core/bytebuf.c src/core/statebus.c src/bar_layout.c src/bar_autohide.c \
             src/icon.c src/platform/mango_ipc.c src/render.c src/theme.c src/log.c \
-            src/widgets/keyboard_parse.c
+            src/widgets/keyboard_parse.c src/capture_cache.c
 CORETEST := tests/core_selftest
 BYTETEST := tests/bytebuf_selftest
 
@@ -120,12 +123,15 @@ install: $(BIN)
 	install -m644 modules/*.lua $(DESTDIR)$(PREFIX)/share/mbar/modules/
 	install -d $(DESTDIR)$(PREFIX)/share/mbar/icons
 	install -m644 icons/*.png $(DESTDIR)$(PREFIX)/share/mbar/icons/
+	install -d $(DESTDIR)$(PREFIX)/share/mbar/sounds
+	install -m644 sounds/*.wav $(DESTDIR)$(PREFIX)/share/mbar/sounds/
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN)
 	rm -f $(DESTDIR)$(PREFIX)/share/mbar/config.toml
 	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/modules
 	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/icons
+	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/sounds
 
 DISTNAME := $(BIN)-$(VERSION)
 DISTFILE := $(DISTNAME).tar.gz
@@ -135,7 +141,7 @@ DISTFILE := $(DISTNAME).tar.gz
 dist: clean
 	rm -rf $(DISTNAME) $(DISTFILE)
 	mkdir -p $(DISTNAME)
-	cp -a Makefile README.md LICENSE .gitignore .github config icons modules protocols src \
+	cp -a Makefile README.md LICENSE .gitignore .github config icons sounds modules protocols src \
 	      tests docs debian rpm packaging $(DISTNAME)/
 	# Normalise permissions: a git checkout creates 644/755 files, while a
 	# local working tree may be 600/700, and tar records the modes, so the

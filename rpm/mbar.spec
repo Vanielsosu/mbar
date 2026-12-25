@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.8.4
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -25,14 +25,18 @@ Recommends:     grim
 Recommends:     librsvg2
 Recommends:     NetworkManager
 Recommends:     curl
+Suggests:       pipewire-utils
+Suggests:       pulseaudio-utils
+Suggests:       alsa-utils
 
 %description
 mbar is a status bar for the MangoWM Wayland compositor, written in C.
-It provides widget-based bars (tag list, taskbar, clock with calendar,
-date, weather, system monitor, system tray, notification centre, custom
-Lua widgets), multiple configurable bars per output, StatusNotifierItem
-tray support, an optional notification server with popup toasts, and a
-wallpaper engine.
+It provides widget-based bars (tag list, taskbar with native window previews,
+clock with calendar, weather, system monitor, collapsible system tray,
+notification centre, custom Lua widgets), rounded panels and container pills,
+multiple configurable bars per output, StatusNotifierItem tray support, an
+optional notification server with popup toasts and sounds, and a wallpaper
+engine.
 
 %prep
 %setup -q
@@ -49,6 +53,14 @@ wallpaper engine.
 /usr/share/mbar
 
 %changelog
+* Fri Dec 25 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.9.0-1
+- Unified clock widget replacing separate `date` widget (combined `format`, `alt_format`, `calendar` toggle).
+- Rounded floating panels (`round`/`radius`, `margin`/`margin_x`/`margin_y`, 4-sided `border`) and `[pill-NAME]` container pills.
+- Native Wayland window previews (`ext-foreign-toplevel-list-v1`, `ext-image-capture-source-v1`, `ext-image-copy-capture-v1`) with LRU capture cache and `grim` fallback.
+- Collapsible system tray options (`collapsible`, `collapsed`, `pinned`, `collapse_icon`, `expand_icon`, `toggle_position`, `hide_empty`).
+- Notification sounds with bundled WAV presets in `/usr/share/mbar/sounds`, per-urgency overrides, volume, cooldown, hint handling and `sound_cmd`.
+- Updated build, packaging, copyright notices and example `config.toml` for 0.9.0.
+
 * Wed Dec 23 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.8.4-1
 - Transparency controls (opacity/bg_opacity, dropdown opacity, per-widget bg/radius), upright vertical bars (rotate = false).
 - Keyboard layout config follows MangoWM includes/globs; 1-based layout cycling.

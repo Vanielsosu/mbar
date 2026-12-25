@@ -2,20 +2,44 @@
 
 #include "notify.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <dbus/dbus.h>
 
 #include "core/dbus_glue.h"
 #include "icon.h"
+#include "log.h"
 #include "render.h"
 #include "version.h"
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 #define MAX_HISTORY 128
 #define MAX_DROPDOWN_ITEMS 32
 #define NOTIFY_ICON_MAX 96
+#define SOUND_CMD_MAX_ARGS 32
+
+#define NOTIFY_DBG(fmt, ...)                                                   \
+    do {                                                                       \
+        if (getenv("MBAR_DEBUG"))                                              \
+            log_warn("[notify] " fmt "\n", ##__VA_ARGS__);                     \
+    } while (0)
+
+typedef struct {
+    bool suppress_sound;
+    char sound_file[512];
+    char sound_name[128];
+} SoundHints;
 
 struct Notify {
     NotificationCfg cfg;
@@ -27,6 +51,8 @@ struct Notify {
     Notification items[MAX_HISTORY];
     int count;
     int next_id;
+    long long last_sound_ms;
+    bool has_played_sound;
 
     void (*cb)(void *ud);
     void *cb_ud;
@@ -82,12 +108,380 @@ static int dropdown_limit(const Notify *n) {
 }
 
 static Notify *g_notify;
+/* Process-wide DND flag: survives SIGHUP reloads and notify restarts. */
+static bool g_dnd;
 
 void notify_set_global(Notify *n) { g_notify = n; }
 Notify *notify_global(void) { return g_notify; }
 
 static void notify_changed(Notify *n) {
     if (n->cb) n->cb(n->cb_ud);
+}
+
+void notify_update_cfg(Notify *n, const NotificationCfg *cfg) {
+    if (!n || !cfg) return;
+    n->cfg = *cfg;
+}
+
+bool notify_get_dnd(const Notify *n) {
+    (void)n;
+    return g_dnd;
+}
+
+void notify_set_dnd(Notify *n, bool dnd) {
+    if (g_dnd == dnd) return;
+    g_dnd = dnd;
+    NOTIFY_DBG("DND %s", dnd ? "enabled" : "disabled");
+    if (n) notify_changed(n);
+}
+
+bool notify_toggle_dnd(Notify *n) {
+    bool next = !g_dnd;
+    notify_set_dnd(n, next);
+    return next;
+}
+
+/* ------------------------------------------------------------------ */
+/* Sound selection, asset resolution, and detached playback            */
+/* ------------------------------------------------------------------ */
+
+static bool has_control_chars(const char *s) {
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) return true;
+    }
+    return false;
+}
+
+static bool copy_choice(const char *src, char *out, size_t out_sz) {
+    size_t len = strlen(src);
+    if (len == 0) return false;
+    if (!out) return out_sz == 0;
+    if (len >= out_sz) return false;
+    memcpy(out, src, len + 1);
+    return true;
+}
+
+bool notify_resolve_sound_choice(const NotificationCfg *cfg, uint8_t urgency,
+                                 bool suppress_sound,
+                                 const char *hint_sound_file,
+                                 bool dnd, char *out, size_t out_sz) {
+    if (out && out_sz > 0) out[0] = '\0';
+    if (!cfg || dnd) return false;
+    if (cfg->respect_sound_hints && suppress_sound) return false;
+
+    if (cfg->respect_sound_hints && hint_sound_file && hint_sound_file[0]) {
+        const char *fp = hint_sound_file;
+        if (strncmp(fp, "file://", 7) == 0) {
+            fp += 7;
+            if (strncmp(fp, "localhost/", 10) == 0) fp += 9;
+        }
+        if (fp[0] && !has_control_chars(fp) && copy_choice(fp, out, out_sz))
+            return true;
+    }
+
+    if (urgency > 2) urgency = 2;
+    const char *override = urgency == 0 ? cfg->sound_low
+                         : urgency == 2 ? cfg->sound_critical
+                                        : cfg->sound_normal;
+    const char *choice = override[0] ? override : cfg->sound;
+    if (!choice[0] || strcmp(choice, "none") == 0) return false;
+    if (has_control_chars(choice)) return false;
+    return copy_choice(choice, out, out_sz);
+}
+
+static bool is_sound_preset(const char *s) {
+    static const char *const presets[] = {
+        "default", "pop", "chime", "bell", "alert"
+    };
+    if (!s) return false;
+    for (size_t i = 0; i < sizeof(presets) / sizeof(presets[0]); i++) {
+        if (strcmp(s, presets[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_regular_readable_file(const char *path) {
+    struct stat st;
+    return path && path[0] &&
+           stat(path, &st) == 0 &&
+           S_ISREG(st.st_mode) &&
+           access(path, R_OK) == 0;
+}
+
+static void str_push(char **p, char *end, const char *s) {
+    while (s && *s && *p < end) *(*p)++ = *s++;
+}
+
+static bool try_preset_path(char *out, size_t out_sz, const char *base,
+                            const char *subdir, const char *preset) {
+    if (!base || !base[0] || !preset || !preset[0] || !out || out_sz == 0)
+        return false;
+    size_t blen = strlen(base);
+    size_t slen = (subdir && subdir[0]) ? strlen(subdir) : 0;
+    size_t need = blen + (base[blen - 1] == '/' ? 0 : 1) +
+                  (slen ? slen + (subdir[slen - 1] == '/' ? 0 : 1) : 0) +
+                  strlen(preset) + 4;
+    if (need >= out_sz) {
+        out[0] = '\0';
+        return false;
+    }
+    char *p = out;
+    char *end = out + out_sz - 1;
+    str_push(&p, end, base);
+    if (p > out && p[-1] != '/') str_push(&p, end, "/");
+    if (slen) {
+        str_push(&p, end, subdir);
+        if (p[-1] != '/') str_push(&p, end, "/");
+    }
+    str_push(&p, end, preset);
+    str_push(&p, end, ".wav");
+    *p = '\0';
+    if (is_regular_readable_file(out)) return true;
+    out[0] = '\0';
+    return false;
+}
+
+static bool expand_home_path(const char *in, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return false;
+    out[0] = '\0';
+    if (!in || !in[0]) return false;
+    if (in[0] == '~' && (in[1] == '/' || in[1] == '\0')) {
+        const char *home = getenv("HOME");
+        if (!home || !home[0]) return false;
+        size_t hlen = strlen(home);
+        size_t rlen = strlen(in + 1);
+        if (hlen + rlen >= out_sz) return false;
+        memcpy(out, home, hlen);
+        memcpy(out + hlen, in + 1, rlen + 1);
+        return true;
+    }
+    size_t len = strlen(in);
+    if (len >= out_sz) return false;
+    memcpy(out, in, len + 1);
+    return true;
+}
+
+static bool resolve_sound_asset(const char *spec, char *out, size_t out_sz) {
+    if (!spec || !spec[0] || !out || out_sz == 0) return false;
+    out[0] = '\0';
+
+    if (is_sound_preset(spec)) {
+        const char *xdg_data = getenv("XDG_DATA_HOME");
+        const char *home = getenv("HOME");
+
+        if (xdg_data && xdg_data[0]) {
+            if (try_preset_path(out, out_sz, xdg_data, "mbar/sounds", spec))
+                return true;
+        } else if (home && home[0]) {
+            if (try_preset_path(out, out_sz, home, ".local/share/mbar/sounds",
+                                spec))
+                return true;
+        }
+        if (home && home[0] &&
+            try_preset_path(out, out_sz, home, ".config/mbar/sounds", spec))
+            return true;
+        if (try_preset_path(out, out_sz, "/usr/local/share/mbar/sounds", "",
+                            spec))
+            return true;
+        if (try_preset_path(out, out_sz, "/usr/share/mbar/sounds", "", spec))
+            return true;
+
+        char exe[PATH_MAX];
+        ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+        if (len > 0) {
+            exe[len] = '\0';
+            char *slash = strrchr(exe, '/');
+            if (slash) {
+                if (slash == exe) exe[1] = '\0';
+                else *slash = '\0';
+                if (try_preset_path(out, out_sz, exe, "sounds", spec))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    if (spec[0] != '/' && strncmp(spec, "~/", 2) != 0 &&
+        strncmp(spec, "./", 2) != 0 && strncmp(spec, "../", 3) != 0)
+        return false;
+
+    if (!expand_home_path(spec, out, out_sz)) return false;
+    if (is_regular_readable_file(out)) return true;
+    out[0] = '\0';
+    return false;
+}
+
+static bool is_ascii_space(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\n' ||
+           c == '\r' || c == '\v' || c == '\f';
+}
+
+/* Split `cmdbuf` on ASCII whitespace into at most `max_args` tokens,
+ * replacing exact "%s" tokens with `sound_path` (or appending `sound_path`
+ * when no "%s" token appeared). `argv` must have room for max_args + 2 slots. */
+static int build_sound_cmd_argv(char *cmdbuf, char *sound_path,
+                                char **argv, int max_args) {
+    int argc = 0;
+    bool replaced = false;
+    char *p = cmdbuf;
+    while (*p && argc < max_args) {
+        while (*p && is_ascii_space((unsigned char)*p)) p++;
+        if (!*p) break;
+        char *tok = p;
+        while (*p && !is_ascii_space((unsigned char)*p)) p++;
+        if (*p) *p++ = '\0';
+        if (strcmp(tok, "%s") == 0) {
+            argv[argc++] = sound_path;
+            replaced = true;
+        } else {
+            argv[argc++] = tok;
+        }
+    }
+    if (argc == 0) return 0;
+    if (!replaced) argv[argc++] = sound_path;
+    argv[argc] = NULL;
+    return argc;
+}
+
+static bool spawn_sound_player(const NotificationCfg *cfg, const char *path) {
+    char pathbuf[PATH_MAX];
+    size_t plen = strlen(path);
+    if (plen == 0 || plen >= sizeof(pathbuf)) return false;
+    memcpy(pathbuf, path, plen + 1);
+
+    bool use_custom = cfg->sound_cmd[0] != '\0';
+    char cmdbuf[MAX_STRING];
+    char *custom_argv[SOUND_CMD_MAX_ARGS + 2];
+    if (use_custom) {
+        snprintf(cmdbuf, sizeof(cmdbuf), "%s", cfg->sound_cmd);
+        if (build_sound_cmd_argv(cmdbuf, pathbuf, custom_argv,
+                                 SOUND_CMD_MAX_ARGS) <= 0) {
+            NOTIFY_DBG("sound skipped: empty sound_cmd");
+            return false;
+        }
+    }
+
+    int vol = cfg->sound_volume;
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+    char pw_vol[16];
+    char pa_vol[16];
+    snprintf(pw_vol, sizeof(pw_vol), "0.%02d", vol);
+    snprintf(pa_vol, sizeof(pa_vol), "%u",
+             ((unsigned)vol * 65536u + 50u) / 100u);
+
+    char *pw_argv[6];
+    char *pa_argv[6];
+    char *ap_argv[5];
+    int n = 0;
+    pw_argv[n++] = "pw-play";
+    if (vol < 100) {
+        pw_argv[n++] = "--volume";
+        pw_argv[n++] = pw_vol;
+    }
+    pw_argv[n++] = "--";
+    pw_argv[n++] = pathbuf;
+    pw_argv[n] = NULL;
+
+    n = 0;
+    pa_argv[n++] = "paplay";
+    if (vol < 100) {
+        pa_argv[n++] = "--volume";
+        pa_argv[n++] = pa_vol;
+    }
+    pa_argv[n++] = "--";
+    pa_argv[n++] = pathbuf;
+    pa_argv[n] = NULL;
+
+    ap_argv[0] = "aplay";
+    ap_argv[1] = "-q";
+    ap_argv[2] = "--";
+    ap_argv[3] = pathbuf;
+    ap_argv[4] = NULL;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        NOTIFY_DBG("sound fork failed: %s", strerror(errno));
+        return false;
+    }
+    if (pid == 0) {
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
+        signal(SIGCHLD, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
+        signal(SIGUSR1, SIG_DFL);
+        signal(SIGPIPE, SIG_DFL);
+        setsid();
+
+        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (devnull >= 0) {
+            if (devnull != STDIN_FILENO) dup2(devnull, STDIN_FILENO);
+            if (devnull != STDOUT_FILENO) dup2(devnull, STDOUT_FILENO);
+            if (devnull != STDERR_FILENO) dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+            else (void)fcntl(devnull, F_SETFD, 0);
+        }
+
+        if (use_custom) {
+            execvp(custom_argv[0], custom_argv);
+            _exit(127);
+        }
+        execvp("pw-play", pw_argv);
+        if (errno != ENOENT) _exit(127);
+        execvp("paplay", pa_argv);
+        if (errno != ENOENT) _exit(127);
+        execvp("aplay", ap_argv);
+        _exit(127);
+    }
+    return true;
+}
+
+static void notify_maybe_play_sound(Notify *n, const Notification *nt,
+                                    const SoundHints *sh) {
+    char choice[512];
+    bool play = notify_resolve_sound_choice(&n->cfg, (uint8_t)nt->urgency,
+                                            sh->suppress_sound, sh->sound_file,
+                                            g_dnd, choice, sizeof(choice));
+    if (!play) {
+        if (g_dnd)
+            NOTIFY_DBG("sound suppressed: DND active");
+        else if (n->cfg.respect_sound_hints && sh->suppress_sound)
+            NOTIFY_DBG("sound suppressed: suppress-sound hint");
+        else
+            NOTIFY_DBG("sound suppressed: disabled");
+        return;
+    }
+
+    if (n->cfg.sound_cooldown_ms > 0 && n->has_played_sound) {
+        long long elapsed = nt->time_ms - n->last_sound_ms;
+        if (elapsed >= 0 && elapsed < (long long)n->cfg.sound_cooldown_ms) {
+            NOTIFY_DBG("sound suppressed: cooldown (%lldms < %dms)",
+                       elapsed, n->cfg.sound_cooldown_ms);
+            return;
+        }
+    }
+
+    if (n->cfg.sound_volume <= 0 && !n->cfg.sound_cmd[0]) {
+        NOTIFY_DBG("sound suppressed: volume is 0");
+        return;
+    }
+
+    char resolved[PATH_MAX];
+    if (!resolve_sound_asset(choice, resolved, sizeof(resolved))) {
+        NOTIFY_DBG("sound asset not found for '%s' (sound-name hint='%s')",
+                   choice, sh->sound_name);
+        return;
+    }
+
+    if (spawn_sound_player(&n->cfg, resolved)) {
+        n->last_sound_ms = nt->time_ms;
+        n->has_played_sound = true;
+        NOTIFY_DBG("playing sound '%s' (urgency=%d vol=%d)",
+                   resolved, nt->urgency, n->cfg.sound_volume);
+    }
 }
 
 static int find_id(Notify *n, int id) {
@@ -308,18 +702,31 @@ cairo_surface_t *notify_notification_icon(Notify *n, const Notification *nt) {
     return NULL;
 }
 
-static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt) {
-    (void)n;
+static bool parse_hints(Notify *n, DBusMessageIter *iter, Notification *nt,
+                        SoundHints *sh) {
     DBusMessageIter arr, val;
     if (!dbus_iter_enter_array(iter, &arr)) return false;
     bool have_image_data = false;
     const char *key = NULL;
     while (dbus_iter_next_dict_entry(&arr, &key, &val)) {
         uint8_t u = 1;
+        bool b = false;
         const char *p = NULL;
         DBusMessageIter var;
         if (!strcmp(key, "urgency") && dbus_iter_get_variant_byte(&val, &u)) {
-            nt->urgency = u;
+            nt->urgency = u > 2 ? 2 : (int)u;
+        } else if (sh && n->cfg.respect_sound_hints &&
+                   !strcmp(key, "suppress-sound") &&
+                   dbus_iter_get_variant_bool(&val, &b)) {
+            sh->suppress_sound = b;
+        } else if (sh && n->cfg.respect_sound_hints &&
+                   !strcmp(key, "sound-file") &&
+                   dbus_iter_get_variant_str(&val, &p)) {
+            snprintf(sh->sound_file, sizeof(sh->sound_file), "%s", p);
+        } else if (sh && n->cfg.respect_sound_hints &&
+                   !strcmp(key, "sound-name") &&
+                   dbus_iter_get_variant_str(&val, &p)) {
+            snprintf(sh->sound_name, sizeof(sh->sound_name), "%s", p);
         } else if ((!strcmp(key, "image-path") || !strcmp(key, "image_path")) &&
                    dbus_iter_get_variant_str(&val, &p)) {
             snprintf(nt->icon, sizeof(nt->icon), "%s", p);
@@ -422,8 +829,10 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
         nt.urgency = 1;
         nt.time_ms = render_now_ms();
 
+        SoundHints sh;
+        memset(&sh, 0, sizeof(sh));
         if (have_hints)
-            parse_hints(n, &hints_iter, &nt);
+            parse_hints(n, &hints_iter, &nt, &sh);
 
         int idx = -1;
         bool replaced = false;
@@ -452,6 +861,11 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
             dbus_message_append_args(reply, DBUS_TYPE_UINT32, &id, DBUS_TYPE_INVALID);
             dbus_send_and_unref(n->conn, reply);
         }
+        if (replaces == 0) {
+            notify_maybe_play_sound(n, &nt, &sh);
+        } else {
+            NOTIFY_DBG("sound skipped: replaces=%u", (unsigned)replaces);
+        }
         notify_changed(n);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
@@ -479,8 +893,10 @@ static DBusHandlerResult handle_notify(Notify *n, DBusMessage *msg) {
             DBusMessageIter it, arr;
             dbus_message_iter_init_append(reply, &it);
             dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &arr);
-            const char *caps[] = {"body", "body-markup", "icon-static", "persistence"};
-            for (int i = 0; i < 4; i++)
+            const char *caps[] = {
+                "body", "body-markup", "icon-static", "persistence", "sound"
+            };
+            for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); i++)
                 dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &caps[i]);
             dbus_message_iter_close_container(&it, &arr);
             dbus_send_and_unref(n->conn, reply);

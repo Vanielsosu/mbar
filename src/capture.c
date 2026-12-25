@@ -13,7 +13,9 @@
 
 #include "log.h"
 #include "capture.h"
+#include "capture_cache.h"
 #include "core/bytebuf.h"
+#include "wayland.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -23,9 +25,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <wayland-client.h>
+
+#include "ext-image-capture-source-v1-client-protocol.h"
+#include "ext-image-copy-capture-v1-client-protocol.h"
 
 #define CAPTURE_DEFAULT_TIMEOUT_MS 500
 #define CAPTURE_MAX_BYTES          (32u * 1024u * 1024u)
@@ -36,19 +44,72 @@ static int g_checked = -1;
 static char g_grim[512];
 
 static Reactor *g_reactor = NULL;
+static Wl *g_wl = NULL;
 static CaptureReq *g_active_head = NULL;
+
+typedef enum {
+    CAP_MODE_NONE = 0,
+    CAP_MODE_WL_TOPLEVEL,
+    CAP_MODE_WL_OUTPUT,
+    CAP_MODE_GRIM,
+} CapMode;
 
 struct CaptureReq {
     struct CaptureReq *prev;
     struct CaptureReq *next;
-    int fd;
-    pid_t pid;
+    CapMode mode;
+
     int timer_id;
     int32_t max_w;
     int32_t max_h;
-    ByteBuf buf;
+    int timeout_ms;
     CaptureCb cb;
     void *ud;
+
+    /* Toplevel target metadata for fallback chain */
+    bool has_target;
+    int client_id;
+    char foreign_id[128];
+    char app_id[128];
+    char title[256];
+    int32_t x, y, width, height;
+    bool is_visible;
+    bool is_minimized;
+    bool tried_wl_toplevel;
+    bool tried_wl_output;
+    bool tried_grim;
+
+    /* Grim backend state */
+    int fd;
+    pid_t pid;
+    ByteBuf buf;
+
+    /* Wayland ext-image-copy-capture-v1 backend state */
+    struct ext_image_capture_source_v1 *source;
+    struct ext_image_copy_capture_session_v1 *session;
+    struct ext_image_copy_capture_frame_v1 *frame;
+    struct wl_buffer *wl_buf;
+    int shm_fd;
+    void *shm_data;
+    size_t shm_size;
+    uint32_t buf_w, buf_h;
+    uint32_t buf_stride;
+    uint32_t shm_format;
+    bool has_shm_format;
+
+    bool batch_started;
+    uint32_t pending_w, pending_h;
+    uint32_t pending_format;
+    int pending_format_prio;
+    bool pending_has_format;
+    uint32_t constraints_seq;
+    uint32_t frame_constraints_seq;
+    uint32_t frame_transform;
+    bool session_stopped;
+    bool buffer_constraints_retried;
+
+    int32_t out_x, out_y;
+    int32_t out_scale;
 };
 
 static bool grim_path(void) {
@@ -383,8 +444,59 @@ static void capture_req_unlink(CaptureReq *req) {
     req->next = NULL;
 }
 
+static void capture_wl_free_buffer(CaptureReq *req) {
+    if (req->wl_buf) {
+        wl_buffer_destroy(req->wl_buf);
+        req->wl_buf = NULL;
+    }
+    if (req->shm_data && req->shm_size > 0) {
+        munmap(req->shm_data, req->shm_size);
+        req->shm_data = NULL;
+    }
+    if (req->shm_fd >= 0) {
+        close(req->shm_fd);
+        req->shm_fd = -1;
+    }
+    req->shm_size = 0;
+    req->buf_stride = 0;
+}
+
+static void capture_wl_cleanup(CaptureReq *req) {
+    if (req->frame) {
+        ext_image_copy_capture_frame_v1_destroy(req->frame);
+        req->frame = NULL;
+    }
+    if (req->session) {
+        ext_image_copy_capture_session_v1_destroy(req->session);
+        req->session = NULL;
+    }
+    if (req->source) {
+        ext_image_capture_source_v1_destroy(req->source);
+        req->source = NULL;
+    }
+    capture_wl_free_buffer(req);
+    req->buf_w = 0;
+    req->buf_h = 0;
+    req->shm_format = 0;
+    req->has_shm_format = false;
+    req->batch_started = false;
+    req->pending_w = 0;
+    req->pending_h = 0;
+    req->pending_format = 0;
+    req->pending_format_prio = 0;
+    req->pending_has_format = false;
+    req->constraints_seq = 0;
+    req->frame_constraints_seq = 0;
+    req->frame_transform = 0;
+    req->session_stopped = false;
+    req->buffer_constraints_retried = false;
+    if (req->mode == CAP_MODE_WL_TOPLEVEL || req->mode == CAP_MODE_WL_OUTPUT)
+        req->mode = CAP_MODE_NONE;
+}
+
 static void capture_req_cleanup(CaptureReq *req, bool kill_child) {
     capture_req_unlink(req);
+    capture_wl_cleanup(req);
     if (req->fd >= 0) {
         if (g_reactor) reactor_del_fd(g_reactor, req->fd);
         close(req->fd);
@@ -399,6 +511,7 @@ static void capture_req_cleanup(CaptureReq *req, bool kill_child) {
         (void)waitpid(req->pid, NULL, WNOHANG);
         req->pid = -1;
     }
+    req->mode = CAP_MODE_NONE;
     bytebuf_free(&req->buf);
 }
 
@@ -413,6 +526,392 @@ static void capture_finish(CaptureReq *req, cairo_surface_t *surf,
         cb(surf, ud);
     else if (surf)
         cairo_surface_destroy(surf);
+}
+
+static void capture_on_fd(void *ud, int fd, EventMask events);
+static void capture_on_timeout(void *ud, int timer_id);
+
+/* ------------------------------------------------------------------ */
+/* Native ext-image-copy-capture-v1 backend                            */
+/* ------------------------------------------------------------------ */
+
+static int shm_format_priority(uint32_t format) {
+    switch (format) {
+    case CAPTURE_SHM_FORMAT_ARGB8888: return 4;
+    case CAPTURE_SHM_FORMAT_XRGB8888: return 3;
+    case CAPTURE_SHM_FORMAT_ABGR8888: return 2;
+    case CAPTURE_SHM_FORMAT_XBGR8888: return 1;
+    default:                          return 0;
+    }
+}
+
+static bool capture_wl_alloc_buffer(CaptureReq *req) {
+    struct wl_shm *shm = g_wl ? wayland_shm(g_wl) : NULL;
+    if (!shm || req->buf_w == 0 || req->buf_h == 0 ||
+        req->buf_w > CAPTURE_MAX_DIM || req->buf_h > CAPTURE_MAX_DIM ||
+        !req->has_shm_format) {
+        return false;
+    }
+    size_t stride = (size_t)req->buf_w * 4u;
+    if ((size_t)req->buf_h > (size_t)INT32_MAX / stride) return false;
+    size_t size = stride * (size_t)req->buf_h;
+    if (size == 0 || size > CAPTURE_SYNC_MAX_BYTES) return false;
+
+    capture_wl_free_buffer(req);
+
+    int fd = memfd_create("mbar-capture", MFD_CLOEXEC);
+    if (fd < 0) return false;
+    if (ftruncate(fd, (off_t)size) < 0) {
+        close(fd);
+        return false;
+    }
+    void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (ptr == MAP_FAILED) {
+        close(fd);
+        return false;
+    }
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
+    if (!pool) {
+        munmap(ptr, size);
+        close(fd);
+        return false;
+    }
+    struct wl_buffer *buf = wl_shm_pool_create_buffer(
+        pool, 0, (int32_t)req->buf_w, (int32_t)req->buf_h,
+        (int32_t)stride, req->shm_format);
+    wl_shm_pool_destroy(pool);
+    if (!buf) {
+        munmap(ptr, size);
+        close(fd);
+        return false;
+    }
+
+    req->shm_fd = fd;
+    req->shm_data = ptr;
+    req->shm_size = size;
+    req->buf_stride = (uint32_t)stride;
+    req->wl_buf = buf;
+    return true;
+}
+
+static bool capture_try_fallback(CaptureReq *req);
+
+static void capture_wl_fail_or_fallback(CaptureReq *req, const char *why) {
+    CAP_DBG("wl capture failed (mode=%d): %s", (int)req->mode, why);
+    capture_wl_cleanup(req);
+    if (capture_try_fallback(req)) return;
+    capture_finish(req, NULL, false);
+}
+
+static void frame_transform(void *data,
+                            struct ext_image_copy_capture_frame_v1 *frame,
+                            uint32_t transform) {
+    (void)frame;
+    CaptureReq *req = data;
+    req->frame_transform = transform;
+}
+
+static void frame_damage(void *data,
+                         struct ext_image_copy_capture_frame_v1 *frame,
+                         int32_t x, int32_t y, int32_t width, int32_t height) {
+    (void)data; (void)frame; (void)x; (void)y; (void)width; (void)height;
+}
+
+static void frame_presentation_time(void *data,
+                                    struct ext_image_copy_capture_frame_v1 *frame,
+                                    uint32_t tv_sec_hi, uint32_t tv_sec_lo,
+                                    uint32_t tv_nsec) {
+    (void)data; (void)frame; (void)tv_sec_hi; (void)tv_sec_lo; (void)tv_nsec;
+}
+
+static void frame_ready(void *data,
+                        struct ext_image_copy_capture_frame_v1 *frame) {
+    (void)frame;
+    CaptureReq *req = data;
+    int crop_x = 0, crop_y = 0, crop_w = 0, crop_h = 0;
+    if (req->mode == CAP_MODE_WL_OUTPUT) {
+        int scale = req->out_scale > 0 ? req->out_scale : 1;
+        crop_x = (req->x - req->out_x) * scale;
+        crop_y = (req->y - req->out_y) * scale;
+        crop_w = req->width * scale;
+        crop_h = req->height * scale;
+    }
+
+    cairo_surface_t *surf = NULL;
+    if (req->shm_data && req->buf_w > 0 && req->buf_h > 0 &&
+        req->buf_stride >= req->buf_w * 4u) {
+        surf = capture_shm_to_cairo(
+            (const uint8_t *)req->shm_data,
+            (int)req->buf_w, (int)req->buf_h, (int)req->buf_stride,
+            req->shm_format, crop_x, crop_y, crop_w, crop_h,
+            req->frame_transform, req->max_w, req->max_h);
+    }
+    CAP_DBG("wl capture ready (mode=%d %ux%u fmt=0x%x tr=%u ok=%d)",
+            (int)req->mode, req->buf_w, req->buf_h, req->shm_format,
+            req->frame_transform, surf != NULL);
+    if (!surf) {
+        capture_wl_fail_or_fallback(req, "decode failed");
+        return;
+    }
+    capture_finish(req, surf, false);
+}
+
+static bool capture_wl_start_frame(CaptureReq *req);
+
+static void frame_failed(void *data,
+                         struct ext_image_copy_capture_frame_v1 *frame,
+                         uint32_t reason) {
+    CaptureReq *req = data;
+    if (req->frame == frame) {
+        ext_image_copy_capture_frame_v1_destroy(req->frame);
+        req->frame = NULL;
+    }
+    if (reason == EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS &&
+        !req->buffer_constraints_retried && !req->session_stopped) {
+        req->buffer_constraints_retried = true;
+        if (req->constraints_seq != req->frame_constraints_seq) {
+            if (capture_wl_start_frame(req)) return;
+            capture_wl_fail_or_fallback(req, "constraint retry failed");
+            return;
+        }
+        /* Wait for the compositor's new constraint batch + done event. */
+        return;
+    }
+    capture_wl_fail_or_fallback(req, reason == EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED
+                                         ? "frame stopped" : "frame failed");
+}
+
+static const struct ext_image_copy_capture_frame_v1_listener frame_listener = {
+    .transform = frame_transform,
+    .damage = frame_damage,
+    .presentation_time = frame_presentation_time,
+    .ready = frame_ready,
+    .failed = frame_failed,
+};
+
+static bool capture_wl_start_frame(CaptureReq *req) {
+    if (!req->session || req->frame || req->session_stopped) return false;
+    if (!capture_wl_alloc_buffer(req)) return false;
+
+    req->frame_transform = 0;
+    req->frame_constraints_seq = req->constraints_seq;
+    req->frame = ext_image_copy_capture_session_v1_create_frame(req->session);
+    if (!req->frame) {
+        capture_wl_free_buffer(req);
+        return false;
+    }
+    ext_image_copy_capture_frame_v1_add_listener(req->frame, &frame_listener, req);
+    ext_image_copy_capture_frame_v1_attach_buffer(req->frame, req->wl_buf);
+    ext_image_copy_capture_frame_v1_damage_buffer(req->frame, 0, 0,
+                                                  (int32_t)req->buf_w,
+                                                  (int32_t)req->buf_h);
+    ext_image_copy_capture_frame_v1_capture(req->frame);
+    wayland_flush(g_wl);
+    return true;
+}
+
+static void session_begin_batch(CaptureReq *req) {
+    if (!req->batch_started) {
+        req->batch_started = true;
+        req->pending_w = 0;
+        req->pending_h = 0;
+        req->pending_format = 0;
+        req->pending_format_prio = 0;
+        req->pending_has_format = false;
+    }
+}
+
+static void session_buffer_size(void *data,
+                                struct ext_image_copy_capture_session_v1 *session,
+                                uint32_t width, uint32_t height) {
+    (void)session;
+    CaptureReq *req = data;
+    session_begin_batch(req);
+    req->pending_w = width;
+    req->pending_h = height;
+}
+
+static void session_shm_format(void *data,
+                               struct ext_image_copy_capture_session_v1 *session,
+                               uint32_t format) {
+    (void)session;
+    CaptureReq *req = data;
+    session_begin_batch(req);
+    int prio = shm_format_priority(format);
+    if (prio > 0 && (!req->pending_has_format || prio > req->pending_format_prio)) {
+        req->pending_format = format;
+        req->pending_format_prio = prio;
+        req->pending_has_format = true;
+    }
+}
+
+static void session_dmabuf_device(void *data,
+                                  struct ext_image_copy_capture_session_v1 *session,
+                                  struct wl_array *device) {
+    (void)data; (void)session; (void)device;
+}
+
+static void session_dmabuf_format(void *data,
+                                  struct ext_image_copy_capture_session_v1 *session,
+                                  uint32_t format, struct wl_array *modifiers) {
+    (void)data; (void)session; (void)format; (void)modifiers;
+}
+
+static void session_done(void *data,
+                         struct ext_image_copy_capture_session_v1 *session) {
+    (void)session;
+    CaptureReq *req = data;
+    req->batch_started = false;
+    if (req->pending_w > 0 && req->pending_h > 0) {
+        req->buf_w = req->pending_w;
+        req->buf_h = req->pending_h;
+    }
+    if (req->pending_has_format) {
+        req->shm_format = req->pending_format;
+        req->has_shm_format = true;
+    }
+    req->constraints_seq++;
+    if (req->session_stopped || req->frame) return;
+    if (!req->has_shm_format || req->buf_w == 0 || req->buf_h == 0) {
+        capture_wl_fail_or_fallback(req, "no supported shm format or size");
+        return;
+    }
+    if (!capture_wl_start_frame(req)) {
+        capture_wl_fail_or_fallback(req, "buffer/frame creation failed");
+    }
+}
+
+static void session_stopped(void *data,
+                            struct ext_image_copy_capture_session_v1 *session) {
+    (void)session;
+    CaptureReq *req = data;
+    req->session_stopped = true;
+    capture_wl_fail_or_fallback(req, "session stopped");
+}
+
+static const struct ext_image_copy_capture_session_v1_listener session_listener = {
+    .buffer_size = session_buffer_size,
+    .shm_format = session_shm_format,
+    .dmabuf_device = session_dmabuf_device,
+    .dmabuf_format = session_dmabuf_format,
+    .done = session_done,
+    .stopped = session_stopped,
+};
+
+static bool capture_wl_begin_session(CaptureReq *req, CapMode mode,
+                                     struct ext_image_capture_source_v1 *source) {
+    struct ext_image_copy_capture_manager_v1 *mgr =
+        g_wl ? wayland_copy_capture_mgr(g_wl) : NULL;
+    if (!mgr || !source) {
+        if (source) ext_image_capture_source_v1_destroy(source);
+        return false;
+    }
+    struct ext_image_copy_capture_session_v1 *session =
+        ext_image_copy_capture_manager_v1_create_session(mgr, source, 0);
+    if (!session) {
+        ext_image_capture_source_v1_destroy(source);
+        return false;
+    }
+    req->mode = mode;
+    req->source = source;
+    req->session = session;
+    ext_image_copy_capture_session_v1_add_listener(session, &session_listener, req);
+    wayland_flush(g_wl);
+    return true;
+}
+
+static bool capture_ensure_timer(CaptureReq *req) {
+    if (req->timer_id > 0) return true;
+    if (!g_reactor) return false;
+    int tmo = req->timeout_ms > 0 ? req->timeout_ms : CAPTURE_DEFAULT_TIMEOUT_MS;
+    req->timer_id = reactor_add_timer(g_reactor, tmo, false,
+                                      capture_on_timeout, req);
+    return req->timer_id > 0;
+}
+
+static bool capture_try_fallback(CaptureReq *req) {
+    if (!req->has_target || !g_reactor) return false;
+
+    if (!req->tried_wl_toplevel) {
+        req->tried_wl_toplevel = true;
+        if (g_wl && wayland_shm(g_wl) && wayland_copy_capture_mgr(g_wl) &&
+            wayland_toplevel_source_mgr(g_wl) && wayland_has_toplevel_list(g_wl)) {
+            bool ambiguous = false;
+            struct ext_foreign_toplevel_handle_v1 *tl = wayland_find_toplevel(
+                g_wl, req->foreign_id, req->app_id, req->title, &ambiguous);
+            if (tl) {
+                struct ext_image_capture_source_v1 *src =
+                    ext_foreign_toplevel_image_capture_source_manager_v1_create_source(
+                        wayland_toplevel_source_mgr(g_wl), tl);
+                if (src && capture_wl_begin_session(req, CAP_MODE_WL_TOPLEVEL, src) &&
+                    capture_ensure_timer(req)) {
+                    CAP_DBG("started wl toplevel capture for client %d", req->client_id);
+                    return true;
+                }
+                capture_wl_cleanup(req);
+            } else {
+                CAP_DBG("no unique foreign toplevel for client %d (ambiguous=%d)",
+                        req->client_id, (int)ambiguous);
+            }
+        }
+    }
+
+    if (req->is_visible && !req->is_minimized &&
+        req->width > 0 && req->height > 0 && !req->tried_wl_output) {
+        req->tried_wl_output = true;
+        if (g_wl && wayland_shm(g_wl) && wayland_copy_capture_mgr(g_wl) &&
+            wayland_output_source_mgr(g_wl)) {
+            int ox = 0, oy = 0, oscale = 1;
+            struct wl_output *out = wayland_find_output_for_rect(
+                g_wl, req->x, req->y, req->width, req->height,
+                &ox, &oy, &oscale);
+            if (out) {
+                req->out_x = ox;
+                req->out_y = oy;
+                req->out_scale = oscale;
+                struct ext_image_capture_source_v1 *src =
+                    ext_output_image_capture_source_manager_v1_create_source(
+                        wayland_output_source_mgr(g_wl), out);
+                if (src && capture_wl_begin_session(req, CAP_MODE_WL_OUTPUT, src) &&
+                    capture_ensure_timer(req)) {
+                    CAP_DBG("started wl output-crop capture for client %d", req->client_id);
+                    return true;
+                }
+                capture_wl_cleanup(req);
+            }
+        }
+    }
+
+    if (req->is_visible && !req->is_minimized &&
+        req->width > 0 && req->height > 0 && !req->tried_grim) {
+        req->tried_grim = true;
+        pid_t pid = -1;
+        int fd = capture_spawn_grim(req->x, req->y, req->width, req->height,
+                                    req->max_w, req->max_h, &pid);
+        if (fd >= 0) {
+            req->fd = fd;
+            req->pid = pid;
+            req->mode = CAP_MODE_GRIM;
+            if (reactor_add_fd(g_reactor, req->fd, EV_READ, capture_on_fd, req) &&
+                capture_ensure_timer(req)) {
+                CAP_DBG("started grim fallback capture for client %d", req->client_id);
+                return true;
+            }
+            if (req->fd >= 0) {
+                reactor_del_fd(g_reactor, req->fd);
+                close(req->fd);
+                req->fd = -1;
+            }
+            if (req->pid > 0) {
+                kill(req->pid, SIGKILL);
+                (void)waitpid(req->pid, NULL, WNOHANG);
+                req->pid = -1;
+            }
+            req->mode = CAP_MODE_NONE;
+        }
+    }
+
+    return false;
 }
 
 static void capture_on_fd(void *ud, int fd, EventMask events) {
@@ -460,6 +959,11 @@ static void capture_on_timeout(void *ud, int timer_id) {
     CaptureReq *req = ud;
     (void)timer_id;
     req->timer_id = 0; /* already popped by reactor */
+    if (req->mode == CAP_MODE_WL_TOPLEVEL || req->mode == CAP_MODE_WL_OUTPUT) {
+        CAP_DBG("async wl capture timed out (mode=%d)", (int)req->mode);
+        capture_wl_fail_or_fallback(req, "timeout");
+        return;
+    }
     CAP_DBG("async grim timed out (pid=%d)", (int)req->pid);
     capture_finish(req, NULL, true);
 }
@@ -468,10 +972,29 @@ void capture_set_reactor(Reactor *r) {
     if (g_reactor == r) return;
     while (g_active_head) {
         CaptureReq *req = g_active_head;
+        req->cb = NULL;
         capture_req_cleanup(req, true);
         free(req);
     }
     g_reactor = r;
+}
+
+void capture_set_wayland(struct Wl *wl) {
+    if (g_wl == wl) return;
+    if (!wl) {
+        CaptureReq *req = g_active_head;
+        while (req) {
+            CaptureReq *next = req->next;
+            if (req->mode == CAP_MODE_WL_TOPLEVEL ||
+                req->mode == CAP_MODE_WL_OUTPUT) {
+                req->cb = NULL;
+                capture_req_cleanup(req, false);
+                free(req);
+            }
+            req = next;
+        }
+    }
+    g_wl = wl;
 }
 
 CaptureReq *capture_region_async(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -491,10 +1014,13 @@ CaptureReq *capture_region_async(int32_t x, int32_t y, int32_t w, int32_t h,
         (void)waitpid(pid, NULL, WNOHANG);
         return NULL;
     }
+    req->mode = CAP_MODE_GRIM;
     req->fd = fd;
     req->pid = pid;
+    req->shm_fd = -1;
     req->max_w = max_w;
     req->max_h = max_h;
+    req->timeout_ms = timeout_ms;
     req->cb = cb;
     req->ud = ud;
     bytebuf_init(&req->buf);
@@ -513,6 +1039,48 @@ CaptureReq *capture_region_async(int32_t x, int32_t y, int32_t w, int32_t h,
     }
 
     capture_req_link(req);
+    return req;
+}
+
+CaptureReq *capture_toplevel_async(const CaptureTarget *target,
+                                   int max_w, int max_h,
+                                   int timeout_ms, CaptureCb cb, void *userdata) {
+    if (!target || !cb || !g_reactor) return NULL;
+    if (timeout_ms <= 0) timeout_ms = CAPTURE_DEFAULT_TIMEOUT_MS;
+
+    CaptureReq *req = calloc(1, sizeof(*req));
+    if (!req) return NULL;
+    req->fd = -1;
+    req->pid = -1;
+    req->shm_fd = -1;
+    req->max_w = max_w;
+    req->max_h = max_h;
+    req->timeout_ms = timeout_ms;
+    req->cb = cb;
+    req->ud = userdata;
+    req->has_target = true;
+    req->client_id = target->client_id;
+    snprintf(req->foreign_id, sizeof(req->foreign_id), "%s",
+             target->foreign_id ? target->foreign_id : "");
+    snprintf(req->app_id, sizeof(req->app_id), "%s",
+             target->app_id ? target->app_id : "");
+    snprintf(req->title, sizeof(req->title), "%s",
+             target->title ? target->title : "");
+    req->x = target->x;
+    req->y = target->y;
+    req->width = target->width;
+    req->height = target->height;
+    req->is_visible = target->is_visible;
+    req->is_minimized = target->is_minimized;
+    bytebuf_init(&req->buf);
+
+    capture_req_link(req);
+    if (!capture_try_fallback(req)) {
+        req->cb = NULL;
+        capture_req_cleanup(req, true);
+        free(req);
+        return NULL;
+    }
     return req;
 }
 
@@ -611,4 +1179,11 @@ cairo_surface_t *capture_region(int32_t x, int32_t y, int32_t w, int32_t h,
     return capture_region_sync_bounded(x, y, w, h, 0, 0, timeout_ms);
 }
 
-bool capture_available(void) { return grim_path(); }
+bool capture_available(void) {
+    return wayland_capture_available(g_wl) || grim_path();
+}
+
+bool capture_has_native_toplevel(void) {
+    return g_wl && wayland_shm(g_wl) && wayland_copy_capture_mgr(g_wl) &&
+           wayland_toplevel_source_mgr(g_wl) && wayland_has_toplevel_list(g_wl);
+}

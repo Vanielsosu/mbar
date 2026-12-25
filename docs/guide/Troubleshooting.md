@@ -12,8 +12,9 @@ linked pages.
    `mbar -c ~/.config/mbar/config.toml`.
 3. Check that you are inside a MangoWM Wayland session:
    `echo $WAYLAND_DISPLAY $XDG_CURRENT_DESKTOP`.
-4. Check the layer surfaces: `mmsg get all-layers` should list
-   `{"name":"mbar"}` on each configured monitor.
+4. Check the layer surfaces with MangoWM's optional `mmsg` CLI:
+   `mmsg get all-layers` should list `{"name":"mbar"}` on each configured
+   monitor (mbar itself uses direct AF_UNIX IPC, not `mmsg`).
 5. If another bar (another mbar instance or a different panel) is already on the
    same output, both may render on top of each other.
 

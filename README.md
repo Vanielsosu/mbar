@@ -38,10 +38,30 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   masks; capture no longer risks unreaped zombies; config validation messages
   fixed. D-Bus reply flushes no longer block the main loop, and the compact
   taskbar icon keeps its aspect ratio.
-- **Tests** — C 837, core 100, bytebuf 100, Lua 290, all passing; sanitizer
+- **Tests** — C 688, core 100, bytebuf 100, Lua 213, all passing; sanitizer
   clean.
 
 Older release notes: [GitHub Releases](https://github.com/Vanielsosu/mbar/releases).
+
+## Unreleased since v0.8.4
+
+`main` carries the performance wave after the `v0.8.4` tag. No new release has
+been tagged yet, so the version strings and package metadata still read 0.8.4;
+the full change list is in [SPEC §12.21](docs/SPEC.md).
+
+- **Direct MangoWM IPC** — compositor queries, actions and watches use
+  MangoWM's AF_UNIX socket directly; `mmsg` is no longer spawned.
+- **Async capture and tray** — window previews stream raw PPM from `grim` over
+  a Reactor pipe (no temp files, bounded timeouts); tray metadata and icon
+  probes use async D-Bus calls.
+- **Caching and memory** — positive/negative icon LRU caches, single-buffered
+  SHM for static wallpapers, generation-tagged Rgba colour cache, shared
+  sysmon/weather state and a table-driven config parser.
+- **Lua performance** — shared `_util`/`_pactl` helpers, deduplicated
+  `panel.watch` children, `panel.monitors()` / `panel.active_layout()` hooks
+  and async network/MPRIS/audio refreshes.
+- **Tests** — C 837, core 100, bytebuf 100, Lua 290, all passing; sanitizer
+  clean.
 
 ## Install
 

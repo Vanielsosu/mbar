@@ -71,11 +71,32 @@ It keeps a single `poll()` call for everything:
 `src/core/dbus_glue.{h,c}` bridges libdbus: it installs libdbus watch and timeout
 functions as Reactor fds/timers for the notification and tray connections, and
 detaches them before a connection is destroyed. The glue never owns the
-connection.
+connection. Outgoing messages and async pending calls drain through these
+watches; tray metadata and icon probes use async calls with pending-call
+tracking.
 
 Signals arrive through a `signalfd` registered in the same Reactor; signal
 handlers are not used. Lua child processes reset the signal mask before `exec`
 (`src/lua_children.c`) so blocked signals are not inherited by helper commands.
+
+## Performance mechanisms
+
+- **Async capture** — `src/capture.c` runs `grim` and streams raw PPM over a
+  non-blocking pipe watched by the Reactor instead of writing temp files
+  (`CAPTURE_DEFAULT_TIMEOUT_MS` 500, `CAPTURE_MAX_BYTES` 32 MiB,
+  `CAPTURE_SYNC_MAX_BYTES` 64 MiB, `CAPTURE_MAX_DIM` 16384); a bounded
+  synchronous fallback remains for callers that cannot wait.
+- **Icon cache** — `src/icon.c` keeps positive/negative LRU caches (256 entries
+  each) plus desktop/Steam icon caches and the theme-directory chain; caches are
+  invalidated when `icon_set_path()` reloads configuration.
+- **Wallpaper SHM** — `src/wallpaper.c` uses single-buffered Wayland SHM and
+  drops the decoded Cairo copy for static images (single image, cycling off or
+  instant cut), while transitions keep double-buffered SHM and the current image
+  resident; up to 512 wallpaper files and 8 monitor slots are tracked.
+- **Renders and shared state** — `src/render.c` caches resolved Rgba colours by
+  theme generation; sysmon and weather keep shared sample/response stores so
+  multiple widgets do not duplicate work; compositor IPC JSON parsing is
+  single-pass and taskbar matching is O(N).
 
 ## Configuration: arena, transaction, diff
 
@@ -221,9 +242,10 @@ that a module might `require()`; they are bound with no widget context and
 `src/lua_children.c` keeps the child plumbing in dynamic arrays: `panel.exec`
 (blocking, 64 KiB cap), `panel.watch` (line-buffered, `LUA_WATCH_BUF` 512-byte
 line buffer, lazy 2 s respawn) and `panel.exec_async` (heap-grown `ByteBuf`
-output, still capped at `LUA_EXEC_MAX` 64 KiB). There is no fixed per-widget
-watch/job count; the main loop sizes its poll fd array from
-`lua_widget_watch_fd_count()`.
+output, still capped at `LUA_EXEC_MAX` 64 KiB). Identical `panel.watch` commands
+are shared across widgets; there is no fixed per-widget watch/job count and the
+main loop sizes its poll fd array from `lua_widget_watch_fd_count()`.
+`panel.monitors()` and `panel.active_layout()` expose cached snapshots to Lua.
 
 ### Scriptable StateBus
 

@@ -24,6 +24,7 @@ Requires:       lua
 Recommends:     grim
 Recommends:     librsvg2
 Recommends:     NetworkManager
+Recommends:     curl
 
 %description
 mbar is a status bar for the MangoWM Wayland compositor, written in C.

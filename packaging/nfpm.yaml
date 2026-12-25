@@ -60,6 +60,7 @@ overrides:
       - grim
       - librsvg2
       - NetworkManager
+      - curl
     depends:
       - wayland
       - cairo

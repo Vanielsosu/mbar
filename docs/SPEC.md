@@ -4,7 +4,7 @@ Implementation contract for the widget/bar rewrite. Read this fully before codin
 Repository root: current directory. Build: `make` (current 0.8.4 deps — see
 §12.20: wayland-client wayland-cursor cairo pangocairo gdk-pixbuf-2.0 dbus-1
 lua5.3/lua; optional runtime `curl` for weather). C11, `-Wall -Wextra` must stay
-warning-free. (This document started as the 0.2 redesign plan; §11–§12.20 record
+warning-free. (This document started as the 0.2 redesign plan; §11–§12.21 record
 how the shipped implementation evolved beyond it.)
 
 ## 1. Goals
@@ -1560,8 +1560,8 @@ included; tests were extended to **C 648**, core 100, bytebuf 100 and
 ### 12.20 0.8.4 — transparency controls, upright vertical bars, custom IPC Lua and review fixes
 
 Feature, hardening and performance release. All WIP changes from the 0.8.4
-cycle are included; tests pass at **C 837**, core 100, bytebuf 100
-and **Lua 290** with a warning-free build and ASan/UBSan run.
+cycle are included; tests pass at **C 688**, core 100, bytebuf 100
+and **Lua 213** with a warning-free build and ASan/UBSan run.
 
 - **Transparency controls**: new `opacity` and `bg_opacity` config keys at
   `[general]` and `[bar-N]` (inheritance through the config helpers), plus
@@ -1611,3 +1611,43 @@ and **Lua 290** with a warning-free build and ASan/UBSan run.
   `Configuration` and SPEC updated to 0.8.4. Release artifacts: source tarball,
   `.deb`, `.rpm`, Arch package and `SHA256SUMS`, built by the tag-triggered
   workflow on `v0.8.4`.
+
+### 12.21 Unreleased — performance waves after v0.8.4
+
+Five commits landed on `main` after the `v0.8.4` release (`30e5ba9`): four
+performance waves plus tests and documentation; no new tag or release has been
+cut, and version strings and package metadata still read 0.8.4. Tests pass at
+**C 837**, core 100, bytebuf 100 and **Lua 290** with a warning-free build and
+clean ASan/UBSan run.
+
+- **Direct MangoWM IPC (wave 3)**: `src/platform/mango_ipc.c` connects to
+  MangoWM's AF_UNIX socket directly (`MANGO_INSTANCE_SIGNATURE`, or the newest
+  `mango-*.sock` in `$XDG_RUNTIME_DIR`) for queries, actions and watches;
+  `mmsg` is no longer spawned. `src/lua_children.c` deduplicates identical
+  `panel.watch` commands across widgets; `panel.monitors()` and
+  `panel.active_layout()` are exposed to Lua.
+- **Async capture (wave 2)**: `src/capture.c` streams raw PPM from `grim` over a
+  reactor pipe instead of temp files (500 ms default timeout, 32 MiB async /
+  64 MiB sync limits, 16384 px max dimension); the synchronous fallback stays
+  bounded.
+- **Async D-Bus (wave 2)**: tray `Properties.GetAll` and `Introspect` probes use
+  async calls with pending-call tracking; tray/notification dispatch and
+  outgoing replies use the non-blocking reactor path (`dbus_glue`).
+- **Caches and memory (waves 1, 4)**: positive/negative icon LRU caches and
+  desktop/Steam icon caches (256 entries each); single-buffered SHM for static
+  wallpapers and double-buffered SHM for transitions; generation-tagged Rgba
+  colour cache; shared sysmon sample store and weather cache; table-driven
+  config parser and extracted `keyboard_parse`.
+- **JSON and taskbar (wave 2)**: single-pass JSON parsing in the compositor IPC
+  path; taskbar client matching is O(N); duplicate JSON-walker banner and
+  duplicate includes removed.
+- **Lua modules (wave 3)**: shared `_util.lua` / `_pactl.lua` helpers; network,
+  MPRIS and audio modules refresh through watches and `exec_async`.
+- **Tests and docs (wave 5)**: C tests grow to 837 and Lua to 290; docs updated
+  for direct IPC, async tray, Lua hooks, watch dedup and the new performance
+  behavior; `make test` and `make SANITIZE=1 test` are green.
+
+Version/release status: version strings remain 0.8.4; `PKGBUILD` still pins the
+`v0.8.4` release tarball (`77e50753…`). `make dist` on this commit produces a
+different tarball, so the pin must be refreshed when a new release is tagged
+(the release workflow checks it against the tag tarball).

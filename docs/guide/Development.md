@@ -3,7 +3,7 @@
 The 0.8.x architecture (Reactor, StateBus, ConfigArena, bar split, Lua host,
 static archives, `CompositorBackend` seam) is described in
 [Architecture](../ARCHITECTURE.md), with the phased change history in
-[SPEC sections 12.16–12.20](../SPEC.md).
+[SPEC sections 12.16–12.21](../SPEC.md).
 
 ## Layout
 
@@ -56,7 +56,9 @@ it (the old full-rebuild `HDR` variable is gone). `.gitignore` ignores `*.d` and
 `tests/lua/test_modules.lua`); release check counts are recorded in
 [README.md](../../README.md) and [SPEC](../SPEC.md).
 
-Live smoke test inside a MangoWM session:
+Live smoke test inside a MangoWM session (`mmsg` below is MangoWM's optional CLI
+helper for inspecting compositor state; mbar itself talks to MangoWM over
+direct AF_UNIX IPC and never spawns `mmsg`):
 
 ```sh
 ./mbar -c config/config.toml &
@@ -66,7 +68,7 @@ grim -g "0,0 2560x40" bar.png            # screenshot the bar
 
 Input can be tested without touching a mouse by injecting pointer events with a
 small `wlr_virtual_pointer` client (absolute motion + button), then verify with
-`mmsg get focusing-client`, `mmsg get all-monitors` or screenshots.
+MangoWM's `mmsg get focusing-client`, `mmsg get all-monitors` or screenshots.
 
 ## Packaging
 
@@ -81,12 +83,18 @@ small `wlr_virtual_pointer` client (absolute motion + button), then verify with
 
 `make pkg` isolates makepkg from the project `src/` directory (makepkg uses
 `./src` as its source dir). The tarball is reproducible (fixed ownership,
-mtimes, entry order), so its checksum can be pinned in `PKGBUILD`. For end-user
-installation steps, see [Installation](Installation.md).
+mtimes, entry order), so its checksum is pinned in `PKGBUILD` for the released
+tarball. `make pkg` works from a checkout only while `sha256sums` matches its
+own `make dist` output: on unreleased `main`, run `make dist`, update the pin
+from `sha256sum mbar-<version>.tar.gz`, then `make pkg`. The release workflow
+checks the pin against the tag's tarball. For end-user installation steps, see
+[Installation](Installation.md).
 
 Version lives in `Makefile` (`VERSION`), `PKGBUILD` (`pkgver`), `rpm/mbar.spec`
-(`Version`), `packaging/nfpm.yaml` (`version`), `debian/changelog` and
-`src/version.h` (`MBAR_VERSION`).
+(`Version`), `packaging/nfpm.yaml` (`version`), `debian/changelog`,
+`src/version.h` (`MBAR_VERSION`) and the `config/config.toml` header comment;
+release docs (README, Installation, SPEC changelog) use the same version in
+sections and artifact names.
 
 ## Continuous integration
 
@@ -112,7 +120,7 @@ make SANITIZE=1 test
 ```
 
 Release verification notes and per-release test counts live in
-[SPEC sections 12.16–12.20](../SPEC.md) and [README.md](../../README.md).
+[SPEC sections 12.16–12.21](../SPEC.md) and [README.md](../../README.md).
 
 Runtime diagnostics: see [Installation](Installation.md#configuration) for CLI
 flags (`--log FILE`, `-p`, etc.),

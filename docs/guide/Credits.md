@@ -20,8 +20,9 @@ a GPL-licensed work as long as the MIT notice is preserved (which it is).
 
 ## Build and runtime dependencies
 
-Everything below is linked dynamically at build/run time. None of it is
-modified or vendored by mbar.
+Everything below is linked dynamically at build/run time, except `librsvg`,
+which gdk-pixbuf loads at runtime as an optional SVG loader module. None of it
+is modified or vendored by mbar.
 
 | Library | Used for | License | GPL-3 compatibility |
 | --- | --- | --- | --- |
@@ -31,8 +32,7 @@ modified or vendored by mbar.
 | gdk-pixbuf | loading icons and wallpapers | LGPL-2.1 | yes (dynamic linking) |
 | D-Bus (`libdbus-1`) | notifications, tray, dbusmenu | AFL-2.1 or GPL-2.0-or-later | yes (GPL-2+ may be upgraded to GPL-3) |
 | Lua (5.3 preferred, or system `lua`) | Lua widgets | MIT | yes |
-| libcurl (optional) | weather widget | curl license (MIT-like) | yes |
-| librsvg (optional) | SVG icons | LGPL-2.1 | yes (dynamic linking) |
+| librsvg (optional, via gdk-pixbuf) | SVG icons | LGPL-2.1 | yes (loaded by gdk-pixbuf at runtime) |
 
 ## Optional runtime programs (not linked)
 
@@ -48,7 +48,7 @@ linked into mbar, so their licenses do not affect mbar's own licensing:
 | `rofi` / `gtk-launch` | application launching in the bundled `launcher.lua` widget | MIT / LGPL-2.1-or-later |
 | `loginctl` / `systemctl` | session and power actions in the bundled `power.lua` widget | LGPL-2.1-or-later |
 | `curl` | weather widget HTTP requests | curl license |
-| `mmsg` / MangoWM IPC | compositor commands (spawn, minimise, close, tags) | — |
+| `nmcli` (NetworkManager) | network status and connection picker in the bundled `network.lua` widget (optional) | GPL-2.0-or-later |
 
 Running a GPL program as a subprocess (or talking to it over IPC/sockets) is
 mere aggregation, not linking, so it does not impose the GPL of `grim`/`pactl`

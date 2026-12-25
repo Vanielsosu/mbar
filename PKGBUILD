@@ -5,13 +5,14 @@ pkgrel=1
 pkgdesc='Lightweight Wayland status bar for MangoWM, written in C'
 arch=('x86_64' 'aarch64')
 license=('GPL-3.0-or-later')
-optdepends=('curl: weather widget' 'librsvg: SVG icons and wallpapers' 'grim: taskbar window previews' 'network-manager: network Lua widget')
+optdepends=('curl: weather widget' 'librsvg: SVG icons' 'grim: taskbar window previews' 'network-manager: network Lua widget')
 depends=('wayland' 'cairo' 'pango' 'gdk-pixbuf2' 'dbus' 'lua')
 makedepends=('make' 'gcc' 'pkgconf')
 options=(!debug)
-# Straight from `git clone`, `makepkg -si` downloads the released tarball.
-# Working on a checkout instead? Use `make pkg`, which builds the tarball
-# locally (it is reproducible, so the checksum below matches).
+# Straight from `git clone`, `makepkg -si` downloads the released tarball and
+# checks it against sha256sums below. Working on an unreleased checkout instead?
+# Run `make dist`, update sha256sums from `sha256sum mbar-<version>.tar.gz`,
+# then `make pkg` (reproducible tarball; the pin tracks the release tag).
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Vanielsosu/mbar/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
 sha256sums=('77e50753bbb1979183f3fa4e85c96725a543e9150a72a9b0792291a53b094524')
 

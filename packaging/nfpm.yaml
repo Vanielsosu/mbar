@@ -25,6 +25,7 @@ depends:
 overrides:
   deb:
     suggests:
+      - curl
       - grim
       - librsvg2-common
       - pulseaudio-utils | pipewire-pulse

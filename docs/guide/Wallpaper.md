@@ -10,19 +10,23 @@ enabled = true
 folder = "~/Pictures/Wallpapers"
 interval_sec = 300          # 0 = never switch, 300 = every 5 minutes
 effect = "fade"             # fade | slide-left | slide-up | wipe | none
-animation_ms = 800          # transition duration
+animation_ms = 600          # transition duration, ms (0..10000, default 600)
 order = "shuffle"           # shuffle | sequential
 mode = "fill"               # fill | fit | stretch
 ```
 
-- Supported formats: PNG, JPEG, WebP (whatever gdk-pixbuf can decode; SVG needs
-  `librsvg`).
+- **Supported formats** — directory scanning filters strictly by file extension
+  to `.png`, `.jpg`, `.jpeg` and `.webp` (case-insensitive); SVG and other
+  formats are skipped.
 - **`mode`** — `fill` covers the screen and crops, `fit` fits the whole image
   with letterboxing, `stretch` distorts to the screen aspect.
 - **Effects** — `fade` cross-fades, `slide-left` / `slide-up` slide the new
-  image in, `wipe` sweeps it across, `none` switches instantly.
+  image in (use `slide-left`, not `slide`, which config validation rejects),
+  `wipe` sweeps it across, `none` switches instantly.
 - **Animation timing** — transitions advance on Wayland frame callbacks, so they
   are synchronised with the display refresh rate instead of a fixed timer.
+- **Limits** — up to `512` image files are scanned per monitor folder, and up to
+  `8` monitors are supported simultaneously.
 - **Single image** — a folder with one image is shown statically: no cycling
   timer and no animation.
 - **Missing folder / no images** — a dark background is painted and a warning is

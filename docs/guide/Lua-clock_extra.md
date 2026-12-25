@@ -3,11 +3,10 @@
 Date and time with seconds. Left click toggles between 24-hour and 12-hour
 formatting.
 
-
 ## Options
 
-All options, defaults and shared host options are listed in
-[Widget-Options](Widget-Options.md#clock_extra).
+See [Widget-Options](Widget-Options.md#clock_extra) for the full list of
+options, defaults and shared host options.
 
 ## Display
 
@@ -33,6 +32,16 @@ Informational (non-clickable) lines, width 240, height 60:
 ## Event-driven updates
 
 None; the text is recomputed on every 1000 ms polling tick.
+
+## Example
+
+```toml
+[bar-1]
+right = ["lua:clock_extra"]
+
+[widget.lua.clock_extra]
+format = "%Y-%m-%d %H:%M:%S"
+```
 
 ## Requirements
 

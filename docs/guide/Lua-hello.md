@@ -3,11 +3,10 @@
 Minimal example custom widget: shows a greeting and cycles through a small list
 on left click. Useful as a starting point for your own module.
 
-
 ## Options
 
-All options, defaults and shared host options are listed in
-[Widget-Options](Widget-Options.md#hello).
+See [Widget-Options](Widget-Options.md#hello) for the full list of options,
+defaults and shared host options.
 
 ## Display
 
@@ -28,6 +27,16 @@ clickable.
 ## Event-driven updates
 
 None.
+
+## Example
+
+```toml
+[bar-1]
+right = ["lua:hello", "clock"]
+
+[widget.lua.hello]
+fg = "#83e0f2"
+```
 
 ## Requirements
 

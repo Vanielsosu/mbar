@@ -12,8 +12,8 @@ mbar can act as the session notification server
 ```toml
 [notifications]
 enabled = true       # own org.freedesktop.Notifications
-history = 100        # ring buffer size (max. 128)
-max_items = 10       # rows shown in the drop-down
+history = 100        # ring buffer size (1..128)
+max_items = 10       # rows shown in the drop-down (1..32)
 icon = "bell"        # icon name for the bell
 ```
 
@@ -31,8 +31,9 @@ To use another daemon explicitly:
 enabled = false
 ```
 
-With notifications disabled, the bell shows a muted/crossed state and toasts
-are never shown. The rest of the bar is unaffected.
+With notifications disabled, the bell shows a muted colour state (no
+crossed-bell icon is drawn) and toasts are never shown. The rest of the bar is
+unaffected.
 
 ## Notification centre widget
 
@@ -42,19 +43,24 @@ Add `notifications` to a bar section (for example
 
 - Left click opens the drop-down; second click closes it.
 - Rows show the notification icon (28×28 px; raw `image-data` avatars are
-  clipped to a circle), app name, summary, a body preview wrapped to at most
-  two lines with an ellipsis and the age; a coloured stripe indicates urgency
-  (red = critical, cyan = normal, grey = low).
+  clipped to a circle), `summary` (falling back to `app_name` only when
+  `summary` is empty), a body preview wrapped to at most two lines with an
+  ellipsis, and the age; a coloured stripe indicates urgency (red = critical,
+  cyan = normal, grey = low).
 - Click a row to dismiss that notification.
 - "Clear all" dismisses the whole history.
 
 ## Protocol details
 
 Implemented methods: `Notify`, `CloseNotification`, `GetCapabilities`,
-`GetServerInformation`. Signals: `NotificationClosed`, `ActionInvoked` are
-handled where applicable; `body`/`body-markup`/`icon-static` capabilities are
-advertised. Notification icons (`image-data` hints and app icons) are decoded
-with gdk-pixbuf; [Toasts](Toasts.md) describes how they are drawn in popups.
+`GetServerInformation`. Only the `NotificationClosed` signal is emitted; the
+`actions` array passed to `Notify` is currently ignored (no `ActionInvoked`
+signal is emitted). Advertised capabilities: `body`, `body-markup`,
+`icon-static`, `persistence`. Raw `image-data`/`icon_data` hints are decoded
+directly from raw RGB/RGBA bytes and area-downscaled at ingest to at most
+`96×96` premultiplied Cairo ARGB32 surfaces (shared with toasts via
+refcounting); application icons resolve via `icon_lookup()`.
+[Toasts](Toasts.md) describes how they are drawn in popups.
 
 The server name is `mbar`; disabling `[notifications]` releases the name so a
 real daemon can start afterwards.

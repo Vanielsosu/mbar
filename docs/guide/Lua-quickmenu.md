@@ -4,11 +4,10 @@ Drop-down-only example widget: shows a short text label and opens an
 informational keybinding cheatsheet when clicked. Use it as a template for
 menus that do not act on clicks themselves.
 
-
 ## Options
 
-All options, defaults and shared host options are listed in
-[Widget-Options](Widget-Options.md#quickmenu).
+See [Widget-Options](Widget-Options.md#quickmenu) for the full list of
+options, defaults and shared host options.
 
 ## Display
 
@@ -36,6 +35,16 @@ again.
 ## Event-driven updates
 
 None.
+
+## Example
+
+```toml
+[bar-1]
+left = ["lua:quickmenu", "taglist"]
+
+[widget.lua.quickmenu]
+label = "keys"
+```
 
 ## Requirements
 

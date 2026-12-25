@@ -4,14 +4,19 @@
  * process exits non-zero when any check fails. Built by `make test`
  * against src/config.c, src/icon.c, src/ipc.c, src/render.c, src/theme.c.
  */
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "bar.h"
@@ -24,6 +29,7 @@
 #include "platform/mango_ipc.h"
 #include "log.h"
 #include "render.h"
+#include "theme.h"
 #include "widget.h"
 #include "widgets/keyboard.h"
 
@@ -2030,6 +2036,1361 @@ static void test_opacity(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Wave 1-4 helpers: env save/restore, temp PNGs, temp TOML checks    */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const char *name;
+    bool had;
+    char val[1024];
+} SavedEnv;
+
+static SavedEnv env_save(const char *name) {
+    SavedEnv s;
+    s.name = name;
+    const char *v = getenv(name);
+    s.had = (v != NULL);
+    if (v)
+        snprintf(s.val, sizeof(s.val), "%s", v);
+    else
+        s.val[0] = '\0';
+    return s;
+}
+
+static void env_restore(const SavedEnv *s) {
+    if (s->had)
+        setenv(s->name, s->val, 1);
+    else
+        unsetenv(s->name);
+}
+
+static bool rgba_near(Rgba a, Rgba b, double eps) {
+    return fabs(a.r - b.r) <= eps && fabs(a.g - b.g) <= eps &&
+           fabs(a.b - b.b) <= eps && fabs(a.a - b.a) <= eps;
+}
+
+static bool write_text_file(const char *path, const char *content) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    size_t n = strlen(content);
+    bool ok = (fwrite(content, 1, n, f) == n);
+    fclose(f);
+    return ok;
+}
+
+static bool write_solid_png(const char *path, double r, double g, double b,
+                            double a, int w, int h) {
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (!s || cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) {
+        if (s) cairo_surface_destroy(s);
+        return false;
+    }
+    cairo_t *cr = cairo_create(s);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, r, g, b, a);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(s);
+    cairo_status_t st = cairo_surface_write_to_png(s, path);
+    cairo_surface_destroy(s);
+    return st == CAIRO_STATUS_SUCCESS;
+}
+
+static bool config_load_str(const char *toml, char *err, size_t errlen) {
+    char tmpl[] = "/tmp/mbar-cfg-schema-XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return false;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        unlink(tmpl);
+        return false;
+    }
+    fputs(toml, f);
+    fclose(f);
+
+    ConfigArena ca;
+    config_arena_init(&ca);
+    if (err && errlen > 0) err[0] = '\0';
+    bool ok = config_load(&ca, tmpl, err, errlen);
+    config_arena_destroy(&ca);
+    unlink(tmpl);
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
+/* Wave 4: Theme, Rgba, theme_generation, O(1) color cache            */
+/* ------------------------------------------------------------------ */
+
+static void test_theme_and_color_cache(void) {
+    SavedEnv old_home = env_save("HOME");
+    SavedEnv old_gtk_theme = env_save("GTK_THEME");
+
+    char dir_tmpl[] = "/tmp/mbar-theme-test-XXXXXX";
+    char *dir = mkdtemp(dir_tmpl);
+    CHECK(dir != NULL, "theme: create temp HOME dir");
+    if (!dir) return;
+
+    char cfg_dir[128], gtk3_dir[128], gtk4_dir[128];
+    char gtk3_css[160], gtk4_css[160], kde_path[160];
+    snprintf(cfg_dir, sizeof(cfg_dir), "%s/.config", dir);
+    snprintf(gtk3_dir, sizeof(gtk3_dir), "%s/.config/gtk-3.0", dir);
+    snprintf(gtk4_dir, sizeof(gtk4_dir), "%s/.config/gtk-4.0", dir);
+    snprintf(gtk3_css, sizeof(gtk3_css), "%s/.config/gtk-3.0/gtk.css", dir);
+    snprintf(gtk4_css, sizeof(gtk4_css), "%s/.config/gtk-4.0/gtk.css", dir);
+    snprintf(kde_path, sizeof(kde_path), "%s/.config/kdeglobals", dir);
+
+    mkdir(cfg_dir, 0700);
+    mkdir(gtk3_dir, 0700);
+    mkdir(gtk4_dir, 0700);
+
+    setenv("HOME", dir, 1);
+    unsetenv("GTK_THEME");
+
+    /* 1. Inactive theme ("none"): generation advances, @tokens resolve to
+     * mbar defaults, legacy hex defaults are NOT remapped. */
+    uint64_t g0 = theme_generation();
+    theme_load("none");
+    uint64_t g1 = theme_generation();
+    CHECK(g1 == g0 + 1, "theme: theme_load(\"none\") increments generation (%"
+          PRIu64 " -> %" PRIu64 ")", g0, g1);
+    CHECK(!theme_active() && strcmp(theme_source(), "none") == 0,
+          "theme: inactive after theme_load(\"none\")");
+
+    Rgba c = {0}, c2 = {0};
+    CHECK(theme_resolve_rgba("@bg", &c) &&
+          rgba_near(c, (Rgba){ 0x20 / 255.0, 0x1b / 255.0, 0x14 / 255.0, 0xe6 / 255.0 }, 1e-4),
+          "theme: @bg resolves to default Rgba when inactive");
+    CHECK(theme_resolve_rgba("@fg", &c) &&
+          rgba_near(c, (Rgba){ 1.0, 1.0, 1.0, 1.0 }, 1e-6),
+          "theme: @fg resolves to white when inactive");
+    CHECK(theme_resolve_rgba("@sel", &c) &&
+          theme_resolve_rgba("@accent", &c2) && rgba_near(c, c2, 1e-9) &&
+          theme_resolve_rgba("@sel_bg", &c2) && rgba_near(c, c2, 1e-9) &&
+          rgba_near(c, (Rgba){ 0x83 / 255.0, 0xe0 / 255.0, 0xf2 / 255.0, 1.0 }, 1e-4),
+          "theme: @sel / @accent / @sel_bg alias the same default Rgba");
+    CHECK(theme_resolve_rgba("@base", &c) &&
+          theme_resolve_rgba("@sel_fg", &c) &&
+          theme_resolve_rgba("@border", &c) &&
+          theme_resolve_rgba("@muted", &c),
+          "theme: all remaining @tokens resolve when inactive");
+    CHECK(!theme_resolve_rgba("@unknown", &c) &&
+          !theme_resolve_rgba(NULL, &c) &&
+          !theme_resolve_rgba("@fg", NULL) &&
+          !theme_resolve_rgba("", &c),
+          "theme: invalid/NULL @tokens return false");
+    CHECK(strcmp(theme_color("@unknown"), "@unknown") == 0 &&
+          theme_color(NULL) == NULL,
+          "theme: theme_color returns unknown tokens untouched and NULL for NULL");
+
+    /* When inactive, legacy hex defaults are not remapped by theme_resolve_rgba. */
+    CHECK(!theme_resolve_rgba("#ffffff", &c) &&
+          !theme_resolve_rgba("#201b14e6", &c) &&
+          strcmp(theme_color("#ffffff"), "#ffffff") == 0,
+          "theme: inactive theme leaves legacy hex untouched");
+
+    /* Warm parse_color_rgba cache under "none" (both valid and invalid). */
+    CHECK(parse_color_rgba("@bg", &c) &&
+          rgba_near(c, (Rgba){ 0x20 / 255.0, 0x1b / 255.0, 0x14 / 255.0, 0xe6 / 255.0 }, 1e-4),
+          "parse_color_rgba: @bg returns default when inactive");
+    CHECK(parse_color_rgba("#ffffff", &c) &&
+          rgba_near(c, (Rgba){ 1.0, 1.0, 1.0, 1.0 }, 1e-6),
+          "parse_color_rgba: #ffffff returns pure white when inactive");
+    CHECK(parse_color_rgba("#201b14e6", &c) &&
+          rgba_near(c, (Rgba){ 0x20 / 255.0, 0x1b / 255.0, 0x14 / 255.0, 0xe6 / 255.0 }, 1e-4),
+          "parse_color_rgba: #201b14e6 returns literal hex when inactive");
+    /* Repeat hits cached path. */
+    CHECK(parse_color_rgba("#ffffff", &c2) && rgba_near(c2, (Rgba){ 1, 1, 1, 1 }, 1e-6),
+          "parse_color_rgba: cached hit returns identical Rgba");
+    CHECK(!parse_color_rgba("@bogus", &c) && !parse_color_rgba("@bogus", &c),
+          "parse_color_rgba: negative cache hit stays false");
+    CHECK(!parse_color_rgba(NULL, &c) && !parse_color_rgba("", &c) &&
+          !parse_color_rgba("#ffffff", NULL),
+          "parse_color_rgba: rejects NULL/empty inputs");
+
+    /* 2. Active GTK theme from temp HOME/.config/gtk-3.0/gtk.css. */
+    bool wrote = write_text_file(gtk3_css,
+        "@define-color theme_bg_color_breeze #ff0000;\n"
+        "@define-color theme_bg_color #102030;\n"
+        "@define-color theme_fg_color #d0e0f0;\n"
+        "@define-color theme_base_color #112233;\n"
+        "@define-color theme_selected_bg_color rgb(100, 150, 200);\n"
+        "@define-color theme_selected_fg_color #010203;\n"
+        "@define-color borders #445566;\n"
+        "@define-color insensitive_fg_color #778899;\n");
+    /* gtk-4.0 defines a conflicting theme_bg_color; gtk-3.0 came first so it wins. */
+    wrote = wrote && write_text_file(gtk4_css,
+        "@define-color theme_bg_color #fefefe;\n");
+    CHECK(wrote, "theme: wrote temp GTK CSS files");
+
+    theme_load("gtk");
+    uint64_t g2 = theme_generation();
+    CHECK(g2 == g1 + 1, "theme: theme_load(\"gtk\") advances generation");
+    CHECK(theme_active() && strcmp(theme_source(), "gtk") == 0,
+          "theme: GTK theme active (source=%s)", theme_source());
+
+    const Rgba gtk_bg     = { 0x10 / 255.0, 0x20 / 255.0, 0x30 / 255.0, 1.0 };
+    const Rgba gtk_fg     = { 0xd0 / 255.0, 0xe0 / 255.0, 0xf0 / 255.0, 1.0 };
+    const Rgba gtk_base   = { 0x11 / 255.0, 0x22 / 255.0, 0x33 / 255.0, 1.0 };
+    const Rgba gtk_sel_bg = { 100.0 / 255.0, 150.0 / 255.0, 200.0 / 255.0, 1.0 };
+    const Rgba gtk_sel_fg = { 0x01 / 255.0, 0x02 / 255.0, 0x03 / 255.0, 1.0 };
+    const Rgba gtk_border = { 0x44 / 255.0, 0x55 / 255.0, 0x66 / 255.0, 1.0 };
+    const Rgba gtk_muted  = { 0x77 / 255.0, 0x88 / 255.0, 0x99 / 255.0, 1.0 };
+
+    /* Bare name wins over _breeze suffix, and gtk-3.0 wins over gtk-4.0. */
+    CHECK(theme_resolve_rgba("@bg", &c) && rgba_near(c, gtk_bg, 1e-4) &&
+          strcmp(theme_color("@bg"), "#102030") == 0,
+          "theme/gtk: @bg matches bare theme_bg_color #102030");
+    CHECK(theme_resolve_rgba("@fg", &c) && rgba_near(c, gtk_fg, 1e-4) &&
+          theme_resolve_rgba("@base", &c2) && rgba_near(c2, gtk_base, 1e-4),
+          "theme/gtk: @fg and @base resolved from CSS");
+    CHECK(theme_resolve_rgba("@sel", &c) && rgba_near(c, gtk_sel_bg, 1e-4) &&
+          theme_resolve_rgba("@sel_fg", &c2) && rgba_near(c2, gtk_sel_fg, 1e-4),
+          "theme/gtk: @sel (rgb(...)) and @sel_fg resolved from CSS");
+    CHECK(theme_resolve_rgba("@border", &c) && rgba_near(c, gtk_border, 1e-4) &&
+          theme_resolve_rgba("@muted", &c2) && rgba_near(c2, gtk_muted, 1e-4),
+          "theme/gtk: @border and @muted resolved from CSS");
+
+    /* O(1) color cache invalidation: previously cached @bg, #ffffff, #201b14e6
+     * MUST immediately reflect the new GTK palette without stale entries. */
+    CHECK(parse_color_rgba("@bg", &c) && rgba_near(c, gtk_bg, 1e-4),
+          "color cache: @bg invalidated on GTK theme_load");
+    CHECK(parse_color_rgba("#ffffff", &c) && rgba_near(c, gtk_fg, 1e-4),
+          "color cache: #ffffff invalidated and remapped to GTK @fg");
+    Rgba gtk_bg_230 = gtk_bg;
+    gtk_bg_230.a = 230.0 / 255.0;
+    Rgba gtk_bg_245 = gtk_bg;
+    gtk_bg_245.a = 245.0 / 255.0;
+    CHECK(parse_color_rgba("#201b14e6", &c) && rgba_near(c, gtk_bg_230, 1e-4) &&
+          parse_color_rgba("#201b14f2", &c2) && rgba_near(c2, gtk_bg_230, 1e-4),
+          "theme/legacy: #201b14e6 and #201b14f2 map to BG with alpha 230/255");
+    CHECK(parse_color_rgba("#201b14f5", &c) && rgba_near(c, gtk_bg_245, 1e-4) &&
+          parse_color_rgba("#1d1a16f5", &c2) && rgba_near(c2, gtk_bg_245, 1e-4),
+          "theme/legacy: #201b14f5 and #1d1a16f5 map to BG with alpha 245/255");
+    CHECK(parse_color_rgba("#201b14", &c) && rgba_near(c, gtk_bg, 1e-4) &&
+          parse_color_rgba("#1d1a16", &c2) && rgba_near(c2, gtk_bg, 1e-4),
+          "theme/legacy: #201b14 and #1d1a16 map to @bg");
+    CHECK(parse_color_rgba("#e0e0e0", &c) && rgba_near(c, gtk_fg, 1e-4) &&
+          parse_color_rgba("#d4d4d4", &c2) && rgba_near(c2, gtk_fg, 1e-4),
+          "theme/legacy: #e0e0e0 and #d4d4d4 map to @fg");
+    CHECK(parse_color_rgba("#a0a0a0", &c) && rgba_near(c, gtk_muted, 1e-4) &&
+          parse_color_rgba("#686a6c", &c2) && rgba_near(c2, gtk_muted, 1e-4),
+          "theme/legacy: muted hexes (#a0a0a0, #686a6c) map to @muted");
+    CHECK(parse_color_rgba("#83e0f2", &c) && rgba_near(c, gtk_sel_bg, 1e-4) &&
+          parse_color_rgba("#4a4a4aff", &c2) && rgba_near(c2, gtk_sel_bg, 1e-4),
+          "theme/legacy: #83e0f2 and #4a4a4aff map to @sel_bg");
+    CHECK(parse_color_rgba("#333333", &c) && rgba_near(c, gtk_border, 1e-4) &&
+          parse_color_rgba("#4c4e51", &c2) && rgba_near(c2, gtk_border, 1e-4),
+          "theme/legacy: #333333 and #4c4e51 map to @border");
+    /* #3a3a3aff maps to 10% mix of BG toward FG. */
+    Rgba expected_mix = {
+        (int)(0x10 + (0xd0 - 0x10) * 0.10) / 255.0,
+        (int)(0x20 + (0xe0 - 0x20) * 0.10) / 255.0,
+        (int)(0x30 + (0xf0 - 0x30) * 0.10) / 255.0,
+        1.0,
+    };
+    CHECK(parse_color_rgba("#3a3a3aff", &c) && rgba_near(c, expected_mix, 1e-4),
+          "theme/legacy: #3a3a3aff maps to 10%% mix(bg, fg)");
+
+    /* Custom non-legacy hex colour stays untouched even when theme is active. */
+    CHECK(!theme_resolve_rgba("#123456", &c) &&
+          strcmp(theme_color("#123456"), "#123456") == 0 &&
+          parse_color_rgba("#123456", &c) &&
+          rgba_near(c, (Rgba){ 0x12 / 255.0, 0x34 / 255.0, 0x56 / 255.0, 1.0 }, 1e-4),
+          "theme/legacy: custom #123456 is not remapped when theme active");
+
+    /* 3. Switch to Qt theme (kdeglobals) and verify immediate cache invalidation. */
+    wrote = write_text_file(kde_path,
+        "[Colors:Window]\n"
+        "BackgroundNormal=40,50,60\n"
+        "ForegroundNormal=220,230,240\n"
+        "[Colors:Selection]\n"
+        "BackgroundNormal=200,80,40\n"
+        "ForegroundNormal=10,20,30\n"
+        "[Colors:View]\n"
+        "BackgroundNormal=30,35,40\n");
+    CHECK(wrote, "theme: wrote temp kdeglobals");
+
+    theme_load("qt");
+    CHECK(theme_generation() == g2 + 1 && theme_active() &&
+          strcmp(theme_source(), "qt") == 0,
+          "theme: Qt theme active and generation advanced");
+    const Rgba qt_bg = { 40.0 / 255.0, 50.0 / 255.0, 60.0 / 255.0, 1.0 };
+    const Rgba qt_fg = { 220.0 / 255.0, 230.0 / 255.0, 240.0 / 255.0, 1.0 };
+    const Rgba qt_sel = { 200.0 / 255.0, 80.0 / 255.0, 40.0 / 255.0, 1.0 };
+    CHECK(parse_color_rgba("@bg", &c) && rgba_near(c, qt_bg, 1e-4) &&
+          parse_color_rgba("#ffffff", &c2) && rgba_near(c2, qt_fg, 1e-4) &&
+          parse_color_rgba("@accent", &c) && rgba_near(c, qt_sel, 1e-4),
+          "color cache: Qt reload invalidates cached GTK values immediately");
+
+    /* 4. "auto" mode: GTK first -> Qt fallback -> inactive when neither present. */
+    theme_load("auto");
+    CHECK(theme_active() && strcmp(theme_source(), "auto") == 0 &&
+          parse_color_rgba("@bg", &c) && rgba_near(c, gtk_bg, 1e-4),
+          "theme/auto: picks GTK CSS when available");
+
+    unlink(gtk3_css);
+    unlink(gtk4_css);
+    theme_load("auto");
+    CHECK(theme_active() && strcmp(theme_source(), "qt") == 0 &&
+          parse_color_rgba("@bg", &c) && rgba_near(c, qt_bg, 1e-4),
+          "theme/auto: falls back to Qt kdeglobals when no GTK CSS");
+
+    unlink(kde_path);
+    theme_load("auto");
+    CHECK(!theme_active() && strcmp(theme_source(), "none") == 0 &&
+          parse_color_rgba("#ffffff", &c) && rgba_near(c, (Rgba){ 1, 1, 1, 1 }, 1e-6),
+          "theme/auto: stays inactive when no GTK or Qt palette exists");
+
+    /* 5. Cache load-factor flush (>192 unique keys) + >31-byte uncached path. */
+    bool all_colors_ok = true;
+    for (int i = 0; i < 230; i++) {
+        char hex[16];
+        snprintf(hex, sizeof(hex), "#%02x%02x%02x", i, (i * 3) & 0xff, (255 - i));
+        Rgba got = {0};
+        Rgba want = { i / 255.0, ((i * 3) & 0xff) / 255.0, (255 - i) / 255.0, 1.0 };
+        if (!parse_color_rgba(hex, &got) || !rgba_near(got, want, 1e-4)) {
+            all_colors_ok = false;
+            break;
+        }
+    }
+    CHECK(all_colors_ok,
+          "color cache: 230 unique colours (past 3/4 load flush) parse accurately");
+
+    const char *padded = "                                  #ff8040";
+    CHECK(strlen(padded) >= 32 && parse_color_rgba(padded, &c) &&
+          rgba_near(c, (Rgba){ 1.0, 0x80 / 255.0, 0x40 / 255.0, 1.0 }, 1e-4),
+          "parse_color_rgba: >=32-char string bypasses cache and parses accurately");
+
+    theme_load("none");
+    rmdir(gtk3_dir);
+    rmdir(gtk4_dir);
+    rmdir(cfg_dir);
+    rmdir(dir);
+    env_restore(&old_home);
+    env_restore(&old_gtk_theme);
+}
+
+/* ------------------------------------------------------------------ */
+/* Wave 4: Table-driven config validation, bars ignore, widget keys   */
+/* ------------------------------------------------------------------ */
+
+static void test_config_schema_and_widgets(void) {
+    char err[MAX_ERROR];
+
+    /* 1. [general] table-driven ranges, aliases, enum fallback, silent bars. */
+    CHECK(!config_load_str("[general]\nfont = \"\"\n", err, sizeof(err)) &&
+          strstr(err, "font") != NULL,
+          "config/schema: empty [general] font rejected (%s)", err);
+    CHECK(!config_load_str("[general]\nrefresh_interval_ms = 99\n", err, sizeof(err)) &&
+          strstr(err, "refresh_interval_ms") != NULL,
+          "config/schema: refresh_interval_ms=99 rejected (%s)", err);
+    CHECK(config_load_str("[general]\nrefresh_interval_ms = 100\n", err, sizeof(err)),
+          "config/schema: refresh_interval_ms=100 boundary accepted");
+
+    /* [general] bars is silently ignored (FT_IGNORE: zero warning logged),
+     * while an unknown key logs a warning. Also test icons_path alias and
+     * theme enum fallback. */
+    {
+        char log_path[] = "/tmp/mbar-cfg-log-XXXXXX";
+        int lfd = mkstemp(log_path);
+        char cfg_path[] = "/tmp/mbar-cfg-bars-XXXXXX";
+        int cfd = mkstemp(cfg_path);
+        CHECK(lfd >= 0 && cfd >= 0, "config/schema: create temp log & config");
+        if (lfd >= 0 && cfd >= 0) {
+            close(lfd);
+            FILE *cf = fdopen(cfd, "wb");
+            fputs("[general]\n"
+                  "font = \"Sans 10\"\n"
+                  "bars = 2\n"
+                  "icons_path = \"icons\"\n"
+                  "theme = \"invalid-theme\"\n"
+                  "totally_unknown_key = 1\n"
+                  "[bar-1]\n"
+                  "layer = \"background\"\n"
+                  "autohide = false\n", cf);
+            fclose(cf);
+
+            log_open(log_path);
+            ConfigArena ca;
+            config_arena_init(&ca);
+            bool ok = config_load(&ca, cfg_path, err, sizeof(err));
+            log_close();
+
+            CHECK(ok, "config/schema: [general] bars + icons_path + bad theme loads (%s)", err);
+            if (ok) {
+                CHECK(strcmp(ca.cfg.icons_path, "icons") == 0,
+                      "config/schema: icons_path alias populates icons_path");
+                CHECK(strcmp(ca.cfg.theme, "none") == 0,
+                      "config/schema: invalid theme falls back to \"none\" (got \"%s\")",
+                      ca.cfg.theme);
+                CHECK(strcmp(ca.cfg.bars[0].layer, "background") == 0 &&
+                      !ca.cfg.bars[0].autohide && ca.cfg.bars[0].autohide_set,
+                      "config/schema: layer=background and autohide_set parsed");
+
+                /* icons_path diff sets CONFIG_DIFF_THEME (not GENERAL). */
+                Config c2 = ca.cfg;
+                snprintf(c2.icons_path, sizeof(c2.icons_path), "/tmp/other-icons");
+                unsigned dm = config_diff(&ca.cfg, &c2);
+                CHECK(dm == CONFIG_DIFF_THEME,
+                      "config/schema: icons_path change sets ONLY CONFIG_DIFF_THEME (0x%x)", dm);
+
+                /* autohide_set change (even with autohide=false on both) diffs BARS. */
+                Config c3 = ca.cfg;
+                BarCfg b3 = ca.cfg.bars[0];
+                b3.autohide_set = false;
+                c3.bars = &b3;
+                CHECK((config_diff(&ca.cfg, &c3) & CONFIG_DIFF_BARS) != 0,
+                      "config/schema: autohide_set flag change sets CONFIG_DIFF_BARS");
+            }
+            config_arena_destroy(&ca);
+
+            FILE *lf = fopen(log_path, "rb");
+            char lbuf[4096] = {0};
+            if (lf) {
+                size_t nr = fread(lbuf, 1, sizeof(lbuf) - 1, lf);
+                lbuf[nr] = '\0';
+                fclose(lf);
+            }
+            CHECK(strstr(lbuf, "general.bars") == NULL,
+                  "config/schema: [general] bars produces no warning (silent ignore)");
+            CHECK(strstr(lbuf, "general.totally_unknown_key") != NULL,
+                  "config/schema: unknown key still logs warning");
+            CHECK(strstr(lbuf, "theme must be none|auto|gtk|qt") != NULL,
+                  "config/schema: invalid theme logs fallback warning");
+            unlink(log_path);
+            unlink(cfg_path);
+        } else {
+            if (lfd >= 0) { close(lfd); unlink(log_path); }
+            if (cfd >= 0) { close(cfd); unlink(cfg_path); }
+        }
+    }
+
+    /* 2. Table-driven range & enum validation across bar, wallpaper,
+     * notifications, and toast sections. */
+    static const struct {
+        const char *name;
+        const char *toml;
+        bool want_ok;
+        const char *err_substr;
+    } cases[] = {
+        /* [bar-1] bounds & enums */
+        { "bar height=7 rejected",        "[bar-1]\nheight = 7\n", false, "height" },
+        { "bar height=8 ok",              "[bar-1]\nheight = 8\n", true,  NULL },
+        { "bar height=512 ok",            "[bar-1]\nheight = 512\n", true, NULL },
+        { "bar height=513 rejected",      "[bar-1]\nheight = 513\n", false, "height" },
+        { "bar width=0 ok (allow zero)",  "[bar-1]\nwidth = 0\n", true,  NULL },
+        { "bar width=7 rejected",         "[bar-1]\nwidth = 7\n", false, "width" },
+        { "bar width=8 ok",               "[bar-1]\nwidth = 8\n", true,  NULL },
+        { "bar width=512 ok",             "[bar-1]\nwidth = 512\n", true, NULL },
+        { "bar width=513 rejected",       "[bar-1]\nwidth = 513\n", false, "width" },
+        { "bar layer=overlay ok",         "[bar-1]\nlayer = \"overlay\"\n", true, NULL },
+        { "bar layer=bad rejected",       "[bar-1]\nlayer = \"floating\"\n", false, "layer" },
+        { "bar padding=-1 rejected",      "[bar-1]\npadding = -1\n", false, "padding" },
+        { "bar padding=64 ok",            "[bar-1]\npadding = 64\n", true, NULL },
+        { "bar padding=65 rejected",      "[bar-1]\npadding = 65\n", false, "padding" },
+        { "bar spacing=-1 rejected",      "[bar-1]\nspacing = -1\n", false, "spacing" },
+        { "bar spacing=65 rejected",      "[bar-1]\nspacing = 65\n", false, "spacing" },
+        { "bar hover_radius=-1 rejected", "[bar-1]\nhover_radius = -1\n", false, "hover_radius" },
+        { "bar hover_radius=64 ok",       "[bar-1]\nhover_radius = 64\n", true, NULL },
+        { "bar hover_radius=65 rejected", "[bar-1]\nhover_radius = 65\n", false, "hover_radius" },
+        { "bar hover_margin_y=-1 bad",    "[bar-1]\nhover_margin_y = -1\n", false, "hover_margin_y" },
+        { "bar pill_margin_x=33 bad",     "[bar-1]\npill_margin_x = 33\n", false, "pill_margin_x" },
+        /* [wallpaper] bounds & enums */
+        { "wallpaper effect=wipe ok",     "[wallpaper]\neffect = \"wipe\"\n", true, NULL },
+        { "wallpaper effect=bad",         "[wallpaper]\neffect = \"zoom\"\n", false, "effect" },
+        { "wallpaper mode=stretch ok",    "[wallpaper]\nmode = \"stretch\"\n", true, NULL },
+        { "wallpaper mode=bad",           "[wallpaper]\nmode = \"tile\"\n", false, "mode" },
+        { "wallpaper order=sequential",   "[wallpaper]\norder = \"sequential\"\n", true, NULL },
+        { "wallpaper order=bad",          "[wallpaper]\norder = \"random\"\n", false, "order" },
+        { "wallpaper anim=-1 bad",        "[wallpaper]\nanimation_ms = -1\n", false, "animation_ms" },
+        { "wallpaper anim=0 ok",          "[wallpaper]\nanimation_ms = 0\n", true, NULL },
+        { "wallpaper anim=10000 ok",      "[wallpaper]\nanimation_ms = 10000\n", true, NULL },
+        { "wallpaper anim=10001 bad",     "[wallpaper]\nanimation_ms = 10001\n", false, "animation_ms" },
+        /* [notifications] bounds */
+        { "notify history=0 bad",         "[notifications]\nhistory = 0\n", false, "history" },
+        { "notify history=1 ok",          "[notifications]\nhistory = 1\n", true, NULL },
+        { "notify history=128 ok",        "[notifications]\nhistory = 128\n", true, NULL },
+        { "notify history=129 bad",       "[notifications]\nhistory = 129\n", false, "history" },
+        { "notify max_items=0 bad",       "[notifications]\nmax_items = 0\n", false, "max_items" },
+        { "notify max_items=32 ok",       "[notifications]\nmax_items = 32\n", true, NULL },
+        { "notify max_items=33 bad",      "[notifications]\nmax_items = 33\n", false, "max_items" },
+        /* [toast] bounds & enums */
+        { "toast pos=bottom-center ok",   "[toast]\nposition = \"bottom-center\"\n", true, NULL },
+        { "toast pos=bad rejected",       "[toast]\nposition = \"center\"\n", false, "position" },
+        { "toast margin=-1 bad",          "[toast]\nmargin = -1\n", false, "margin" },
+        { "toast margin=128 ok",          "[toast]\nmargin = 128\n", true, NULL },
+        { "toast margin=129 bad",         "[toast]\nmargin = 129\n", false, "margin" },
+        { "toast width=159 bad",          "[toast]\nwidth = 159\n", false, "width" },
+        { "toast width=160 ok",           "[toast]\nwidth = 160\n", true, NULL },
+        { "toast width=800 ok",           "[toast]\nwidth = 800\n", true, NULL },
+        { "toast width=801 bad",          "[toast]\nwidth = 801\n", false, "width" },
+        { "toast max_visible=0 bad",      "[toast]\nmax_visible = 0\n", false, "max_visible" },
+        { "toast max_visible=8 ok",       "[toast]\nmax_visible = 8\n", true, NULL },
+        { "toast max_visible=9 bad",      "[toast]\nmax_visible = 9\n", false, "max_visible" },
+    };
+    bool all_schema_ok = true;
+    int bad_case = -1;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool ok = config_load_str(cases[i].toml, err, sizeof(err));
+        if (ok != cases[i].want_ok ||
+            (!ok && cases[i].err_substr && strstr(err, cases[i].err_substr) == NULL)) {
+            all_schema_ok = false;
+            bad_case = (int)i;
+            break;
+        }
+    }
+    CHECK(all_schema_ok,
+          "config/schema: all %zu range & enum validation cases passed (first fail=%d)",
+          sizeof(cases) / sizeof(cases[0]), bad_case);
+
+    /* 3. [widget.<type>] free-form keys (dynamic growth >16 keys & >8 types,
+     * overwrite, lookup APIs, and diff detection) + [wallpaper.MONITOR] +
+     * CONFIG_DIFF_QUICK_MENU isolation. */
+    char p1[] = "/tmp/mbar-cfg-w1-XXXXXX";
+    char p2[] = "/tmp/mbar-cfg-w2-XXXXXX";
+    int fd1 = mkstemp(p1);
+    int fd2 = mkstemp(p2);
+    CHECK(fd1 >= 0 && fd2 >= 0, "config/widgets: create temp config files");
+    if (fd1 >= 0 && fd2 >= 0) {
+        FILE *f1 = fdopen(fd1, "wb");
+        fputs("[bar-1]\nheight = 32\n"
+              "[wallpaper.DP-1]\nenabled = true\nmode = \"fit\"\ninterval_sec = 60\n"
+              "[quick_menu]\nitems = [\"A = echo 1\", \"---\"]\nopacity = 90\nbg_opacity = 70\n"
+              "[widget.lua.custom_mod]\n", f1);
+        for (int i = 0; i < 20; i++)
+            fprintf(f1, "opt_%d = \"val-%d\"\n", i, i);
+        fputs("opt_0 = \"overwritten\"\n"
+              "hyphen-key = true\n", f1);
+        for (int t = 0; t < 8; t++)
+            fprintf(f1, "[widget.extra_%d]\nk = \"%d\"\n", t, t);
+        fclose(f1);
+
+        FILE *f2 = fdopen(fd2, "wb");
+        fputs("[bar-1]\nheight = 32\n"
+              "[wallpaper.DP-1]\nenabled = true\nmode = \"fit\"\ninterval_sec = 60\n"
+              "[quick_menu]\nitems = [\"A = echo 1\", \"---\", \"B = echo 2\"]\nopacity = 90\nbg_opacity = 70\n"
+              "[widget.lua.custom_mod]\n", f2);
+        for (int i = 0; i < 20; i++)
+            fprintf(f2, "opt_%d = \"val-%d\"\n", i, i);
+        fputs("opt_0 = \"overwritten\"\n"
+              "hyphen-key = true\n", f2);
+        for (int t = 0; t < 8; t++)
+            fprintf(f2, "[widget.extra_%d]\nk = \"%d\"\n", t, t);
+        fclose(f2);
+
+        ConfigArena c1, c2;
+        config_arena_init(&c1);
+        config_arena_init(&c2);
+        bool ok1 = config_load(&c1, p1, err, sizeof(err));
+        bool ok2 = config_load(&c2, p2, err, sizeof(err));
+        CHECK(ok1 && ok2, "config/widgets: configs load (%s)", err);
+        if (ok1 && ok2) {
+            const WidgetTypeCfg *wt = config_widget_type(&c1.cfg, "lua.custom_mod");
+            CHECK(wt != NULL && wt->nkeys == 21,
+                  "config/widgets: dynamic growth stores all 21 keys without dupes (got %d)",
+                  wt ? wt->nkeys : -1);
+            CHECK(c1.cfg.nwidget_types == 9,
+                  "config/widgets: dynamic growth stores all 9 widget types (got %d)",
+                  c1.cfg.nwidget_types);
+            CHECK(strcmp(config_widget_str(&c1.cfg, "lua.custom_mod", "opt_0", ""),
+                         "overwritten") == 0,
+                  "config/widgets: duplicate key overwrites previous value");
+            CHECK(strcmp(config_widget_str(&c1.cfg, "lua.custom_mod", "opt_19", ""),
+                         "val-19") == 0 &&
+                  config_widget_bool(&c1.cfg, "lua.custom_mod", "hyphen-key", false),
+                  "config/widgets: free-form keys & hyphenated keys retrieved");
+
+            const char *ks[8], *vs[8];
+            int copied = config_widget_keys(&c1.cfg, "lua.custom_mod", ks, vs, 8);
+            CHECK(copied == 8 && strcmp(ks[0], "opt_0") == 0 &&
+                  strcmp(vs[0], "overwritten") == 0,
+                  "config/widgets: config_widget_keys respects max=8 cap (got %d)", copied);
+            CHECK(config_widget_keys(&c1.cfg, "no_such_widget", ks, vs, 8) == -1 &&
+                  config_widget_type(&c1.cfg, "no_such_widget") == NULL,
+                  "config/widgets: unknown widget type returns -1 / NULL");
+
+            /* Per-monitor wallpaper override parsed with *_set flags. */
+            CHECK(c1.cfg.nwallpaper_monitors == 1 &&
+                  strcmp(c1.cfg.wallpaper_monitors[0].name, "DP-1") == 0 &&
+                  c1.cfg.wallpaper_monitors[0].enabled_set &&
+                  c1.cfg.wallpaper_monitors[0].mode_set &&
+                  c1.cfg.wallpaper_monitors[0].interval_sec_set &&
+                  !c1.cfg.wallpaper_monitors[0].effect_set,
+                  "config/schema: [wallpaper.DP-1] override sets exact *_set flags");
+
+            /* CONFIG_DIFF_QUICK_MENU isolated from all other diff bits. */
+            unsigned qdiff = config_diff(&c1.cfg, &c2.cfg);
+            CHECK(qdiff == CONFIG_DIFF_QUICK_MENU,
+                  "config/diff: quick_menu items change sets ONLY CONFIG_DIFF_QUICK_MENU (0x%x)",
+                  qdiff);
+
+            Config qbg = c1.cfg;
+            qbg.quick_menu.bg_opacity = 45;
+            CHECK(config_diff(&c1.cfg, &qbg) == CONFIG_DIFF_QUICK_MENU,
+                  "config/diff: quick_menu bg_opacity sets ONLY CONFIG_DIFF_QUICK_MENU");
+
+            /* Widget option change sets ONLY CONFIG_DIFF_BARS. */
+            Config wmod = c1.cfg;
+            WidgetTypeCfg wt_arr[9];
+            memcpy(wt_arr, c1.cfg.widgets, sizeof(wt_arr));
+            const char *new_vals[1] = { "changed" };
+            wt_arr[8].vals = (char **)(void *)new_vals;
+            wmod.widgets = wt_arr;
+            CHECK(config_diff(&c1.cfg, &wmod) == CONFIG_DIFF_BARS,
+                  "config/diff: [widget.*] option change sets ONLY CONFIG_DIFF_BARS");
+
+            /* Per-monitor wallpaper override change sets ONLY CONFIG_DIFF_WALLPAPER. */
+            Config wmmod = c1.cfg;
+            WallpaperMonitorCfg wm = c1.cfg.wallpaper_monitors[0];
+            wm.interval_sec = 120;
+            wmmod.wallpaper_monitors = &wm;
+            CHECK(config_diff(&c1.cfg, &wmmod) == CONFIG_DIFF_WALLPAPER,
+                  "config/diff: [wallpaper.DP-1] change sets ONLY CONFIG_DIFF_WALLPAPER");
+
+            CHECK(config_diff(NULL, &c1.cfg) == 0xffffffffu &&
+                  config_diff(&c1.cfg, NULL) == 0xffffffffu,
+                  "config/diff: NULL argument returns all-bits mask");
+        }
+        config_arena_destroy(&c1);
+        config_arena_destroy(&c2);
+        unlink(p1);
+        unlink(p2);
+    } else {
+        if (fd1 >= 0) { close(fd1); unlink(p1); }
+        if (fd2 >= 0) { close(fd2); unlink(p2); }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Wave 2: Single-pass JSON scanner, \uXXXX/surrogates, depth, watch  */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int count;
+    size_t last_len;
+    char last_head[64];
+    char last_tail[64];
+    IpcWatch *free_on_cb;
+} WatchTestCtx;
+
+static void watch_test_cb(const char *json, void *ud) {
+    WatchTestCtx *ctx = ud;
+    ctx->count++;
+    size_t len = strlen(json);
+    ctx->last_len = len;
+    size_t hn = len < sizeof(ctx->last_head) - 1 ? len : sizeof(ctx->last_head) - 1;
+    memcpy(ctx->last_head, json, hn);
+    ctx->last_head[hn] = '\0';
+    size_t tn = len < sizeof(ctx->last_tail) - 1 ? len : sizeof(ctx->last_tail) - 1;
+    memcpy(ctx->last_tail, json + len - tn, tn);
+    ctx->last_tail[tn] = '\0';
+    if (ctx->free_on_cb) {
+        IpcWatch *w = ctx->free_on_cb;
+        ctx->free_on_cb = NULL;
+        ipc_watch_free(w);
+    }
+}
+
+static bool write_all_nonblock_drain(int fd, const char *data, size_t len,
+                                     IpcWatch *w, WatchTestCtx *ctx) {
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > 4096) chunk = 4096;
+        ssize_t n = send(fd, data + off, chunk, MSG_NOSIGNAL);
+        if (n > 0) {
+            off += (size_t)n;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            /* Drain reader side to make room in socket buffer. */
+        } else {
+            return false;
+        }
+        if (!ipc_watch_drain(w, watch_test_cb, ctx))
+            return false;
+    }
+    /* One final drain to ensure everything queued is consumed. */
+    return ipc_watch_drain(w, watch_test_cb, ctx);
+}
+
+static void test_ipc_json_and_watch(void) {
+    char kb[128];
+
+    /* 1. \uXXXX escapes: 1/2/3-byte UTF-8, standard escapes, \u0000, malformed. */
+    CHECK(ipc_parse_keyboardlayout(
+              "{\"layout\":\"\\u0041\\u00E9\\u20AC\\t\\n\\r\\b\\f\\/\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "A\xC3\xA9\xE2\x82\xAC\t\n\r\b\f/") == 0,
+          "ipc/json: 1/2/3-byte \\uXXXX and standard JSON escapes decoded");
+
+    CHECK(ipc_parse_keyboardlayout(
+              "{\"layout\":\"\\u041F\\u0440\\u0438\\u0432\\u0435\\u0442\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82") == 0,
+          "ipc/json: Cyrillic 2-byte \\uXXXX sequence decoded");
+
+    /* Valid UTF-16 surrogate pairs -> 4-byte UTF-8 (emoji & boundaries). */
+    CHECK(ipc_parse_keyboardlayout(
+              "{\"layout\":\"Hi \\uD83D\\uDE00 \\ud83d\\ude80\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "Hi \xF0\x9F\x98\x80 \xF0\x9F\x9A\x80") == 0,
+          "ipc/json: UTF-16 surrogate pairs (upper/lower hex) -> 4-byte UTF-8");
+
+    CHECK(ipc_parse_keyboardlayout(
+              "{\"layout\":\"\\uD800\\uDC00\\uDBFF\\uDFFF\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "\xF0\x90\x80\x80\xF4\x8F\xBF\xBF") == 0,
+          "ipc/json: boundary surrogate pairs U+10000 and U+10FFFF decoded");
+
+    /* Lone high/low surrogates -> U+FFFD replacement character (EF BF BD). */
+    CHECK(ipc_parse_keyboardlayout(
+              "{\"layout\":\"\\uD83Dabc\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "\xEF\xBF\xBD" "abc") == 0,
+          "ipc/json: lone high surrogate followed by text -> U+FFFD + text");
+
+    CHECK(ipc_parse_keyboardlayout(
+              "{\"layout\":\"\\uD83D\\u0041\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "\xEF\xBF\xBD" "A") == 0,
+          "ipc/json: high surrogate followed by BMP \\uXXXX -> U+FFFD + BMP char");
+
+    CHECK(ipc_parse_keyboardlayout(
+              "{\"layout\":\"\\uDE00x\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "\xEF\xBF\xBD" "x") == 0,
+          "ipc/json: lone low surrogate -> U+FFFD + trailing text");
+
+    /* \u0000 is dropped rather than truncating C string mid-value. */
+    CHECK(ipc_parse_keyboardlayout(
+              "{\"layout\":\"A\\u0000B\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "AB") == 0,
+          "ipc/json: \\u0000 safely omitted without truncating string");
+
+    /* Malformed/truncated \u escapes do not crash or read out of bounds. */
+    CHECK(ipc_parse_keyboardlayout("{\"layout\":\"\\u12ZZok\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "u12ZZok") == 0,
+          "ipc/json: non-hex \\u escape degrades safely");
+    CHECK(!ipc_parse_keyboardlayout("{\"layout\":\"\\uD83D\\uDC", kb, sizeof(kb)),
+          "ipc/json: unterminated surrogate escape fails cleanly");
+
+    /* Multi-byte UTF-8 truncation does not split a 4-byte character. */
+    char tiny[5];
+    CHECK(ipc_parse_keyboardlayout("{\"layout\":\"AB\\uD83D\\uDE00\"}", tiny, sizeof(tiny)) &&
+          strcmp(tiny, "AB") == 0,
+          "ipc/json: buffer truncation avoids partial 4-byte UTF-8 codepoint");
+
+    /* 2. Single-pass scanner features: escaped keys, unknown nested values
+     * with braces inside strings, JS_ROUND scale, negative coords, type
+     * mismatches, and >32 tag cap clamping. */
+    CHECK(ipc_parse_keyboardlayout(
+              "{\"skip\":{\"a\":\"}\\\"[]\",\"b\":[1,2,{\"c\":true}]},"
+              "\"\\u006cayout\":\"English (US)\"}", kb, sizeof(kb)) &&
+          strcmp(kb, "English (US)") == 0,
+          "ipc/json: skips complex nested unknown value and matches escaped key");
+
+    IpcMonitor *mons = NULL;
+    int mon_count = 0, mon_cap = 0;
+    const char *mon_edge_json =
+        "{\"monitors\":[{"
+        "\"unknown_obj\":{\"braces\":\"{{{]]]\",\"arr\":[1,null,true]},"
+        "\"name\":\"DP-1\",\"active\":true,"
+        "\"x\":-1920,\"y\":-1080,\"width\":2560,\"height\":1440,"
+        "\"scale\":1.5,\"tag_num\":\"wrong-type\","
+        "\"active_tags\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,"
+        "17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35],"
+        "\"tags\":["
+        "{\"index\":1,\"is_active\":true,\"layout\":\"T\",\"client_count\":2}"
+        "]}]}";
+    bool mok = ipc_parse_monitors(mon_edge_json, &mons, &mon_count, &mon_cap);
+    CHECK(mok && mon_count == 1 &&
+          strcmp(mons[0].name, "DP-1") == 0 &&
+          mons[0].x == -1920 && mons[0].y == -1080 &&
+          mons[0].scale == 2 && mons[0].tag_num == 0 &&
+          mons[0].active_tag_count == 32 && mons[0].active_tags[31] == 32 &&
+          mons[0].tag_count == 1 && mons[0].tags[0].client_count == 2,
+          "ipc/json: single-pass monitor handles rounding, negative coords, wrong type, 32-tag cap");
+    free(mons);
+
+    IpcClient *clis = NULL;
+    int cli_count = 0, cli_cap = 0;
+    const char *cli_edge_json =
+        "{\"clients\":[{"
+        "\"\\u0074itle\":\"Term \\u2014 \\uD83D\\uDCBB\","
+        "\"id\":7,\"pid\":\"notnum\",\"appid\":\"foot\","
+        "\"is_focused\":\"nope\",\"is_visible\":true,\"tags\":\"not-array\","
+        "\"x\":-10,\"y\":-20,\"width\":400,\"height\":300"
+        "}]}";
+    bool cok = ipc_parse_clients(cli_edge_json, &clis, &cli_count, &cli_cap);
+    CHECK(cok && cli_count == 1 &&
+          clis[0].id == 7 && clis[0].pid == 0 &&
+          strcmp(clis[0].title, "Term \xE2\x80\x94 \xF0\x9F\x92\xBB") == 0 &&
+          !clis[0].is_focused && clis[0].is_visible && clis[0].tag_count == 0 &&
+          clis[0].x == -10 && clis[0].y == -20,
+          "ipc/json: single-pass client handles escaped key, unicode title, type mismatches");
+    free(clis);
+
+    /* 3. Nesting depth limit (JS_MAX_DEPTH = 64).
+     * For top-level key lookup (base_depth = 1), max_sp = 63:
+     * 63 nested '[' succeeds and reaches "layout"; 64 nested '[' bails cleanly. */
+    {
+        char deep[512];
+        size_t pos;
+
+        /* Depth 63 -> within limit, succeeds. */
+        pos = (size_t)snprintf(deep, sizeof(deep), "{\"skip\":");
+        for (int i = 0; i < 63; i++) deep[pos++] = '[';
+        for (int i = 0; i < 63; i++) deep[pos++] = ']';
+        snprintf(deep + pos, sizeof(deep) - pos, ",\"layout\":\"US\"}");
+        CHECK(ipc_parse_keyboardlayout(deep, kb, sizeof(kb)) &&
+              strcmp(kb, "US") == 0,
+              "ipc/json: nesting depth 63 (at JS_MAX_DEPTH-1) succeeds");
+
+        /* Depth 64 -> exceeds limit, bails cleanly to false. */
+        pos = (size_t)snprintf(deep, sizeof(deep), "{\"skip\":");
+        for (int i = 0; i < 64; i++) deep[pos++] = '[';
+        for (int i = 0; i < 64; i++) deep[pos++] = ']';
+        snprintf(deep + pos, sizeof(deep) - pos, ",\"layout\":\"US\"}");
+        CHECK(!ipc_parse_keyboardlayout(deep, kb, sizeof(kb)),
+              "ipc/json: nesting depth 64 hits JS_MAX_DEPTH cap and bails cleanly");
+
+        /* Mismatched brackets inside skipped value also bail cleanly. */
+        CHECK(!ipc_parse_keyboardlayout("{\"skip\":[}],\"layout\":\"US\"}", kb, sizeof(kb)),
+              "ipc/json: mismatched brackets in skipped value bail cleanly");
+
+        /* Deeply nested client unknown field (depth 150) never overflows stack. */
+        char big_deep[600];
+        pos = (size_t)snprintf(big_deep, sizeof(big_deep), "{\"clients\":[{\"x\":1,\"deep\":");
+        for (int i = 0; i < 150; i++) big_deep[pos++] = '{';
+        for (int i = 0; i < 150; i++) big_deep[pos++] = '}';
+        snprintf(big_deep + pos, sizeof(big_deep) - pos, ",\"id\":99}]}");
+        IpcClient *dc = NULL;
+        int dn = 0, dcap = 0;
+        bool dok = ipc_parse_clients(big_deep, &dc, &dn, &dcap);
+        CHECK(dok && dn == 1 && dc[0].x == 1 && dc[0].id == 0,
+              "ipc/json: 150-deep unknown object aborts safely before trailing fields");
+        free(dc);
+    }
+
+    /* 4. Non-blocking IpcWatch streaming, >64 KiB buffer shrink, and
+     * re-entrant ipc_watch_free() inside callback. */
+    SavedEnv old_sig = env_save("MANGO_INSTANCE_SIGNATURE");
+    char sock_dir_tmpl[] = "/tmp/mbar-ipc-XXXXXX";
+    char *sock_dir = mkdtemp(sock_dir_tmpl);
+    CHECK(sock_dir != NULL, "ipc/watch: create temp socket dir");
+    if (sock_dir) {
+        char sock_path[96];
+        snprintf(sock_path, sizeof(sock_path), "%s/m.sock", sock_dir);
+
+        int sfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
+        bool bound = (sfd >= 0 &&
+                      bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
+                      listen(sfd, 4) == 0);
+        CHECK(bound, "ipc/watch: listening AF_UNIX test socket ready");
+        if (bound) {
+            setenv("MANGO_INSTANCE_SIGNATURE", sock_path, 1);
+            IpcWatch *w = ipc_watch_new("watch all-clients");
+            CHECK(w != NULL && ipc_watch_fd(w) >= 0,
+                  "ipc/watch: ipc_watch_new connects and exposes valid fd");
+            int cfd = accept(sfd, NULL, NULL);
+            CHECK(cfd >= 0, "ipc/watch: server accepted watch client");
+            if (w && cfd >= 0) {
+                int fl = fcntl(cfd, F_GETFL, 0);
+                if (fl >= 0) fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+
+                char sub_cmd[64] = {0};
+                ssize_t sn = recv(cfd, sub_cmd, sizeof(sub_cmd) - 1, 0);
+                CHECK(sn > 0 && strcmp(sub_cmd, "watch all-clients\n") == 0,
+                      "ipc/watch: sent stream command '%s'", sub_cmd);
+
+                WatchTestCtx ctx = {0};
+                /* Fragmented JSON + braces inside strings + stray garbage. */
+                const char *part1 = "xx{\"a\":\"}{\",";
+                const char *part2 = "\"b\":1}\n{\"c\":[1,2]}\n";
+                CHECK(write_all_nonblock_drain(cfd, part1, strlen(part1), w, &ctx) &&
+                      ctx.count == 0,
+                      "ipc/watch: incomplete fragment queues without firing cb");
+                CHECK(write_all_nonblock_drain(cfd, part2, strlen(part2), w, &ctx) &&
+                      ctx.count == 2 &&
+                      strcmp(ctx.last_head, "{\"c\":[1,2]}") == 0,
+                      "ipc/watch: fragmented + burst JSON delivers both objects (count=%d)",
+                      ctx.count);
+
+                /* Oversized ~96 KiB JSON payload (> 64 KiB WATCH_BUF_SHRINK_CAP):
+                 * grows watch buffer, delivers full message, then shrinks on drain. */
+                size_t pad_len = 96 * 1024;
+                size_t big_cap = pad_len + 64;
+                char *big_msg = malloc(big_cap);
+                CHECK(big_msg != NULL, "ipc/watch: allocate 96 KiB test payload");
+                if (big_msg) {
+                    size_t off = (size_t)snprintf(big_msg, big_cap, "{\"pad\":\"");
+                    memset(big_msg + off, 'A', pad_len);
+                    off += pad_len;
+                    off += (size_t)snprintf(big_msg + off, big_cap - off, "\",\"tail\":42}\n");
+
+                    ctx.count = 0;
+                    bool ok_big = write_all_nonblock_drain(cfd, big_msg, off, w, &ctx);
+                    CHECK(ok_big && ctx.count == 1 &&
+                          ctx.last_len == off - 1 &&
+                          strncmp(ctx.last_head, "{\"pad\":\"AAAA", 12) == 0 &&
+                          strcmp(ctx.last_tail + strlen(ctx.last_tail) - 12, "\",\"tail\":42}") == 0,
+                          "ipc/watch: 96 KiB payload delivered intact (count=%d len=%zu)",
+                          ctx.count, ctx.last_len);
+                    free(big_msg);
+                }
+
+                /* Small message after buffer shrink still works cleanly. */
+                const char *after = "{\"after_shrink\":true}\n";
+                ctx.count = 0;
+                CHECK(write_all_nonblock_drain(cfd, after, strlen(after), w, &ctx) &&
+                      ctx.count == 1 &&
+                      strcmp(ctx.last_head, "{\"after_shrink\":true}") == 0,
+                      "ipc/watch: post-shrink delivery works cleanly");
+
+                /* Server EOF -> ipc_watch_drain returns false. */
+                close(cfd);
+                cfd = -1;
+                CHECK(!ipc_watch_drain(w, watch_test_cb, &ctx),
+                      "ipc/watch: server close makes ipc_watch_drain return false");
+            }
+            if (cfd >= 0) close(cfd);
+            ipc_watch_free(w);
+
+            /* Re-entrant ipc_watch_free() inside callback with 2 queued objects. */
+            IpcWatch *w2 = ipc_watch_new("watch keyboardlayout");
+            int cfd2 = accept(sfd, NULL, NULL);
+            if (w2 && cfd2 >= 0) {
+                const char *pair = "{\"first\":1}{\"second\":2}\n";
+                ssize_t wn = send(cfd2, pair, strlen(pair), MSG_NOSIGNAL);
+                WatchTestCtx ctx2 = { .free_on_cb = w2 };
+                bool alive = ipc_watch_drain(w2, watch_test_cb, &ctx2);
+                CHECK(wn == (ssize_t)strlen(pair) && !alive &&
+                      ctx2.count == 1 && strcmp(ctx2.last_head, "{\"first\":1}") == 0,
+                      "ipc/watch: re-entrant ipc_watch_free stops safely after 1st cb (count=%d)",
+                      ctx2.count);
+                /* w2 was freed by ipc_watch_drain via pending_free. */
+                w2 = NULL;
+            }
+            if (cfd2 >= 0) close(cfd2);
+            if (w2) ipc_watch_free(w2);
+        }
+        if (sfd >= 0) close(sfd);
+        unlink(sock_path);
+        rmdir(sock_dir);
+    }
+    env_restore(&old_sig);
+}
+
+/* ------------------------------------------------------------------ */
+/* Wave 1: icon_clear_cache, negative cache, desktop_cache & LRU      */
+/* ------------------------------------------------------------------ */
+
+static void test_icon_cache_and_desktop(void) {
+    SavedEnv old_home = env_save("HOME");
+    SavedEnv old_xdg_cfg = env_save("XDG_CONFIG_HOME");
+    SavedEnv old_xdg_data_home = env_save("XDG_DATA_HOME");
+    SavedEnv old_xdg_data_dirs = env_save("XDG_DATA_DIRS");
+
+    char dir_tmpl[] = "/tmp/mbar-icon-test-XXXXXX";
+    char *dir = mkdtemp(dir_tmpl);
+    CHECK(dir != NULL, "icon/cache: create temp test dir");
+    if (!dir) return;
+
+    char cfg_dir[128], gtk4_dir[128], apps_dir[128], named_dir[128];
+    char icons_dir[128], child_dir[128], parent_dir[128], parent_48[128], parent_apps[128];
+    char links_dir[128];
+    snprintf(cfg_dir, sizeof(cfg_dir), "%s/cfg", dir);
+    snprintf(gtk4_dir, sizeof(gtk4_dir), "%s/cfg/gtk-4.0", dir);
+    snprintf(apps_dir, sizeof(apps_dir), "%s/applications", dir);
+    snprintf(named_dir, sizeof(named_dir), "%s/named", dir);
+    snprintf(icons_dir, sizeof(icons_dir), "%s/icons", dir);
+    snprintf(child_dir, sizeof(child_dir), "%s/icons/mbar-child-theme", dir);
+    snprintf(parent_dir, sizeof(parent_dir), "%s/icons/mbar-parent-theme", dir);
+    snprintf(parent_48, sizeof(parent_48), "%s/icons/mbar-parent-theme/48x48", dir);
+    snprintf(parent_apps, sizeof(parent_apps), "%s/icons/mbar-parent-theme/48x48/apps", dir);
+    snprintf(links_dir, sizeof(links_dir), "%s/links", dir);
+
+    mkdir(cfg_dir, 0700);
+    mkdir(gtk4_dir, 0700);
+    mkdir(apps_dir, 0700);
+    mkdir(named_dir, 0700);
+    mkdir(icons_dir, 0700);
+    mkdir(child_dir, 0700);
+    mkdir(parent_dir, 0700);
+    mkdir(parent_48, 0700);
+    mkdir(parent_apps, 0700);
+    mkdir(links_dir, 0700);
+
+    setenv("HOME", dir, 1);
+    setenv("XDG_CONFIG_HOME", cfg_dir, 1);
+    setenv("XDG_DATA_HOME", dir, 1);
+    setenv("XDG_DATA_DIRS", dir, 1);
+
+    char red_png[128], blue_png[128], green_png[128], mono_png[128];
+    char late_png[128], late2_png[128], evict_png[128];
+    char desktop_path[160], title_desktop_path[160], late_desktop_path[160];
+    char settings_ini[160], index_theme[160], inherited_png[192];
+    snprintf(red_png, sizeof(red_png), "%s/red.png", dir);
+    snprintf(blue_png, sizeof(blue_png), "%s/blue.png", dir);
+    snprintf(green_png, sizeof(green_png), "%s/green.png", dir);
+    snprintf(mono_png, sizeof(mono_png), "%s/named/my-mono.png", dir);
+    snprintf(late_png, sizeof(late_png), "%s/late.png", dir);
+    snprintf(late2_png, sizeof(late2_png), "%s/late2.png", dir);
+    snprintf(evict_png, sizeof(evict_png), "%s/evict.png", dir);
+    snprintf(desktop_path, sizeof(desktop_path), "%s/applications/myapp.desktop", dir);
+    snprintf(title_desktop_path, sizeof(title_desktop_path), "%s/applications/titleonly.desktop", dir);
+    snprintf(late_desktop_path, sizeof(late_desktop_path), "%s/applications/lateapp.desktop", dir);
+    snprintf(settings_ini, sizeof(settings_ini), "%s/cfg/gtk-4.0/settings.ini", dir);
+    snprintf(index_theme, sizeof(index_theme), "%s/icons/mbar-child-theme/index.theme", dir);
+    snprintf(inherited_png, sizeof(inherited_png),
+             "%s/icons/mbar-parent-theme/48x48/apps/mbar-inherited-test.png", dir);
+
+    bool pngs_ok = write_solid_png(red_png, 1.0, 0.0, 0.0, 1.0, 16, 16) &&
+                   write_solid_png(blue_png, 0.0, 0.0, 1.0, 1.0, 16, 16) &&
+                   write_solid_png(green_png, 0.0, 1.0, 0.0, 1.0, 16, 16) &&
+                   write_solid_png(mono_png, 1.0, 1.0, 1.0, 1.0, 16, 16) &&
+                   write_solid_png(inherited_png, 0.0, 1.0, 0.0, 1.0, 48, 48);
+    CHECK(pngs_ok, "icon/cache: created solid test PNG fixtures");
+
+    /* 1. icon_clear_cache() resets cache count and is idempotent. */
+    icon_clear_cache();
+    CHECK(icon_cache_count() == 0, "icon/cache: icon_clear_cache empties cache");
+    icon_clear_cache();
+    CHECK(icon_cache_count() == 0, "icon/cache: icon_clear_cache is idempotent");
+
+    /* 2. Negative caching: miss is cached per (name, size), does not displace
+     * real icons, and is cleared by icon_clear_cache(). */
+    cairo_surface_t *s_red = icon_lookup(red_png, 16);
+    CHECK(s_red != NULL && icon_cache_count() == 1 && icon_available(red_png, 16),
+          "icon/cache: absolute PNG loads into pos_cache (count=%d)", icon_cache_count());
+
+    CHECK(icon_lookup(late_png, 16) == NULL && !icon_available(late_png, 16),
+          "icon/neg: missing file returns NULL and populates neg_cache");
+    CHECK(write_solid_png(late_png, 1.0, 0.0, 0.0, 1.0, 16, 16),
+          "icon/neg: create late.png after miss");
+    CHECK(icon_lookup(late_png, 16) == NULL,
+          "icon/neg: cached miss returns NULL without re-statting disk");
+    CHECK(icon_lookup(late_png, 24) != NULL,
+          "icon/neg: different size (24) bypasses size-16 negative entry");
+
+    icon_clear_cache();
+    CHECK(icon_cache_count() == 0, "icon/neg: icon_clear_cache resets count to 0");
+    CHECK(icon_lookup(late_png, 16) != NULL && icon_cache_count() == 1,
+          "icon/neg: after icon_clear_cache, late.png at size 16 now loads");
+
+    /* 3. icon_set_path() evicts named:* entries & clears neg_cache while
+     * preserving non-named pos_cache entries. */
+    icon_clear_cache();
+    icon_set_path("icons");
+    cairo_surface_t *kept = icon_lookup(red_png, 16);
+    cairo_surface_t *named_old = icon_named("caffeine", 16);
+    CHECK(kept != NULL && named_old != NULL && icon_cache_count() == 2,
+          "icon/reload: pos_cache holds both theme and named icons (count=%d)",
+          icon_cache_count());
+    CHECK(icon_lookup(late2_png, 16) == NULL,
+          "icon/reload: late2.png negative-cached before creation");
+    write_solid_png(late2_png, 0.0, 0.0, 1.0, 1.0, 16, 16);
+    CHECK(icon_lookup(late2_png, 16) == NULL,
+          "icon/reload: late2.png still negative-cached");
+
+    icon_set_path(named_dir);
+    CHECK(icon_cache_count() == 1 && icon_lookup(red_png, 16) == kept,
+          "icon/reload: icon_set_path removes named:* but keeps non-named surface");
+    CHECK(icon_lookup(late2_png, 16) != NULL,
+          "icon/reload: icon_set_path clears neg_cache so late2.png now loads");
+
+    /* Test icon_draw() with monochrome tinting on named_dir/my-mono.png. */
+    CHECK(icon_named("my-mono", 16) != NULL && icon_named_is_mono("my-mono", 16),
+          "icon/draw: monochrome PNG detected as mono");
+    {
+        cairo_surface_t *dst = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 16, 16);
+        cairo_t *cr = cairo_create(dst);
+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0);
+        cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+        bool drew = icon_draw(cr, "my-mono", 16, 0, 0, "#00ff00");
+        cairo_destroy(cr);
+        unsigned int px = pixel_at(dst, 8, 8);
+        CHECK(drew && ((px >> 24) == 255) && (((px >> 8) & 0xffu) == 255) &&
+              (((px >> 16) & 0xffu) == 0),
+              "icon/draw: monochrome icon tinted with #00ff00 (px=0x%08x)", px);
+        cairo_surface_destroy(dst);
+    }
+
+    /* 4. Negative cache 256-slot LRU eviction & isolation from pos_cache. */
+    icon_clear_cache();
+    cairo_surface_t *anchor = icon_lookup(red_png, 16);
+    CHECK(icon_lookup(evict_png, 16) == NULL,
+          "icon/neg-lru: evict.png negative-cached at MRU");
+    write_solid_png(evict_png, 0.0, 1.0, 0.0, 1.0, 16, 16);
+    CHECK(icon_lookup(evict_png, 16) == NULL,
+          "icon/neg-lru: evict.png still blocked by neg_cache");
+
+    bool all_neg_null = true;
+    for (int i = 0; i < 260; i++) {
+        char missing[64];
+        snprintf(missing, sizeof(missing), "/tmp/mbar-no-such-neg-lru-%d.png", i);
+        if (icon_lookup(missing, 16) != NULL) {
+            all_neg_null = false;
+            break;
+        }
+    }
+    CHECK(all_neg_null && icon_cache_count() == 1 &&
+          icon_lookup(red_png, 16) == anchor,
+          "icon/neg-lru: 260 negative lookups never displace pos_cache anchor");
+    CHECK(icon_lookup(evict_png, 16) != NULL,
+          "icon/neg-lru: >256 misses evicted oldest neg_cache entry so evict.png loads");
+
+    /* 5. desktop_cache appid keying, case-insensitivity, title-only fallback,
+     * and 256-slot desktop_cache LRU eviction. */
+    icon_clear_cache();
+    char dtxt[512];
+    snprintf(dtxt, sizeof(dtxt),
+             "[Desktop Entry]\nName=My Test App\nStartupWMClass=mbar-test-wmclass\nIcon=%s\n",
+             red_png);
+    write_text_file(desktop_path, dtxt);
+    snprintf(dtxt, sizeof(dtxt),
+             "[Desktop Entry]\nName=UniqueTitleOnlyApp\nIcon=%s\n",
+             green_png);
+    write_text_file(title_desktop_path, dtxt);
+
+    cairo_surface_t *app1 = icon_lookup_app("mbar-test-wmclass", "Tab 1 - Docs", 16, NULL);
+    CHECK(app1 != NULL && surface_w(app1) == 16 &&
+          ((pixel_at(app1, 8, 8) >> 16) & 0xffu) > 200,
+          "icon/desktop: resolves StartupWMClass desktop Icon= (red)");
+    int count_after_first = icon_cache_count();
+
+    /* 50 dynamic window titles for the same appid share the exact same
+     * cached surface pointer and do NOT churn pos_cache. */
+    bool same_ptr = true;
+    for (int i = 0; i < 50; i++) {
+        char title[64];
+        snprintf(title, sizeof(title), "Dynamic Tab #%d — Browser", i);
+        if (icon_lookup_app("mbar-test-wmclass", title, 16, NULL) != app1) {
+            same_ptr = false;
+            break;
+        }
+    }
+    CHECK(same_ptr && icon_cache_count() == count_after_first,
+          "icon/desktop: 50 dynamic titles reuse appid cache entry without churn (count=%d)",
+          icon_cache_count());
+
+    /* Edit .desktop to blue.png on disk: requesting a DIFFERENT size (24) or
+     * UPPERCASE appid misses pos_cache but HITS desktop_cache (still red!). */
+    snprintf(dtxt, sizeof(dtxt),
+             "[Desktop Entry]\nName=My Test App\nStartupWMClass=mbar-test-wmclass\nIcon=%s\n",
+             blue_png);
+    write_text_file(desktop_path, dtxt);
+
+    cairo_surface_t *app24 = icon_lookup_app("mbar-test-wmclass", "Totally Other Title", 24, NULL);
+    CHECK(app24 != NULL && surface_w(app24) == 24 &&
+          ((pixel_at(app24, 12, 12) >> 16) & 0xffu) > 200,
+          "icon/desktop: desktop_cache hit by appid alone ignores changed title & file");
+
+    cairo_surface_t *app_uc = icon_lookup_app("MBAR-TEST-WMCLASS", "Upper Title", 16, NULL);
+    CHECK(app_uc != NULL && ((pixel_at(app_uc, 8, 8) >> 16) & 0xffu) > 200,
+          "icon/desktop: desktop_cache appid key is case-insensitive");
+
+    /* icon_clear_cache() flushes desktop_cache so the edited blue.png is read. */
+    icon_clear_cache();
+    cairo_surface_t *app_blue = icon_lookup_app("mbar-test-wmclass", "After Clear", 16, NULL);
+    CHECK(app_blue != NULL && (pixel_at(app_blue, 8, 8) & 0xffu) > 200,
+          "icon/desktop: icon_clear_cache flushes desktop_cache (now blue)");
+
+    /* Empty appid falls back to matching by title. */
+    cairo_surface_t *app_title = icon_lookup_app("", "UniqueTitleOnlyApp", 16, NULL);
+    CHECK(app_title != NULL && ((pixel_at(app_title, 8, 8) >> 8) & 0xffu) > 200,
+          "icon/desktop: empty appid falls back to title match (green)");
+
+    /* desktop_cache negative entry (found=false) prevents repeated dir scans
+     * until icon_clear_cache() flushes it. */
+    cairo_surface_t *late_miss =
+        icon_lookup_app("mbar-late-desktop-app", "Late", 16, "my-mono");
+    CHECK(late_miss != NULL && ((pixel_at(late_miss, 8, 8) >> 16) & 0xffu) > 200,
+          "icon/desktop: unmapped appid falls back to white my-mono and caches miss");
+    snprintf(dtxt, sizeof(dtxt),
+             "[Desktop Entry]\nName=Late App\nStartupWMClass=mbar-late-desktop-app\nIcon=%s\n",
+             green_png);
+    write_text_file(late_desktop_path, dtxt);
+    cairo_surface_t *late_still =
+        icon_lookup_app("mbar-late-desktop-app", "Late", 24, "my-mono");
+    CHECK(late_still != NULL && ((pixel_at(late_still, 12, 12) >> 16) & 0xffu) > 200,
+          "icon/desktop: negative desktop_cache hit skips rescan on different size");
+    icon_clear_cache();
+    cairo_surface_t *late_hit =
+        icon_lookup_app("mbar-late-desktop-app", "Late", 24, "my-mono");
+    CHECK(late_hit != NULL && ((pixel_at(late_hit, 12, 12) >> 16) & 0xffu) == 0 &&
+          ((pixel_at(late_hit, 12, 12) >> 8) & 0xffu) > 200,
+          "icon/desktop: after icon_clear_cache, lateapp.desktop resolves green");
+    /* Re-populate mbar-test-wmclass as blue before LRU eviction test. */
+    (void)icon_lookup_app("mbar-test-wmclass", "Pre-Evict", 16, NULL);
+
+    /* desktop_cache 256-slot LRU eviction: edit myapp.desktop back to red.png,
+     * push 260 distinct appids through desktop_icon(), then verify the evicted
+     * appid re-reads myapp.desktop and returns red instead of cached blue. */
+    snprintf(dtxt, sizeof(dtxt),
+             "[Desktop Entry]\nName=My Test App\nStartupWMClass=mbar-test-wmclass\nIcon=%s\n",
+             red_png);
+    write_text_file(desktop_path, dtxt);
+    for (int i = 0; i < 260; i++) {
+        char aid[64];
+        snprintf(aid, sizeof(aid), "mbar-desktop-lru-evict-%d", i);
+        (void)icon_lookup_app(aid, "", 16, NULL);
+    }
+    cairo_surface_t *app_evicted = icon_lookup_app("mbar-test-wmclass", "Re-scan", 20, NULL);
+    CHECK(app_evicted != NULL && ((pixel_at(app_evicted, 10, 10) >> 16) & 0xffu) > 200,
+          "icon/desktop: >256 appids evict LRU desktop_cache entry (re-reads red)");
+
+    /* 6. pos_cache 256-slot LRU cap & MRU touch preservation. */
+    icon_clear_cache();
+    char link_paths[260][128];
+    bool links_ok = true;
+    for (int i = 0; i < 260; i++) {
+        snprintf(link_paths[i], sizeof(link_paths[i]), "%s/links/l%d.png", dir, i);
+        if (symlink(red_png, link_paths[i]) != 0) {
+            links_ok = false;
+            break;
+        }
+    }
+    CHECK(links_ok, "icon/pos-lru: created 260 test symlinks");
+    if (links_ok) {
+        cairo_surface_t *s0 = icon_lookup(link_paths[0], 8);
+        cairo_surface_t *s1 = icon_lookup(link_paths[1], 8);
+        bool fill_ok = (s0 != NULL && s1 != NULL);
+        for (int i = 2; i < 256 && fill_ok; i++) {
+            if (!icon_lookup(link_paths[i], 8)) fill_ok = false;
+        }
+        /* Touch entry 0 so entry 1 becomes the LRU tail, then insert 4 more. */
+        bool touch_ok = (icon_lookup(link_paths[0], 8) == s0);
+        for (int i = 256; i < 260 && fill_ok; i++) {
+            if (!icon_lookup(link_paths[i], 8)) fill_ok = false;
+        }
+        CHECK(fill_ok && touch_ok && icon_cache_count() == 256,
+              "icon/pos-lru: cache caps at 256 entries after 260 inserts (count=%d)",
+              icon_cache_count());
+        CHECK(icon_lookup(link_paths[0], 8) == s0,
+              "icon/pos-lru: touched MRU entry #0 survived eviction");
+    }
+
+    /* 7. GTK icon theme Inherits= chain resolution in temp XDG dirs. */
+    write_text_file(settings_ini,
+                    "[Settings]\ngtk-icon-theme-name=mbar-child-theme\n");
+    write_text_file(index_theme,
+                    "[Icon Theme]\nName=Child\nInherits=mbar-parent-theme\n");
+    icon_clear_cache();
+    cairo_surface_t *inh = icon_lookup("mbar-inherited-test", 24);
+    CHECK(inh != NULL && surface_w(inh) == 24 && surface_h(inh) == 24,
+          "icon/theme: GTK settings.ini + index.theme Inherits= resolves parent icon");
+
+    /* Cleanup temp files, restore env and default icon path. */
+    icon_clear_cache();
+    for (int i = 0; i < 260; i++) unlink(link_paths[i]);
+    unlink(red_png);
+    unlink(blue_png);
+    unlink(green_png);
+    unlink(mono_png);
+    unlink(late_png);
+    unlink(late2_png);
+    unlink(evict_png);
+    unlink(desktop_path);
+    unlink(title_desktop_path);
+    unlink(late_desktop_path);
+    unlink(settings_ini);
+    unlink(index_theme);
+    unlink(inherited_png);
+    rmdir(links_dir);
+    rmdir(parent_apps);
+    rmdir(parent_48);
+    rmdir(parent_dir);
+    rmdir(child_dir);
+    rmdir(icons_dir);
+    rmdir(named_dir);
+    rmdir(apps_dir);
+    rmdir(gtk4_dir);
+    rmdir(cfg_dir);
+    rmdir(dir);
+
+    env_restore(&old_home);
+    env_restore(&old_xdg_cfg);
+    env_restore(&old_xdg_data_home);
+    env_restore(&old_xdg_data_dirs);
+    icon_clear_cache();
+    icon_set_path("icons");
+}
+
+/* ------------------------------------------------------------------ */
+/* Wave 4: Keyboard strcasecmp / strcasestr matching & edge cases     */
+/* ------------------------------------------------------------------ */
+
+static void test_keyboard_case_matching(void) {
+    KeyboardLayoutEntry list[KEYBOARD_MAX_LAYOUTS];
+
+    /* Mixed/upper-case codes in layout list match case-insensitively. */
+    int n = kb_parse_layout_list("US,GB,Ru,De,Br", NULL, list, KEYBOARD_MAX_LAYOUTS);
+    CHECK(n == 5, "keyboard/case: parsed 5 mixed-case layout codes");
+    CHECK(kb_match_layout_index("us", list, n) == 0 &&
+          kb_match_layout_index("RU", list, n) == 2 &&
+          kb_match_layout_index("de", list, n) == 3,
+          "keyboard/case: direct code matching is case-insensitive");
+    CHECK(kb_match_layout_index("english (us)", list, n) == 0 &&
+          kb_match_layout_index("ENGLISH (US)", list, n) == 0 &&
+          kb_match_layout_index("english (uk)", list, n) == 1 &&
+          kb_match_layout_index("RUSSIAN (PHONETIC)", list, n) == 2 &&
+          kb_match_layout_index("german (no dead keys)", list, n) == 3 &&
+          kb_match_layout_index("portuguese (brazil)", list, n) == 4,
+          "keyboard/case: XKB display hints match via strcasestr regardless of case");
+
+    /* Special US/GB/American fallback rules via strcasecmp/strcasestr. */
+    CHECK(kb_match_layout_index("English (intl., US)", list, n) == 0 &&
+          kb_match_layout_index("american standard", list, n) == 0 &&
+          kb_match_layout_index("AMERICAN", list, n) == 0 &&
+          kb_match_layout_index("ENGLISH (extended, UK)", list, n) == 1,
+          "keyboard/case: US/American/UK compound strcasestr rules match");
+
+    /* False-positive guard: "Australia" contains "us" but must not match "US". */
+    CHECK(kb_match_layout_index("Australia", list, n) == -1 &&
+          kb_match_layout_index("Russian", list, n) == 2,
+          "keyboard/case: substring 'us' in Australia/Russian does not false-match US");
+
+    /* Priority: exact label (case-insensitive) > base+variant > plain base > any base. */
+    n = kb_parse_layout_list("US,US,US", ",colemak,DVORAK", list, KEYBOARD_MAX_LAYOUTS);
+    CHECK(kb_match_layout_index("us (dvorak)", list, n) == 2,
+          "keyboard/case: priority 1 exact label match ignores case");
+    CHECK(kb_match_layout_index("ENGLISH (US, COLEMAK)", list, n) == 1,
+          "keyboard/case: priority 2 base+variant matches via strcasestr");
+    CHECK(kb_match_layout_index("english (us)", list, n) == 0,
+          "keyboard/case: priority 3 plain base preferred over variant entries");
+
+    /* Priority 4: when only a variant entry exists, base name still matches it. */
+    n = kb_parse_layout_list("us,ru", "dvorak,", list, KEYBOARD_MAX_LAYOUTS);
+    CHECK(kb_match_layout_index("English (US)", list, n) == 0,
+          "keyboard/case: priority 4 falls back to variant entry when no plain base");
+
+    /* Degenerate inputs return -1 cleanly. */
+    CHECK(kb_match_layout_index(NULL, list, n) == -1 &&
+          kb_match_layout_index("", list, n) == -1 &&
+          kb_match_layout_index("English (US)", NULL, n) == -1 &&
+          kb_match_layout_index("English (US)", list, 0) == -1,
+          "keyboard/case: NULL/empty/zero-count inputs return -1");
+
+    /* CSV parsing edge cases: quotes, empty slots, max_out cap. */
+    n = kb_parse_layout_list(" \"us\" , , 'de' , fr ", ", , nodeadkeys", list, 2);
+    CHECK(n == 2 && strcmp(list[0].label, "us") == 0 &&
+          strcmp(list[1].label, "de (nodeadkeys)") == 0,
+          "keyboard/parse: quotes, empty CSV items, and max_out cap handled");
+
+    /* Home path expansion & truncation safety. */
+    SavedEnv old_home = env_save("HOME");
+    setenv("HOME", "/tmp/kb-home-test", 1);
+    char expanded[64];
+    kb_expand_home_path("~/mango.conf", expanded, sizeof(expanded));
+    CHECK(strcmp(expanded, "/tmp/kb-home-test/mango.conf") == 0,
+          "keyboard/parse: kb_expand_home_path expands ~/path");
+    kb_expand_home_path("/etc/mango.conf", expanded, sizeof(expanded));
+    CHECK(strcmp(expanded, "/etc/mango.conf") == 0,
+          "keyboard/parse: kb_expand_home_path preserves absolute path");
+    env_restore(&old_home);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void) {
     test_parse_color();
@@ -2058,6 +3419,13 @@ int main(void) {
     test_quick_menu_config();
     test_keyboard_layouts();
     test_opacity();
+    test_theme_and_color_cache();
+    test_config_schema_and_widgets();
+    test_ipc_json_and_watch();
+    test_icon_cache_and_desktop();
+    test_keyboard_case_matching();
+
+    icon_clear_cache();
 
     printf("RESULT: %d passed, %d failed\n", n_pass, n_fail);
     return n_fail == 0 ? 0 : 1;

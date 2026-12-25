@@ -38,7 +38,7 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
   masks; capture no longer risks unreaped zombies; config validation messages
   fixed. D-Bus reply flushes no longer block the main loop, and the compact
   taskbar icon keeps its aspect ratio.
-- **Tests** — C 688, core 100, bytebuf 100, Lua 213, all passing; sanitizer
+- **Tests** — C 837, core 100, bytebuf 100, Lua 290, all passing; sanitizer
   clean.
 
 Older release notes: [GitHub Releases](https://github.com/Vanielsosu/mbar/releases).
@@ -57,8 +57,9 @@ Prebuilt packages on the [releases page](https://github.com/Vanielsosu/mbar/rele
 `mbar-0.8.4-1-x86_64.pkg.tar.zst`, `mbar_0.8.4_amd64.deb` and
 `mbar-0.8.4-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
 
-Debian / Ubuntu, Fedora, dependencies, package builds and autostart are covered
-in [Installation](docs/guide/Installation.md).
+Debian / Ubuntu, Fedora, dependencies and autostart are covered in
+[Installation](docs/guide/Installation.md); maintainer package builds live in
+[Development](docs/guide/Development.md#packaging).
 
 ## Run
 
@@ -80,15 +81,15 @@ and extraction notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 | Page | Contents |
 |---|---|
-| [Installation](docs/guide/Installation.md) | dependencies, building, packaging, autostart |
+| [Installation](docs/guide/Installation.md) | dependencies, building, CLI flags, autostart |
 | [Configuration](docs/guide/Configuration.md) | config file, example config, `[general]`, `[bar-N]`, panel menu, colours, reload, logging |
 | [Widgets](docs/guide/Widgets.md) | behaviour and interactions of every built-in widget |
 | [Widgets and options](docs/guide/Widget-Options.md) | every option of the built-in and bundled Lua widgets |
 | [Lua Widgets](docs/guide/Lua-Widgets.md) · [Custom IPC (Lua)](docs/guide/Custom-IPC-Lua.md) | module contract, `panel`/`mbar` API, drop-downs, state bus, custom-IPC Lua widget examples |
-| [Toasts](docs/guide/Toasts.md) · [Notifications](docs/guide/Notifications.md) | popups, server, history, notification centre |
+| [Notifications](docs/guide/Notifications.md) · [Toasts](docs/guide/Toasts.md) | notification server, history, centre, popup toasts |
 | [Tray](docs/guide/Tray.md) · [Wallpaper](docs/guide/Wallpaper.md) | SNI host, wallpaper engine |
-| [Backends](docs/guide/Backends.md) · [Architecture](docs/ARCHITECTURE.md) | backend seam and internal design |
-| [Troubleshooting](docs/guide/Troubleshooting.md) · [Development](docs/guide/Development.md) | common issues, tests, packaging |
+| [Backends](docs/guide/Backends.md) · [Troubleshooting](docs/guide/Troubleshooting.md) | backend seam, common issues, debug logging |
+| [Development](docs/guide/Development.md) · [Architecture](docs/ARCHITECTURE.md) | tests, packaging, internal design |
 | [Credits](docs/guide/Credits.md) | third-party code, dependencies and licenses |
 
 ## License

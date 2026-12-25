@@ -56,19 +56,32 @@ a compact menu with the app icon, title and a hint is shown. Icons resolve via
 `icon_lookup_app()`: icon-theme names from the app id and title, then a matching
 `.desktop` entry (`StartupWMClass`, file name, `Name`, `Exec`), then Steam
 library artwork for `steam_app_<id>` windows or installed `appmanifest`
-matches, and finally the `icon` fallback file (default `app`).
+matches, and finally the `icon` fallback file. See
+[Widget-Options](Widget-Options.md#taskbar).
+
+## tray
+
+StatusNotifierItem host — see [Tray](Tray.md) for watcher/observer behaviour,
+menus and troubleshooting, and [Widget-Options](Widget-Options.md#tray) for the
+widget options. The item under the pointer is highlighted.
+`com.canonical.dbusmenu` takes priority over native `ContextMenu`: when an item
+exposes a dbusmenu (Steam, EasyEffects, Discord, …), both left and right clicks
+open its menu as a bar drop-down; otherwise left click calls `Activate` and
+right click calls `ContextMenu` (when supported).
 
 ## clock
 
 Shows the current time and opens a month calendar on click; click again to
 close. In the calendar `<` / `>` switch months, and `monday_first` changes the
-first column. The widget re-ticks exactly on each wall-clock minute boundary,
-so it never drifts behind the system clock.
+first column. The widget re-ticks on each wall-clock minute boundary by default
+(or every second when `format` contains `%S`, `%T` or `%X`), so it never drifts
+behind the system clock. See [Widget-Options](Widget-Options.md#clock).
 
 ## date
 
-The same widget implementation rendered with a date format and ticking at
-midnight. It opens the same month calendar as the clock; see
+The same widget implementation rendered with a date format, ticking at midnight
+by default — or every second when `format` contains `%S`, `%T` or `%X`. It opens
+the same month calendar as the clock; see
 [Widget-Options](Widget-Options.md#date) for its options.
 
 ## keyboard
@@ -84,45 +97,40 @@ handled natively by MangoWM); scrolling down targets the previous layout using
 MangoWM's 1-based index (`switch_keyboard_layout,<1..N>`). Middle or right click
 opens a drop-down listing the known layouts with the active one marked; click a
 row to select it directly (`switch_keyboard_layout,<1..N>`). The layout list
-comes from `[widget.keyboard] layouts` (comma-separated, e.g. `"us,ru"`) or,
-when empty, is read from MangoWM's config: the last `xkb_rules_layout` /
-`xkb_rules_variant` pair in `mango_config` (default
-`$XDG_CONFIG_HOME/mango/config.conf`, else `~/.config/mango/config.conf`),
-following `source` and `source_optional` includes (including globs). If neither
-yields a list, the drop-down shows a single "Next layout" entry. Up to 16
-layouts are supported; see [Widget-Options](Widget-Options.md#keyboard).
+comes from `[widget.keyboard] layouts` or, when empty, is read from MangoWM's
+config (`mango_config`, following `source` and `source_optional` includes and
+globs). If neither yields a list, the drop-down shows a single "Next layout"
+entry. Up to 16 layouts are supported; see
+[Widget-Options](Widget-Options.md#keyboard).
 
 ## caffeine
 
 Idle-inhibitor toggle using the compositor's `idle-inhibit-unstable-v1`
-protocol; it keeps the screen from blanking while active. Click toggles it, and
-the widget is highlighted while active. If the compositor does not support
-idle-inhibit the glyph is drawn muted and a warning is printed once.
+protocol; it keeps the screen from blanking while active, and its active state
+survives config reloads. Click toggles it, and the widget is highlighted while
+active. If the compositor does not support idle-inhibit the glyph is drawn muted
+and a warning is printed once. See [Widget-Options](Widget-Options.md#caffeine).
 
 ## weather
 
-Fetches JSON from a `wttr.in`-compatible endpoint in the background and hides
-itself while no data is available. `curl` is required; `interval` controls
-refresh and `unit` is only a display suffix. See
+Fetches JSON from a `wttr.in`-compatible endpoint in the background (shared
+across bars/monitors using the same URL and unit) and hides itself while no data
+is available. `curl` is required; `interval` controls refresh. When `unit`
+starts with `F` or `f`, the widget reads `temp_F` from the JSON response;
+otherwise it reads `temp_C` (falling back to the other field if absent) and
+appends the unit string. Left click triggers an immediate refresh. See
 [Widget-Options](Widget-Options.md#weather).
 
 ## sysmon
 
-Shows CPU, RAM, GPU, VRAM and temperature readings selected with `show`. Data
-comes from `/proc/stat` (total and per-core), `/proc/meminfo`, DRM sysfs
+Shows CPU, RAM, GPU, VRAM and temperature readings selected with `show`
+(sampled once per second and shared across bars/monitors). Data comes from
+`/proc/stat` (total and per-core), `/proc/meminfo`, DRM sysfs
 (`gpu_busy_percent`, VRAM used/total) and `/sys/class/hwmon/*/temp*_input` (the
-hottest sensor plus named hwmon readings). Click opens a drop-down with the CPU
-total and a per-core list; `dd_columns` controls the columns. Labels and
-colours are documented in [Widget-Options](Widget-Options.md#sysmon).
-
-## tray
-
-StatusNotifierItem host — see [Tray](Tray.md) for watcher/observer behaviour,
-menus and troubleshooting, and [Widget-Options](Widget-Options.md#tray) for the
-widget options. The item under the pointer is highlighted. Left click activates
-the item (`Activate`); right click opens its context menu — a native
-`ContextMenu` when the item implements it, otherwise a `com.canonical.dbusmenu`
-menu (Steam, EasyEffects, Discord, …) rendered as a drop-down.
+hottest sensor plus named hwmon readings). Click opens a drop-down showing total
+CPU %, per-core load bars (`dd_columns`), RAM %, GPU %, VRAM used/total GiB, max
+temperature and up to 4 named `hwmon` sensor rows. Labels and colours are
+documented in [Widget-Options](Widget-Options.md#sysmon).
 
 ## notifications
 

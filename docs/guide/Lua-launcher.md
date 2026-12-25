@@ -3,11 +3,10 @@
 Application launcher widget. Left click opens the launcher; the drop-down
 offers "All applications" plus configurable favorites.
 
-
 ## Options
 
-All options, defaults and shared host options are listed in
-[Widget-Options](Widget-Options.md#launcher).
+See [Widget-Options](Widget-Options.md#launcher) for the full list of options,
+defaults and shared host options.
 
 ## Display
 
@@ -45,6 +44,18 @@ launched with `gtk-launch <name>` (a `.desktop` file id).
 ## Event-driven updates
 
 None; polling every 1000 ms.
+
+## Example
+
+```toml
+[bar-1]
+left = ["lua:launcher", "taglist"]
+
+[widget.lua.launcher]
+show_icon = true
+launcher = "fuzzel"
+favorites = "foot, firefox, thunar"
+```
 
 ## Requirements
 

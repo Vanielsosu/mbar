@@ -82,7 +82,7 @@ $(SERVICES_LIB): $(SERVICES_OBJ)
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
 $(TESTBIN): tests/test_unit.c $(TEST_SRC)
-	$(CC) $(CFLAGS) -MMD -MP -o $@ $^ $(LIBS)
+	$(CC) $(CFLAGS) -MMD -MP -o $@ tests/test_unit.c $(TEST_SRC) $(LIBS)
 
 # Standalone checks for the core arena allocator and reactor event loop.
 $(CORETEST): tests/core_selftest.c src/core/arena.c src/core/reactor.c

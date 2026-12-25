@@ -20,7 +20,7 @@ Other distributions, building and autostart: [Installation](Installation.md).
 
 ## What it does
 
-- **Bars** — any number of `[bar-N]` panels, horizontal or vertical, each on
+- **Bars** — multiple `[bar-N]` panels (`1..64`), horizontal or vertical, each on
   one monitor or all, with autohide, hover pills, active-pill insets, edge
   borders, per-element transparency (`opacity` / `bg_opacity`) and theme-aware
   colour palettes.
@@ -49,14 +49,14 @@ Other distributions, building and autostart: [Installation](Installation.md).
 
 | Page | Contents |
 |---|---|
-| [Installation](Installation.md) | dependencies, building, packaging, autostart |
+| [Installation](Installation.md) | dependencies, building, CLI flags, autostart |
 | [Configuration](Configuration.md) | config location, example config, `[general]`, `[bar-N]`, panel menu, colours, reload, logging |
 | [Widgets](Widgets.md) | behaviour and interactions of every built-in widget |
 | [Widgets and options](Widget-Options.md) | every option of the built-in and bundled Lua widgets: defaults and ranges |
 | [Lua Widgets](Lua-Widgets.md) | module contract, `panel`/`mbar` API, drop-downs, state bus |
 | [Custom IPC (Lua)](Custom-IPC-Lua.md) | custom-IPC Lua widget examples (workspaces, taskbar, layout, keyboard, tray) |
-| [Toasts](Toasts.md) | notification popups: position, monitor, size, expiry |
 | [Notifications](Notifications.md) | notification server, history, centre |
+| [Toasts](Toasts.md) | notification popups: position, monitor, size, expiry |
 | [Tray](Tray.md) | StatusNotifierItem support and troubleshooting |
 | [Wallpaper](Wallpaper.md) | folder cycling, effects, per-monitor config |
 | [Backends](Backends.md) | `CompositorBackend` seam, MangoWM IPC backend and Wayland-standard scope |

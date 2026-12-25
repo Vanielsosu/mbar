@@ -11,11 +11,11 @@
 
 - `wayland` (client and cursor libraries), `cairo`, `pango`, `gdk-pixbuf2`,
   `dbus`, `lua`
-- optional: `curl` for the weather widget, `librsvg` for SVG icons and
-  wallpapers, `grim` for taskbar window previews, `pactl` (PulseAudio/PipeWire)
-  for the bundled Lua audio widgets, `nmcli` for the NetworkManager Lua module,
-  `playerctl` (or `gdbus`) for the MPRIS media module, `rofi` and `gtk-launch`
-  for the launcher module, `loginctl` and `systemctl` for the power module
+- optional: `curl` for the weather widget, `librsvg` for SVG icons, `grim` for
+  taskbar window previews, `pactl` (PulseAudio/PipeWire) for the bundled Lua
+  audio widgets, `nmcli` for the NetworkManager Lua module, `playerctl` (or
+  `gdbus`) for the MPRIS media module, `rofi` and `gtk-launch` for the launcher
+  module, `loginctl` and `systemctl` for the power module
 - a MangoWM session (mbar speaks MangoWM's IPC protocol)
 
 See [Credits](Credits.md) for the licenses of mbar and of everything it uses.
@@ -83,13 +83,9 @@ removes the files again.
 
 ## Building packages
 
-| Command | Result | Requirements |
-|---|---|---|
-| `make pkg` | Arch `.pkg.tar.zst` | `base-devel`, `pacman` |
-| `make deb` | Debian `.deb` | `dpkg-dev`, `debhelper` |
-| `make rpm` | RPM `.rpm` | `rpm-build` |
-| `make packages` | all three | all of the above |
-| `nfpm package -f packaging/nfpm.yaml -p deb` / `-p rpm` | `.deb` / `.rpm` | `nfpm` |
+Maintainer package build targets (`make dist`, `make pkg`, `make deb`,
+`make rpm`, `make packages`, and `nfpm`) are documented in
+[Development](Development.md#packaging).
 
 ## Configuration
 
@@ -105,8 +101,15 @@ Run it manually first:
 mbar -c ~/.config/mbar/config.toml
 ```
 
-Command line: `-c PATH` config file, `-p` validate config and exit, `-v`
-version, `-h` help.
+### Command-line options
+
+| Flag | Description |
+|---|---|
+| `-c PATH` | configuration file path (default: `$XDG_CONFIG_HOME/mbar/config.toml`, falling back to `~/.config/mbar/config.toml`) |
+| `-p` | validate the configuration and exit (`0` if valid, non-zero on errors) |
+| `--log FILE`, `--log=FILE` | append timestamped warnings, memory reports and cache stats to `FILE` (see [Configuration](Configuration.md#diagnostics-and-file-logging---log)) |
+| `-v`, `--version` | print version and exit |
+| `-h`, `--help` | print usage help and exit |
 
 ## Autostart in MangoWM
 

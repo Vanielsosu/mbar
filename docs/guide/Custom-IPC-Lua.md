@@ -93,7 +93,8 @@ function M.init(opts)
         local cmd =
             'socat -u "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" - 2>/dev/null'
         panel.watch(cmd, function(line)
-            if line:match("^workspace>>") or line:match("^createworkspace>>")
+            if line:match("^workspace>>") or line:match("^focusedmon>>")
+                or line:match("^createworkspace>>")
                 or line:match("^destroyworkspace>>") or line:match("^movewindow>>") then
                 dirty = true
             end
@@ -325,6 +326,15 @@ padding = 8
 Reads Hyprland's active `general:layout`, cycles configured layouts on left
 click or scroll, and provides a layout menu with mbar's bundled layout icons on
 right click.
+
+- Starting in **Hyprland 0.54**, `scrolling` is a built-in layout (you can add
+  it directly to `layouts = "dwindle,master,scrolling"`).
+- On **Hyprland 0.56+** (Lua config), use dot notation
+  (`hyprctl -j getoption general.layout`) and `hyprctl eval` in place of
+  `keyword`.
+- External `hyprctl keyword general:layout …` changes do not emit
+  `configreloaded>>` on `.socket2.sock`; the 5 s `M.tick_ms()` fallback picks
+  them up automatically.
 
 Save as `~/.config/mbar/widgets/ipc_layout.lua`:
 
@@ -616,6 +626,15 @@ local function sh_quote(s)
     return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
+local function parse_gvariant_str(out)
+    if not out then return nil end
+    -- GVariant wraps strings in '...' normally, or "..." when the string
+    -- contains an apostrophe.
+    local q, val = out:match("<(['\"])(.-)%1>")
+    if q then return val end
+    return out:match("'([^']+)'") or out:match('"([^"]+)"')
+end
+
 local function fetch_sni_title(bus, path)
     local out = panel.exec(
         "gdbus call --session --dest " .. sh_quote(bus)
@@ -623,7 +642,7 @@ local function fetch_sni_title(bus, path)
         .. " --method org.freedesktop.DBus.Properties.Get "
         .. "org.kde.StatusNotifierItem Title 2>/dev/null"
     )
-    local title = out and out:match("'([^']+)'")
+    local title = parse_gvariant_str(out)
     if title and title ~= "" then return title end
     local id_out = panel.exec(
         "gdbus call --session --dest " .. sh_quote(bus)
@@ -631,7 +650,8 @@ local function fetch_sni_title(bus, path)
         .. " --method org.freedesktop.DBus.Properties.Get "
         .. "org.kde.StatusNotifierItem Id 2>/dev/null"
     )
-    return (id_out and id_out:match("'([^']+)'")) or bus
+    local id = parse_gvariant_str(id_out)
+    return (id and id ~= "" and id) or bus
 end
 
 local function fetch_items(opts)
@@ -786,10 +806,10 @@ watch commands:
 
 | Feature | Hyprland | Sway | Niri | River |
 |---|---|---|---|---|
-| **Workspaces / Tags** | `hyprctl -j workspaces` / `dispatch workspace <id>` | `swaymsg -t get_workspaces` / `swaymsg workspace <name>` | `niri msg -j workspaces` / `niri msg action focus-workspace <idx>` | `river-bedload -print tags` (or `lswt`) / `riverctl set-focused-tags <mask>` |
-| **Taskbar / Windows** | `hyprctl -j clients` / `dispatch focuswindow address:<addr>` | `swaymsg -t get_tree` / `swaymsg '[con_id=<id>] focus'` | `niri msg -j windows` / `niri msg action focus-window --id <id>` | `lswt -j` / `wlrctl toplevel focus <app_id>` |
-| **Layout** | `hyprctl -j getoption general:layout` / `keyword general:layout <name>` | `swaymsg -t get_tree` / `swaymsg layout toggle split tabbed stacking` | `niri msg action switch-preset-column-width` | `riverctl send-layout-cmd rivertile "main-location <side>"` |
-| **Keyboard layout** | `hyprctl -j devices` / `switchxkblayout <dev> next` | `swaymsg -t get_inputs` / `swaymsg input type:keyboard xkb_switch_layout next` | `niri msg -j keyboard-layouts` / `niri msg action switch-layout next` | `riverctl keyboard-layout` / `wtype` or xkb group helper |
+| **Workspaces / Tags** | `hyprctl -j workspaces` / `dispatch workspace <id>` | `swaymsg -t get_workspaces` / `swaymsg workspace <name>` | `niri msg -j workspaces` / `niri msg action focus-workspace <idx>` | `river-bedload -print tags` / `riverctl set-focused-tags <mask>` |
+| **Taskbar / Windows** | `hyprctl -j clients` / `dispatch focuswindow address:<addr>` | `swaymsg -t get_tree` / `swaymsg '[con_id=<id>] focus'` | `niri msg -j windows` / `niri msg action focus-window --id <id>` | `lswt -j` / `wlrctl toplevel focus app_id:<id>` (add `title:<title>` matchspec when multiple windows share an `app_id`) |
+| **Layout** | `hyprctl -j getoption general:layout` / `keyword general:layout <name>` (0.56+: `getoption general.layout` / `eval`) | `swaymsg -t get_tree` / `swaymsg layout toggle split tabbed stacking` | `niri msg action switch-preset-column-width` | `riverctl send-layout-cmd rivertile "main-location <side>"` |
+| **Keyboard layout** | `hyprctl -j devices` / `switchxkblayout <dev> next` | `swaymsg -t get_inputs` / `swaymsg input type:keyboard xkb_switch_layout next` | `niri msg -j keyboard-layouts` / `niri msg action switch-layout next` | No built-in query IPC (`riverctl keyboard-layout <layout>` sets the XKB keymap rather than querying it; use XKB `-options "grp:..."` or reload a single layout) |
 | **Live event stream (`panel.watch`)** | `socat -u UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock -` | `swaymsg -t subscribe -m '["workspace","window","input"]'` | `niri msg -j event-stream` | `river-bedload -watch focused` (or `ristate`) |
 | **Tray** | Built-in `tray` (or `ipc_tray.lua` via `gdbus`) | Built-in `tray` (or `ipc_tray.lua`) | Built-in `tray` (or `ipc_tray.lua`) | Built-in `tray` (or `ipc_tray.lua`) |
 

@@ -2,14 +2,17 @@
 
 mbar reads a TOML file. Default location: `$XDG_CONFIG_HOME/mbar/config.toml`,
 falling back to `~/.config/mbar/config.toml`. Override with `mbar -c PATH`;
-validate without starting with `mbar -p -c PATH`. Unknown sections/keys are
-reported as warnings, and `-p` exits non-zero on invalid values.
+validate without starting with `mbar -p -c PATH`. Unknown sections and unknown
+keys in core sections (`[general]`, `[bar-N]`, `[wallpaper]`,
+`[wallpaper.<MONITOR>]`, `[notifications]`, `[toast]`, `[lua]`, `[quick_menu]`)
+are reported as warnings, whereas `[widget.<type>]` sections accept arbitrary
+key/value pairs without warning. `-p` exits non-zero on invalid values.
 
 The file has three kinds of sections:
 
 - `[general]` — global defaults (fonts, refresh interval, autohide default)
-- `[bar-N]` — one panel; `N` is any positive integer, with no fixed bar count
-  (the same bar is instantiated on every matching output)
+- `[bar-N]` — one panel; `N` is an integer in `1..64` (the same bar is
+  instantiated on every matching output)
 - `[widget.<type>]` — options for a widget type; `[lua]`, `[wallpaper]`,
   `[notifications]`, `[toast]`, `[quick_menu]` configure those subsystems
 
@@ -86,8 +89,8 @@ kill -HUP "$(pidof mbar)"
 | Key | Default | Description |
 |---|---|---|
 | `font` | `JetBrainsMono Nerd Font 12` | Pango font for text |
-| `font_icon` | `Symbols Nerd Font 12` | font for icon glyphs |
-| `refresh_interval_ms` | `1000` | fallback polling interval, used only while an mmsg watch stream (`all-monitors`, `all-clients`, `keyboardlayout`) is unavailable; with the streams open, state changes arrive as events |
+| `font_icon` | `JetBrainsMono Nerd Font 12` | font for icon glyphs (the sample [config/config.toml](../../config/config.toml) sets `Symbols Nerd Font 12`) |
+| `refresh_interval_ms` | `1000` | fallback polling interval, used only while a MangoWM IPC socket watch stream (`all-monitors`, `all-clients`, `keyboardlayout`) is unavailable; with the streams open, state changes arrive as events |
 | `autohide` | `false` | global default used by bars without their own `autohide` |
 | `hide_delay_ms` | `600` | delay before an autohide bar hides |
 | `theme` | `none` | colour palette: `none`, `auto`, `gtk` or `qt` |
@@ -96,6 +99,9 @@ kill -HUP "$(pidof mbar)"
 | `bg_opacity` | unset | global background opacity percentage (`0`..`100`); overrides main surface/pill background alpha when set, while keeping text and icons crisp |
 | `dropdown_opacity` | inherits `opacity` | global whole-element opacity for drop-down popups (`0`..`100`) |
 | `dropdown_bg_opacity` | inherits `bg_opacity` | global background opacity for drop-down popups (`0`..`100`) |
+
+Note: `[general] bars` is silently accepted and ignored — the bar list is
+derived automatically from the `[bar-N]` sections.
 
 ### Colour palettes and colours
 
@@ -193,10 +199,12 @@ the literal `name` if it contains a dot). When empty, mbar falls back to
 Monochrome files (only opaque greys/whites, such as the bundled set) are tinted
 with the widget's foreground colour; coloured files are drawn as they are. Both
 are scaled to fit the configured icon size and centred. A missing icon falls
-back to the widget's built-in glyph/behaviour. Bundled defaults: `caffeine`,
-`keyboard`, `wifi`, `ethernet`, `offline`, `bell`, `volume`, `mute`, `mic`,
-`mic_mute`, `app`, `play`, `pause`, `launcher`, `power`; they are installed to
-`/usr/share/mbar/icons/`. Copy them into your own folder to customise:
+back to the widget's built-in glyph/behaviour. Bundled defaults (23 PNGs,
+installed to `/usr/share/mbar/icons/`): `app`, `bell`, `caffeine`, `ethernet`,
+`keyboard`, `launcher`, `layout`, `layout-deck`, `layout-dwindle`,
+`layout-fair`, `layout-grid`, `layout-monocle`, `layout-scroller`,
+`layout-tile`, `mic`, `mic_mute`, `mute`, `offline`, `pause`, `play`, `power`,
+`volume`, `wifi`. Copy them into your own folder to customise:
 
 ```sh
 mkdir -p ~/.config/mbar/icons
@@ -231,8 +239,8 @@ icon_offline = "offline"
 | `center` | `[]` | widgets in the center section |
 | `right` | `[]` | widgets in the right section |
 | `background` | `"#201b14e6"` | background colour |
-| `padding` | `8` | horizontal padding of the bar |
-| `spacing` | `6` | gap between widgets |
+| `padding` | `8` | horizontal padding of the bar in pixels (0..64) |
+| `spacing` | `6` | gap between widgets in pixels (0..64) |
 | `exclusive` | `true` | reserve space (exclusive zone) so windows do not overlap the bar |
 | `autohide` | inherits `[general]` | fully hide when the pointer is away; reveals when the pointer touches the screen edge |
 | `hover` | `true` | draw a highlight pill behind the hovered interactive widget |
@@ -252,7 +260,7 @@ icon_offline = "offline"
 | `dropdown_bg_opacity` | inherits `[general]` | background opacity (`0`..`100`) for drop-downs opened from this bar |
 
 Widget list entries are widget type names: `taglist`, `taskbar`, `tray`,
-`clock`, `date`, `weather`, `sysmon`, `caffeine`, `notifications`, `keyboard`,
+`clock`, `date`, `keyboard`, `caffeine`, `weather`, `sysmon`, `notifications`,
 or `lua:<name>`. Widget options and defaults are in
 [Widget-Options](Widget-Options.md); behaviour is in [Widgets](Widgets.md).
 

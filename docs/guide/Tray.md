@@ -12,13 +12,15 @@ tray protocol used by KDE, Steam, Discord, Telegram, nm-applet, etc.
   its signals. Items registered by both name and object path are resolved
   (Steam registers a path-form `org/ayatana/NotificationItem/steam` item).
 - Item metadata (`IconName`, `IconPixmap`, `Title`) is fetched asynchronously;
-  icons come from the icon theme, with `IconPixmap` fallback. Applications
-  without any icon/title are skipped instead of showing a `?` placeholder.
-- Clicking an icon opens the application menu when the item exposes a
-  `com.canonical.dbusmenu` (`Menu` property) — Steam, EasyEffects, Discord and
-  most AppIndicator apps do. The menu is drawn as a bar drop-down with
-  separators and nested submenus. Items that expose a real SNI
-  `Activate`/`ContextMenu` method are called directly instead.
+  icons come from the icon theme, with `IconPixmap` fallback. Unresolved items
+  are skipped until their async metadata resolves; once resolved, an item
+  lacking an icon is drawn as a `#4a4a4a` rounded square with the first
+  character of its title (or `?` when the title is empty).
+- `com.canonical.dbusmenu` (`Menu` property) takes priority over native SNI
+  actions — Steam, EasyEffects, Discord and most AppIndicator apps expose it.
+  When dbusmenu is available, both left and right clicks open the menu as a bar
+  drop-down with separators and nested submenus; otherwise left click calls
+  `Activate` and right click calls `ContextMenu` (when supported).
 - If the existing watcher disappears while mbar runs in observer mode, mbar
   re-claims `org.kde.StatusNotifierWatcher` on the next dispatch (no restart
   needed), and switches back to observer mode if another watcher appears.

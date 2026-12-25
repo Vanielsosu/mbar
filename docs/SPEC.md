@@ -1,10 +1,11 @@
 # mbar 0.2 redesign specification
 
 Implementation contract for the widget/bar rewrite. Read this fully before coding.
-Repository root: current directory. Build: `make` (deps: wayland-client cairo pangocairo
-gdk-pixbuf-2.0 dbus-1, optional runtime `curl` for weather). C11, `-Wall -Wextra` must stay
-warning-free. (This document started as the 0.2 redesign plan; §11 records where the shipped
-implementation deviates from it.)
+Repository root: current directory. Build: `make` (current 0.8.4 deps — see
+§12.20: wayland-client wayland-cursor cairo pangocairo gdk-pixbuf-2.0 dbus-1
+lua5.3/lua; optional runtime `curl` for weather). C11, `-Wall -Wextra` must stay
+warning-free. (This document started as the 0.2 redesign plan; §11–§12.20 record
+how the shipped implementation evolved beyond it.)
 
 ## 1. Goals
 
@@ -1559,8 +1560,8 @@ included; tests were extended to **C 648**, core 100, bytebuf 100 and
 ### 12.20 0.8.4 — transparency controls, upright vertical bars, custom IPC Lua and review fixes
 
 Feature, hardening and performance release. All WIP changes from the 0.8.4
-cycle are included; tests pass at **C 688**, core 100, bytebuf 100
-and **Lua 213** with a warning-free build and ASan/UBSan run.
+cycle are included; tests pass at **C 837**, core 100, bytebuf 100
+and **Lua 290** with a warning-free build and ASan/UBSan run.
 
 - **Transparency controls**: new `opacity` and `bg_opacity` config keys at
   `[general]` and `[bar-N]` (inheritance through the config helpers), plus

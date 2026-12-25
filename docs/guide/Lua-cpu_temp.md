@@ -3,18 +3,18 @@
 CPU package temperature read from hwmon sysfs. The hottest `temp*_input`
 sensor is shown; no external tools are needed.
 
-
 ## Options
 
-All options, defaults and shared host options are listed in
-[Widget-Options](Widget-Options.md#cpu_temp).
+See [Widget-Options](Widget-Options.md#cpu_temp) for the full list of options,
+defaults and shared host options.
 
 ## Display
 
 `<label> <n>` in degrees Celsius, rounded to a whole number — e.g. `T 47`.
-Without `path`, every `/sys/class/hwmon/hwmon*/temp*_input` is read and the
-highest value is shown. When nothing readable is found (or `path` fails) the
-text is `<label> n/a`. Tick interval 2000 ms.
+Without `path`, the module scans `/sys/class/hwmon/hwmon0..15/temp1..8_input`
+(stopping at the first missing `hwmon<N>/name`) and shows the highest readable
+value. When nothing readable is found (or `path` fails) the text is
+`<label> n/a`. Tick interval 2000 ms.
 
 ## Interactions
 
@@ -31,7 +31,18 @@ line is `no hwmon temps found`.
 
 None; polling every 2000 ms.
 
+## Example
+
+```toml
+[bar-1]
+right = ["lua:cpu_temp", "clock"]
+
+[widget.lua.cpu_temp]
+label = "CPU"
+```
+
 ## Requirements
 
 - Linux `hwmon` sysfs (`/sys/class/hwmon/...`).
-- `ls` (used for the automatic sensor scan; the drop-down always scans hwmon).
+- No external tools are needed: sensor files are read directly via Lua's
+  `io.open()`.

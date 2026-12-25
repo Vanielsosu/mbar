@@ -3,42 +3,29 @@
 The 0.8.x architecture (Reactor, StateBus, ConfigArena, bar split, Lua host,
 static archives, `CompositorBackend` seam) is described in
 [Architecture](../ARCHITECTURE.md), with the phased change history in
-[SPEC sections 12.16–12.19](../SPEC.md).
+[SPEC sections 12.16–12.20](../SPEC.md).
 
 ## Layout
 
+High-level directory layout — see [Architecture](../ARCHITECTURE.md#source-tree)
+for the complete file-by-file tree and static-archive breakdown:
+
 | Path | Contents |
 |---|---|
-| `src/main.c` | thin CLI (`-c`, `-p`, `-v`, `--log`); creates the app |
-| `src/version.h` | `MBAR_VERSION` |
-| `src/core/app.c/.h` | `struct App`: bars/monitors/clients dynamic arrays, notification, toast, tray, wallpaper, StateBus, watcher streams, timers, signalfd; startup, SIGHUP diff-based reload, teardown |
-| `src/core/reactor.c/.h` | unified event loop: one poll, signalfd, timerfd + min-heap timers, extra pollfds, `prepare`/`after`/`cancel` hooks, `reactor_now_ms()` |
-| `src/core/arena.c/.h` | bump/arena allocator (16-byte aligned, 16 KiB blocks) |
-| `src/core/statebus.c/.h` | topic subscription registry (`monitors`, `clients`, `keyboard`, `tray`, `notify`, `theme`, `config`, `all`) and selective publish |
-| `src/core/bytebuf.c/.h` | heap-grown byte buffer (doubling from 64; used by `exec_async`) |
-| `src/core/dbus_glue.c/.h` | libdbus watch/timeout glue into the Reactor (notify and tray connections) |
-| `src/config.c/.h` | TOML-subset parser, validation, arena-backed transactional loading and `config_diff` |
-| `src/platform/backend.h` | `CompositorBackend` vtable seam and NULL-safe inline wrappers |
-| `src/platform/mango_ipc.c/.h` | MangoWM IPC transport (`mmsg` queries, dispatch, watch streams), `IpcMonitor`/`IpcClient`/`IpcTag` model and parsers, `"mango"` backend |
-| `src/wayland.c/.h` | one wl_display, outputs, layer-shell surfaces, popups, shm buffers, pointer/keyboard input, partial damage commits |
-| `src/bar.c/.h` + `src/bar_internal.h` | bar coordinator: surface, layout, render, event routing, selective redraw |
-| `src/bar_layout.c/.h` | pure layout engine (left/center/right, deterministic center shrink, hit-testing) |
-| `src/bar_autohide.c/.h` | pure autohide state machine |
-| `src/bar_dropdown.c/.h` | drop-down popup surface lifecycle and grab |
-| `src/widget.c/.h` + `src/widgets/` | widget framework (factory, descriptor table, `WidgetOps.topics`, `ops->init`) and built-in widgets |
-| `src/render.c/.h`, `src/theme.c/.h` | cairo/pango helpers, colour parsing, image loading, theme |
-| `src/icon.c/.h` | icon-theme lookup with cache |
-| `src/tray.c/.h` + `src/tray_icon.c` + `src/dbusmenu.c/.h` | StatusNotifierWatcher host / observer, SNI metadata/icon resolution, `com.canonical.dbusmenu` menus |
-| `src/capture.c/.h` | screen-region capture for taskbar previews (uses `grim`) |
-| `src/notify.c/.h` + `src/toast.c/.h` | notification server, history, popup toasts (self-contained config copies) |
-| `src/wallpaper.c/.h` | wallpaper engine |
-| `src/lua_widget.c/.h` + `src/lua_widget_internal.h` + `src/lua_children.c` | Lua host: per-widget upvalue context, per-widget environment, dynamic widget registry/drop-down rows/subscriptions, non-blocking child processes (`panel.exec`/`watch`/`exec_async`), `mbar.subscribe`/`publish` |
-| `protocols/` | bundled `wlr-layer-shell` and `idle-inhibit` protocol XML (MIT) |
-| `docs/SPEC.md` | implementation specification (contracts, requirements) |
-| `docs/guide/` | this user guide (also published as the GitHub wiki); includes [Backends](Backends.md) scope |
+| `src/main.c`, `src/version.h` | thin CLI entry point (flags documented in [Installation](Installation.md#configuration)) and `MBAR_VERSION` |
+| `src/core/` | `app`, `reactor` event loop, `arena` allocator, `statebus`, `bytebuf`, `dbus_glue` |
+| `src/platform/` | `CompositorBackend` vtable seam (`backend.h`) and MangoWM IPC socket backend (`mango_ipc.{c,h}`) |
+| `src/bar*.c`, `src/widget.{c,h}` | bar coordinator, pure layout/autohide engines, `src/bar_dropdown.c` (declarations in `src/bar_internal.h`), widget factory |
+| `src/widgets/` | built-in widgets (`taglist`, `taskbar`, `tray`, `clock` incl. `date`, `weather`, `sysmon`, `notifications`, `caffeine`, `keyboard` + `keyboard_parse.c`) |
+| `src/lua_*.c` | Lua host, per-widget environments, drop-down rows, StateBus API, child processes (`exec`/`watch`/`exec_async`) |
+| `src/` (services & gfx) | `config`, `log`, `wayland`, `render`, `theme`, `icon`, `capture`, `notify`, `toast`, `tray`/`dbusmenu`, `wallpaper`, generated Wayland protocols |
+| `protocols/` | bundled `wlr-layer-shell-unstable-v1`, `idle-inhibit-unstable-v1` and `cursor-shape-v1` protocol XMLs (MIT) |
+| `modules/` | shared helpers (`_util.lua`, `_pactl.lua`) and 12 bundled Lua widget modules |
+| `icons/`, `config/` | 23 bundled PNG icons and the minimal example `config/config.toml` |
+| `tests/` | C unit tests (`test_unit.c`), `core_selftest.c`, `bytebuf_selftest.c`, fixtures and offline Lua tests (`lua/test_modules.lua`) |
+| `docs/` | implementation specification ([SPEC.md](../SPEC.md)), [Architecture](../ARCHITECTURE.md) and this user guide (`docs/guide/`) |
+| `debian/`, `rpm/`, `packaging/`, `PKGBUILD` | Debian, RPM, `nfpm` and Arch Linux packaging metadata |
 | `.github/workflows/` | GitHub Actions: CI build/tests + ASan/UBSan job, tag release artifacts |
-| `modules/` | bundled Lua widget examples |
-| `tests/` | C unit tests (`tests/test_unit.c`), `core_selftest.c` (arena + reactor), `bytebuf_selftest.c`, fixtures (`tests/fixtures/`) and offline Lua module tests (`tests/lua/test_modules.lua`) |
 
 ## Build and test
 
@@ -64,9 +51,10 @@ Header dependencies are generated per object with `-MMD -MP` and included with
 it (the old full-rebuild `HDR` variable is gone). `.gitignore` ignores `*.d` and
 `*.a`.
 
-Test inventory: C `tests/test_unit` (320 checks), `tests/core_selftest`
-(100 checks), `tests/bytebuf_selftest` (100 checks), and Lua
-`tests/lua/test_modules.lua` (203 checks). `make test` runs all of them.
+`make test` builds and runs all four suites (`tests/test_unit`,
+`tests/core_selftest`, `tests/bytebuf_selftest`, and
+`tests/lua/test_modules.lua`); release check counts are recorded in
+[README.md](../../README.md) and [SPEC](../SPEC.md).
 
 Live smoke test inside a MangoWM session:
 
@@ -82,17 +70,19 @@ small `wlr_virtual_pointer` client (absolute motion + button), then verify with
 
 ## Packaging
 
-```sh
-make dist      # reproducible source tarball: mbar-<version>.tar.gz
-make pkg       # Arch package via makepkg (isolated in .package/)
-make deb       # Debian package via dpkg-buildpackage + debian/
-make rpm       # RPM via rpmbuild + rpm/mbar.spec
-make packages  # all three
-```
+| Command | Result | Requirements |
+|---|---|---|
+| `make dist` | reproducible source tarball (`mbar-<version>.tar.gz`) | `tar`, `gzip` |
+| `make pkg` | Arch `.pkg.tar.zst` via `makepkg` (isolated in `.package/`) | `base-devel`, `pacman` |
+| `make deb` | Debian `.deb` via `dpkg-buildpackage` + `debian/` | `dpkg-dev`, `debhelper` |
+| `make rpm` | RPM `.rpm` via `rpmbuild` + `rpm/mbar.spec` | `rpm-build` |
+| `make packages` | all three native packages (`pkg`, `deb`, `rpm`) | all of the above |
+| `nfpm package -f packaging/nfpm.yaml -p deb` / `-p rpm` | `.deb` / `.rpm` without distro build tools | `nfpm` |
 
 `make pkg` isolates makepkg from the project `src/` directory (makepkg uses
 `./src` as its source dir). The tarball is reproducible (fixed ownership,
-mtimes, entry order), so its checksum can be pinned in `PKGBUILD`.
+mtimes, entry order), so its checksum can be pinned in `PKGBUILD`. For end-user
+installation steps, see [Installation](Installation.md).
 
 Version lives in `Makefile` (`VERSION`), `PKGBUILD` (`pkgver`), `rpm/mbar.spec`
 (`Version`), `packaging/nfpm.yaml` (`version`), `debian/changelog` and
@@ -121,27 +111,14 @@ UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 make SANITIZE=1 test
 ```
 
-The 0.8.1 release passed these runs in CI on Ubuntu 24.04 (Pango 1.52,
-GCC 13) and was built locally with the sanitizer clean and a normal
-warning-free build; the 0.8.0 refactor was also verified with live bar checks
-(taglist/taskbar/keyboard/clock/date, partial-damage redraws, drop-down and
-autohide, and Lua modules using custom StateBus topics plus
-`panel.watch`/`panel.exec_async`). The 0.8.2 release adds vertical bar and
-preview geometry tests (C 320) and was verified locally with a warning-free
-build, `make test`, and the ASan/UBSan suite; see [SPEC](../SPEC.md) section
-12.18 for the change list. The 0.8.3 release adds panel-menu and keyboard
-layout-picker tests (C 648, core 100, bytebuf 100, Lua 213) and was verified
-locally with a warning-free build, `make test`, the ASan/UBSan suite, and a
-live bar check including the vertical (`left`/`right`) sidebar configuration;
-see [SPEC](../SPEC.md) section 12.19 for the change list. The 0.8.4 release
-adds transparency controls, upright vertical bars, keyboard-layout includes and
-the review fixes (C 688, core 100, bytebuf 100, Lua 213); it was verified with
-a warning-free build, `make test` and the ASan/UBSan suite; see [SPEC](../SPEC.md)
-section 12.20.
+Release verification notes and per-release test counts live in
+[SPEC sections 12.16–12.20](../SPEC.md) and [README.md](../../README.md).
 
-Runtime diagnostics: `--log FILE`, memory reports every 30 min and on
-`SIGUSR1` (see [Configuration](Configuration.md#diagnostics-and-file-logging---log));
-live reload with `SIGHUP` (see [Configuration](Configuration.md#reloading-sighup)).
+Runtime diagnostics: see [Installation](Installation.md#configuration) for CLI
+flags (`--log FILE`, `-p`, etc.),
+[Configuration](Configuration.md#diagnostics-and-file-logging---log) for memory
+reports (`SIGUSR1`), and [Configuration](Configuration.md#reloading-sighup) for
+live reload (`SIGHUP`).
 
 ## Code style
 

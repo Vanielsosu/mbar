@@ -3,11 +3,10 @@
 Power/session menu: Lock, Log out, Suspend, Reboot and Shutdown. Optionally
 shows the battery percentage in the bar.
 
-
 ## Options
 
-All options, defaults and shared host options are listed in
-[Widget-Options](Widget-Options.md#power).
+See [Widget-Options](Widget-Options.md#power) for the full list of options,
+defaults and shared host options.
 
 ## Display
 
@@ -41,6 +40,18 @@ action.
 ## Event-driven updates
 
 None; polling every 5000 ms (battery percentage).
+
+## Example
+
+```toml
+[bar-1]
+right = ["clock", "lua:power"]
+
+[widget.lua.power]
+show_icon = true
+show_battery = true
+cmd_lock = "swaylock -f"
+```
 
 ## Requirements
 

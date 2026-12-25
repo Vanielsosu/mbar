@@ -12,8 +12,11 @@ A widget is enabled by adding its name to a bar's `left`, `center` or `right`
 list; the same widget type can appear in several bars. Built-in widgets read
 their options from `[widget.<type>]`, bundled and custom Lua widgets from
 `[widget.lua.<name>]`. Options apply to that widget type in every bar, and a
-missing section or key keeps the default shown here. Unknown sections and keys
-are reported as warnings; `mbar -p` exits non-zero on invalid values.
+missing section or key keeps the default shown here. Unknown keys inside
+`[widget.<type>]` and `[widget.lua.<name>]` sections do not emit warnings
+(arbitrary key/value pairs are passed through to widgets and Lua modules);
+unknown top-level sections and unknown keys in core sections emit warnings, and
+`mbar -p` exits non-zero on invalid values.
 
 Colours and palette tokens are described under
 [Colour palettes](Configuration.md#colour-palettes-and-colours).
@@ -29,10 +32,11 @@ when the configuration has no `[bar-N]` section), mbar builds this layout:
 | `center` | `taskbar` |
 | `right` | `clock`, `date`, `sysmon`, `tray` |
 
-The shipped example config (`/usr/share/mbar/config.toml`) uses the same
-layout and adds `notifications` on the right. As soon as a bar lists any
-widget in `left`, `center` or `right`, the whole default layout is replaced —
-other sides are not filled in automatically. An empty side is valid.
+The shipped minimal example config (`/usr/share/mbar/config.toml`) enables
+`taglist` on the left, `taskbar` in the center, and `date`, `clock`, `tray` on
+the right. As soon as a bar lists any widget in `left`, `center` or `right`,
+the whole default layout is replaced — other sides are not filled in
+automatically. An empty side is valid.
 
 ## Built-in widgets
 
@@ -128,7 +132,7 @@ Also accepts the shared transparency options (`opacity`, `bg_opacity`,
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `format` | string | `%H:%M` | `strftime` format |
+| `format` | string | `%H:%M` | `strftime` format (including `%S`, `%T` or `%X` ticks every second instead of every minute) |
 | `padding` | int | `10` | horizontal padding, px |
 | `radius` | int | `4` | background corner radius, px |
 | `monday_first` | bool | `false` | first calendar week column is Monday |
@@ -139,7 +143,7 @@ Also accepts the shared transparency options (`opacity`, `bg_opacity`,
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `format` | string | `%a %d %b` | `strftime` format |
+| `format` | string | `%a %d %b` | `strftime` format (ticks at midnight, or every second if `%S`, `%T` or `%X` is used) |
 | `padding` | int | `10` | horizontal padding, px |
 | `radius` | int | `4` | background corner radius, px |
 | `fg` | colour | `#d4d4d4` | text colour |
@@ -191,7 +195,7 @@ Also accepts the shared transparency options (`opacity`, `bg_opacity`,
 |---|---|---|---|
 | `url` | string | `https://wttr.in/?format=j1` | `wttr.in`-compatible JSON URL, fetched with `curl` |
 | `interval` | int | `900` | refresh interval in seconds (clamped >= 60) |
-| `unit` | string | `C` | unit suffix appended to the displayed temperature; it does not convert the fetched numbers |
+| `unit` | string | `C` | selects `temp_F` from the `wttr.in` JSON when starting with `F`/`f` and `temp_C` otherwise (falling back to the other field if absent), and appends the unit string |
 | `padding` | int | `10` | horizontal padding, px |
 | `radius` | int | `4` | background corner radius, px |
 | `fg` | colour | `#d4d4d4` | text colour |
@@ -204,7 +208,7 @@ The widget hides itself while no data is available and needs `curl`.
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `show` | string | `cpu,ram,gpu,vram,temp` | items to display; each token is substring-matched against `cpu`, `ram`, `gpu`, `vram`, `temp` and drawn in that fixed order (a token containing `vram` also contains `ram`) |
-| `dd_columns` | int | `0` | drop-down core columns: `0` = auto (1 for up to 16 cores, 2 up to 32, 3 above), `1`..`4` fixed (clamped) |
+| `dd_columns` | int | `0` | drop-down core columns: `0` = auto (1 column for ≤ 16 cores, 2 columns for 17–32 cores; `MAX_CPU = 32`), or `1`..`4` fixed (clamped) |
 | `padding` | int | `10` | horizontal padding, px |
 | `radius` | int | `4` | background corner radius, px |
 | `fg` | colour | `#d4d4d4` | text colour |
@@ -223,7 +227,7 @@ Bell icon with an unread counter — see [Notifications](Notifications.md).
 |---|---|---|---|
 | `padding` | int | `6` | horizontal padding, px |
 | `radius` | int | `4` | background corner radius, px |
-| `icon_size` | int | `16` | icon edge in px (clamped 8..64) |
+| `icon_size` | int | `16` | icon edge in px (clamped `8..64` at load; values below `16` are raised to `16` at measure/draw time) |
 | `spacing` | int | `3` | gap between the bell and the counter, px |
 | `icon` | string | `[notifications] icon`, else `bell` | icon file name from `icons-path`; empty value falls back |
 | `fg` | colour | `#ffffff` | bell colour while there are unread notifications |
@@ -269,8 +273,9 @@ contract, `M.icon()`, dynamic `M.text()` tables and drop-down rows are on
 |---|---|---|---|
 | `show_icon` | bool | `false` | draw the volume/mute icon before the text |
 | `icon` | string | `volume` | unmuted icon name; while muted, `icon_mute` is used if set, else `icon` if it was set, else `mute` |
-| `icon_mute` | string | `mute` | muted icon name (when unset, muted falls back to `icon` if explicitly set, else `mute`) |
+| `icon_mute` | string | `mute` | muted icon name (fallback order: `icon_mute` → `icon` → `mute`) |
 | `label` | string | `no pactl` | text when `pactl` is unavailable or reports no volume |
+| `step` | int | `5` | volume change step percentage for scroll and drop-down `Volume +`/`-` actions |
 
 Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`.
 
@@ -283,8 +288,9 @@ Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`.
 |---|---|---|---|
 | `show_icon` | bool | `false` | draw the microphone/mute icon before the text |
 | `icon` | string | `mic` | unmuted icon name; while muted, `icon_mute` is used if set, else `icon` if it was set, else `mic_mute` |
-| `icon_mute` | string | `mic_mute` | muted icon name (when unset, muted falls back to `icon` if explicitly set, else `mic_mute`) |
+| `icon_mute` | string | `mic_mute` | muted icon name (fallback order: `icon_mute` → `icon` → `mic_mute`) |
 | `label` | string | `no pactl` | text when `pactl` is unavailable or reports no volume |
+| `step` | int | `5` | volume change step percentage for scroll and drop-down `Volume +`/`-` actions |
 
 Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`.
 
@@ -368,9 +374,9 @@ fallback). See [Lua mpris](Lua-mpris.md).
 |---|---|---|---|
 | `show_icon` | bool | `false` | draw the play/pause icon |
 | `icon` | string | — | single icon override for both states |
-| `icon_play` | string | `play` | icon while Playing (beats `icon`) |
-| `icon_pause` | string | `pause` | icon while Paused (beats `icon`) |
-| `player` | string | auto | preferred player name or bus name; kept while it is Playing/Paused, otherwise the first Playing (then Paused) player is shown |
+| `icon_play` | string | `play` | icon while Playing (precedence: `icon_play` → `icon` → `play`) |
+| `icon_pause` | string | `pause` | icon while Paused (precedence: `icon_pause` → `icon` → `pause`) |
+| `player` | string | auto | preferred player name or bus name; when set, overrides drop-down selection on the next refresh while that player is Playing/Paused, otherwise the first Playing (then Paused) player is shown |
 | `label` | string | `Nothing playing` | text when nothing is playing |
 | `max_chars` | int | `28` | maximum text length; a cut title gets a trailing `…` |
 

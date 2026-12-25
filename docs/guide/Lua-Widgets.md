@@ -1,7 +1,8 @@
 # Lua Widgets
 
 Any bar entry of the form `"lua:<name>"` creates a widget implemented in Lua.
-mbar keeps one shared Lua 5.3 state for all Lua widgets.
+mbar keeps one shared Lua state (5.3 preferred, falling back to the system
+`lua` package) for all Lua widgets.
 
 ```toml
 [bar-1]
@@ -14,20 +15,28 @@ dir = "~/.config/mbar/widgets"     # default (XDG config dir is honoured)
 label = "CPU"
 ```
 
-Module lookup: `<dir>/<name>.lua` or `<dir>/<name>/init.lua` in the configured
-`[lua] dir`, then `/usr/share/mbar/modules/` (the bundled examples), then
-`./modules/` (running from a source checkout). Modules are **not** loaded with
-`require()`: mbar reads the module file with `luaL_loadfile` and gives the
-chunk its own environment table (`{ __index = _G, panel = <bound panel>,
-mbar = <bound mbar> }`) as `_ENV`. That is what makes two `lua:<name>` widgets
-independent: each widget has its own module table, options and `panel`/`mbar`
-functions bound to the calling widget's context. Helper modules may still be
-pulled in with `require()`; they see the global `panel`/`mbar` tables, which are
-not bound to a widget context (see below).
+Module lookup: dashes `-` in `<name>` are converted to underscores `_` to form
+`<modname>`, and mbar searches for `<dir>/<modname>.lua` or
+`<dir>/<modname>/init.lua` in the configured `[lua] dir`, then
+`/usr/share/mbar/modules/` (the bundled examples), then `./modules/` (running
+from a source checkout). Modules are **not** loaded with `require()`: mbar
+reads the module file with `luaL_loadfile` and gives the chunk its own
+environment table (`{ __index = _G, panel = <bound panel>, mbar = <bound mbar> }`)
+as `_ENV`. That is what makes two `lua:<name>` widgets independent: each widget
+has its own module table, options and `panel`/`mbar` functions bound to the
+calling widget's context. Helper modules may still be pulled in with
+`require()`; they run in the global environment (`_G`), so any helper calling
+widget-bound host APIs (`panel.watch`, `panel.exec_async`, `mbar.subscribe`)
+must be passed the widget's `panel`/`mbar` table explicitly (see
+[Bundled helper modules](#bundled-helper-modules)).
 
 The options section for `lua:<name>` is `[widget.lua.<name>]` (the colon becomes
 a dot because TOML section names cannot contain `:`); every key/value in it is
-passed to the module as the `opts` table. The host also reads shared options
+passed to the module as the `opts` table. All TOML values in `opts` are passed
+as **Lua strings**: TOML `false` arrives as `"false"` (which is truthy in Lua),
+and numbers arrive as strings that require `tonumber()`. Bundled modules parse
+boolean and numeric options with `_util.lua`'s `opt_bool()` and `opt_num()`
+helpers. The host also reads shared options
 (`padding`, `fg`, `bg`, `icon_size`, `spacing`, `bg_radius`, `bg_margin_x`/`y`,
 `hover_bg`, `opacity`, `bg_opacity`, `dropdown_opacity`, `dropdown_bg_opacity`)
 — defaults and ranges are in
@@ -43,7 +52,7 @@ local M = {}
 function M.init(opts) end                 -- optional, once at creation
 function M.text(opts) return "..." end    -- REQUIRED: bar text
 function M.icon(opts) return nil end      -- optional: icon file name from icons-path
-function M.tick_ms() return 1000 end      -- optional: refresh rate, 100..60000
+function M.tick_ms() return 1000 end      -- optional: <= 0 disables polling; else 100..60000
 function M.click(button, x, y, opts) end  -- optional: true = handled/redraw
 function M.scroll(delta, opts) end        -- optional
 function M.dropdown(opts) end             -- optional: drop-down contents
@@ -58,7 +67,9 @@ return M
   [Configuration](Configuration.md#icon-files-icons-path)) and it is drawn
   before the text at `icon_size`. Monochrome files are tinted with the widget's
   `fg`; return `nil`/`""` for text only.
-- `tick_ms()` defaults to 1000 ms, clamped to 100..60000.
+- `tick_ms()` defaults to 1000 ms. Returning `<= 0` disables periodic polling
+  (`0`, useful for purely event-driven widgets); positive values are clamped to
+  `100..60000`.
 - `scroll(delta, opts)` receives wheel events over the widget (`delta > 0` = up,
   `delta < 0` = down); the module decides the step.
 - If `click` returns `true`, mbar redraws the widget. If a module defines
@@ -69,8 +80,8 @@ return M
 
 ### Drop-down contents
 
-`dropdown(opts)` returns `nil` or a table; `lines` and `items` may be mixed in
-the same table:
+`dropdown(opts)` returns `nil` or a table using either `items` or `lines`
+(`items` takes precedence — if `items` is a table, `lines` is ignored):
 
 - informational: `{ width = 240, height = 90, lines = { "line 1", "line 2" } }`
   — lines are drawn but not clickable;
@@ -113,10 +124,11 @@ end
 
 ## Error recovery and reloading
 
-- If module loading or `M.text`, `M.click`, `M.scroll`, `M.dropdown` or a
-  drop-down row callback raises an error, mbar logs
+- If module loading or `M.init`, `M.tick_ms`, `M.text`, `M.click`, `M.scroll`
+  or a drop-down row callback raises an error, mbar logs
   `[lua] widget '<name>': <phase>: <error>` and shows a `!<name>` placeholder
-  instead of the bar text.
+  instead of the bar text. Errors in `M.icon` and `M.dropdown` are logged via
+  `lw_log()` without disabling the widget.
 - The widget is retried with an exponential backoff: 1 s, 2 s, 4 s, 8 s, 16 s,
   then every 30 s. Each retry drops the module table and its per-widget
   environment, stops its watches and `exec_async` jobs, clears the drop-down
@@ -139,9 +151,38 @@ end
 | `panel.exec_async(cmd, callback)` | run a shell command **without blocking the bar**; `callback(stdout)` is called once when the command exits (CR/LF trimmed, 64 KiB cap; see below) |
 | `panel.watch(cmd, callback)` | run a long-lived helper command and call `callback(line)` for each stdout line (see below) |
 | `panel.query(cmd)` | run a MangoWM IPC query and return the JSON string (or nil) |
+| `panel.monitors()` | return a 1-indexed array of MangoWM monitor snapshot tables (`name`, `is_active`, `layout_symbol`, `tags`), or `nil` when unavailable (see below) |
+| `panel.active_layout([monitor_name])` | return `symbol, tag_idx, monitor_name` for `monitor_name` (or the active monitor when omitted), or `nil` when unavailable / not found |
 | `panel.log(msg)` | print `lua: <msg>` to stderr |
 | `panel.now()` | milliseconds from a monotonic clock |
 | `panel.BTN_LEFT` / `panel.BTN_RIGHT` / `panel.BTN_MIDDLE` | Linux button codes (272/273/274) |
+
+Each entry in `panel.monitors()` has the shape:
+
+```lua
+{
+    name          = "DP-1",     -- string
+    is_active     = true,       -- boolean
+    layout_symbol = "T",        -- string
+    tags = {
+        {
+            index        = 1,       -- integer
+            is_active    = true,    -- boolean
+            is_urgent    = false,   -- boolean
+            layout       = "T",     -- string
+            client_count = 2,       -- integer
+        },
+        -- ...
+    },
+}
+```
+
+`panel.active_layout([monitor_name])` selects the named monitor (or the active
+monitor, falling back to the first monitor, when `monitor_name` is omitted or
+`""`) and returns `symbol, tag_idx, monitor_name` — where `symbol` is the
+active tag's `layout` (falling back to the monitor's `layout_symbol`, or `nil`)
+and `tag_idx` is the active tag's integer index (or `nil`). Both functions read
+mbar's in-memory MangoWM IPC snapshot directly without spawning a subprocess.
 
 ## Event-driven updates (`panel.watch`)
 
@@ -166,13 +207,21 @@ end
 - `panel.watch` may only be called from module code: `init`, `text`, `icon`,
   `dropdown`, `click`, `scroll`, drop-down row callbacks or another watch
   callback. Outside a module call it logs a warning and returns `nil`.
+- Identical `cmd` strings are **deduplicated across widgets and monitors**:
+  when multiple widgets watch the exact same `cmd` (for example `lua:audio` and
+  `lua:audio_mic` both watching `"pactl subscribe"`, or the same widget across
+  multiple bars), mbar runs a single OS subprocess and fans out each stdout line
+  to every attached callback, refreshing each notified widget once per batch.
 - There is no fixed per-widget watch limit: watch and `exec_async` storage
   grows on demand, and the main loop sizes its polling fd array from active
-  children. It returns `true` when the helper was started, `nil` on failure.
+  children. It returns `true` when the helper was started (or attached to an
+  existing shared watch), `nil` on failure.
 - After the child exits, the watch is respawned lazily **2 seconds later** by
   the main loop (a failed respawn is retried 2 s later).
-- Callback errors are logged and do not stop the watch; a `SIGTERM` is sent and
-  the pipe closed when the widget is destroyed.
+- Callback errors are logged and do not stop the watch or fan-out to other
+  subscribers. When a widget is destroyed, its subscriptions are detached; once
+  the last subscriber leaves a shared watch, `SIGTERM` is sent to the child's
+  process group and the pipe is closed.
 - The `tick_ms` polling timer is unchanged and stays as the **fallback** (e.g.
   when the helper command is missing or does not support streaming). Watch
   pipes are polled alongside the Wayland/D-Bus fds in the main loop.
@@ -202,10 +251,11 @@ function M.text(opts)
 end
 ```
 
-- The callback runs from the main loop with the current widget's `opts` table,
-  the same context as `panel.watch` callbacks; `M.text()` is refreshed and the
-  bar is redrawn right after it. An error in the callback is logged and does
-  not disable the module.
+- The callback runs from the main loop in the widget's bound environment (the
+  same context as `panel.watch` callbacks) and receives only `stdout` as its
+  single argument (not `opts`); `M.text()` is refreshed and the bar is redrawn
+  right after it. An error in the callback is logged and does not disable the
+  module.
 - It may only be called from module code (like `panel.watch`).
 - The number of pending `exec_async` jobs is not capped. Each job accumulates
   stdout on the heap in a `ByteBuf` that starts small and doubles as needed, up
@@ -225,7 +275,7 @@ The `mbar` table is bound to the calling widget's context, just like `panel`:
 | Call | Description |
 |---|---|
 | `mbar.subscribe(topic, fn)` | call `fn(topic, payload)` when `topic` fires; returns `true`, or `nil` when there is no widget context / out of memory |
-| `mbar.publish(topic, payload)` | publish an event; returns `true` when a built-in topic was also published on the C StateBus, else `false`/`nil` |
+| `mbar.publish(topic, payload)` | publish an event; returns `true` when a built-in topic was also published on the C StateBus, else `false` |
 
 Built-in topic names and their bits:
 
@@ -256,9 +306,10 @@ Built-in topic names and their bits:
 - Subscriptions are per widget and dynamic (no fixed count). They disappear
   when the widget is destroyed or reloaded; there is no unsubscribe call —
   create/restart the module or keep the callback small.
-- The callback does not itself force `M.text()`; the widget's text is rebuilt on
-  its next tick (`tick_ms`, default 1000 ms), so lower `tick_ms` for a
-  fast-changing consumer. A `panel.watch()` callback refreshes text immediately.
+- After invoking a widget's matching subscriber callbacks, mbar immediately
+  calls `M.text()` and redraws the bar when anything changed, so purely
+  event-driven consumers (such as `layout.lua`) can return `0` from
+  `M.tick_ms()`.
 
 ### Publisher module
 
@@ -310,7 +361,7 @@ function M.text(opts)
     return #names > 0 and table.concat(names, " ") or "no workspaces"
 end
 
-function M.tick_ms() return 500 end
+function M.tick_ms() return 0 end
 
 return M
 ```
@@ -344,3 +395,22 @@ The bundled modules live in `modules/` and install to
 `/usr/share/mbar/modules/`. Each has its own page (see the sidebar): behaviour,
 interactions, drop-down and requirements are documented there, and every option
 is listed in [Widget-Options](Widget-Options.md#bundled-lua-widgets).
+
+### Bundled helper modules
+
+Two underscore-prefixed helper modules also ship in `modules/` (and install to
+`/usr/share/mbar/modules/`) for reuse via `require()`:
+
+- `modules/_util.lua` — shared utilities: shell quoting (`shq`), whitespace
+  trimming (`trim`), stringified TOML option coercion (`opt_bool`, `opt_num`),
+  UTF-8-safe truncation (`truncate_utf8`), and subprocess helpers (`exec`,
+  `exec_async`, `exec_detached`).
+- `modules/_pactl.lua` — parameterized PulseAudio/PipeWire `pactl` widget
+  factory shared by `audio.lua` and `audio_mic.lua`.
+
+Because modules loaded with `require()` execute in the global environment (`_G`)
+rather than a widget's per-module `_ENV`, pass the widget's bound `panel` (or
+`mbar`) table explicitly whenever a helper invokes context-bound APIs such as
+`panel.watch()`, `panel.exec_async()` or `mbar.subscribe()` (for example
+`U.exec_async(panel, cmd, cb)` or a `function() return panel end` getter as in
+`_pactl.lua`).

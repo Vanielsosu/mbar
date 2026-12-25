@@ -10,8 +10,9 @@ with its license — plus the compatibility notes behind choosing the GPL.
 | --- | --- | --- | --- |
 | `wlr-layer-shell-unstable-v1` protocol | `protocols/wlr-layer-shell-unstable-v1.xml`, `src/wlr-layer-shell-unstable-v1-protocol.c`, `src/wlr-layer-shell-unstable-v1-client-protocol.h` | © 2017 Drew DeVault | MIT (from [wlr-protocols](https://gitlab.freedesktop.org/wlroots/wlr-protocols)) |
 | `idle-inhibit-unstable-v1` protocol | `protocols/idle-inhibit-unstable-v1.xml`, `src/idle-inhibit-unstable-v1-protocol.c`, `src/idle-inhibit-unstable-v1-client-protocol.h` | © 2015 Samsung Electronics Co., Ltd | MIT (from [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols)) |
+| `cursor-shape-v1` protocol | `protocols/cursor-shape-v1.xml`, `src/cursor-shape-v1-protocol.c`, `src/cursor-shape-v1-client-protocol.h` | © 2018 The Chromium Authors, © 2023 Simon Ser | MIT (from [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols)) |
 
-Both XML files keep their original copyright and permission notices. The C
+All three XML files keep their original copyright and permission notices. The C
 files are generated from those XMLs with `wayland-scanner` and carry the same
 MIT permission notice in their headers; they may be redistributed and modified
 under those terms. MIT is compatible with the GPL: MIT code can be included in
@@ -24,14 +25,14 @@ modified or vendored by mbar.
 
 | Library | Used for | License | GPL-3 compatibility |
 | --- | --- | --- | --- |
-| Wayland (`libwayland-client`) | talking to the compositor | MIT | yes |
+| Wayland (`libwayland-client`, `libwayland-cursor`) | talking to the compositor and cursor fallback | MIT | yes |
 | cairo | drawing | LGPL-2.1 or MPL-1.1 | yes (dynamic linking) |
 | pango / pangocairo | text layout | LGPL-2.1 | yes (dynamic linking) |
 | gdk-pixbuf | loading icons and wallpapers | LGPL-2.1 | yes (dynamic linking) |
 | D-Bus (`libdbus-1`) | notifications, tray, dbusmenu | AFL-2.1 or GPL-2.0-or-later | yes (GPL-2+ may be upgraded to GPL-3) |
-| Lua 5.3 | Lua widgets | MIT | yes |
+| Lua (5.3 preferred, or system `lua`) | Lua widgets | MIT | yes |
 | libcurl (optional) | weather widget | curl license (MIT-like) | yes |
-| librsvg (optional) | SVG icons/wallpapers | LGPL-2.1 | yes (dynamic linking) |
+| librsvg (optional) | SVG icons | LGPL-2.1 | yes (dynamic linking) |
 
 ## Optional runtime programs (not linked)
 
@@ -61,11 +62,13 @@ names are configured (`JetBrainsMono Nerd Font`, `Symbols Nerd Font`, …) and
 whatever icons are installed in the system icon theme; those keep their own
 licenses.
 
-The default icon files in `icons/` (`caffeine`, `keyboard`, `wifi`, `ethernet`,
-`offline`, `bell`, `volume`, `mute`, `mic`, `mic_mute`, `app`, `play`, `pause`,
-`launcher`, `power`) were generated locally with Qwen-Image-2.1 as original
-artwork for this project and are licensed under the same GPL-3.0-or-later as
-the rest of mbar. `docs/screenshot.png` is a screenshot of mbar itself.
+The 23 default icon files in `icons/` (see
+[Configuration](Configuration.md#icon-files-icons-path) for the full
+alphabetical list) are original artwork for this project licensed under the same
+GPL-3.0-or-later as the rest of mbar: 16 icons (including `layout.png`) were
+generated locally with Qwen-Image-2.1, and the 7 per-layout pane icons
+(`layout-*.png`) were drawn as vector shapes for this project.
+`docs/screenshot.png` is a screenshot of mbar itself.
 
 ## Why GPL-3.0-or-later
 

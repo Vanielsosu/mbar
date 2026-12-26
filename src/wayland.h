@@ -20,6 +20,13 @@ typedef enum WlCursorShape {
     WL_CURSOR_GRABBING,
 } WlCursorShape;
 
+enum {
+    WL_MOD_SHIFT = 1u << 0,
+    WL_MOD_CTRL  = 1u << 1,
+    WL_MOD_ALT   = 1u << 2,
+    WL_MOD_SUPER = 1u << 3,
+};
+
 typedef struct Wl Wl;
 typedef struct WlSurface WlSurface;
 
@@ -42,6 +49,9 @@ typedef struct {
     void (*enter)(WlSurface *s, void *ud);
     void (*leave)(WlSurface *s, void *ud);
     void (*key)(WlSurface *s, uint32_t key, uint32_t state, void *ud);
+    void (*key_utf8)(WlSurface *s, uint32_t key, uint32_t state,
+                     const char *utf8, uint32_t sym, uint32_t mods, void *ud);
+    void (*key_leave)(WlSurface *s, void *ud);
     void (*frame)(WlSurface *s, void *ud);
     void *ud;
 } WlCallbacks;
@@ -115,6 +125,7 @@ const char *wayland_surface_output_name(WlSurface *s);
 bool wayland_surface_set_idle_inhibit(WlSurface *s, bool on);
 bool wayland_has_idle_inhibit(Wl *wl);
 void wayland_surface_set_cursor(WlSurface *s, WlCursorShape shape);
+void wayland_keyboard_repeat_info(Wl *wl, int32_t *rate, int32_t *delay);
 
 /* ext-image-copy-capture-v1 & ext-foreign-toplevel-list-v1 helpers. */
 bool wayland_capture_available(const Wl *wl);

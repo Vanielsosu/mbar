@@ -14,6 +14,7 @@
 
 #include <dbus/dbus.h>
 
+#include "art_cache.h"
 #include "bar.h"
 #include "capture.h"
 #include "dbus_glue.h"
@@ -602,13 +603,17 @@ static void app_schedule_tick(App *a, long long now) {
 
 static int app_extra_fill(void *ud, struct pollfd *fds, int start, int max) {
     (void)ud;
-    return lua_widget_watch_fds(fds, start, max);
+    int n = lua_widget_watch_fds(fds, start, max);
+    if (n < max) n += art_cache_poll_fds(fds, start + n, max - n);
+    return n;
 }
 
 static void app_extra_handle(void *ud, int fd, short revents) {
     (void)ud;
-    if (revents & (POLLIN | POLLHUP | POLLERR))
-        lua_widget_watch_handle(fd, revents);
+    if (revents & (POLLIN | POLLHUP | POLLERR)) {
+        if (!art_cache_handle_fd(fd, revents))
+            lua_widget_watch_handle(fd, revents);
+    }
 }
 
 static void app_after(void *ud) {
@@ -851,6 +856,7 @@ static void app_cleanup(App *a) {
     tray_shutdown();
     lua_widget_set_monitors(NULL, 0);
     lua_widget_shutdown();
+    art_cache_shutdown();
     compositor_backend_destroy(a->backend);
     a->backend = NULL;
     capture_set_wayland(NULL);

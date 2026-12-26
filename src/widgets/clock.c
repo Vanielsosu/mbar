@@ -9,9 +9,17 @@
 #include "render.h"
 #include "widget_int.h"
 
-#define CAL_W 300
-#define CAL_H 262
-#define CAL_H_NO_FOOTER 236
+#define CAL_W          304
+#define CAL_CARD_PAD_Y 8
+#define CAL_NAV_H      30
+#define CAL_DOW_H      22
+#define CAL_CELL_H     28
+#define CAL_ROWS       6
+#define CAL_FOOTER_H   32
+
+#define CAL_HOVER_NONE (-1)
+#define CAL_HOVER_PREV 1
+#define CAL_HOVER_NEXT 2
 
 typedef enum ClockTickKind {
     CLOCK_TICK_DAILY = 0,
@@ -29,7 +37,71 @@ typedef struct {
     char fg[32];
     char bg[32];
     int view_y, view_m;
+    int hover_btn;
 } ClockData;
+
+typedef struct {
+    int card_x, card_y, card_w, card_h;
+    int nav_y, nav_h;
+    int prev_x, prev_y, prev_w, prev_h;
+    int next_x, next_y, next_w, next_h;
+    int sep_y;
+    int dow_y;
+    int grid_x, grid_y, cell_w, cell_h;
+    bool has_footer;
+    int footer_y, footer_h;
+    int total_h;
+} CalGeom;
+
+static void cal_geom(const ClockData *d, int width, CalGeom *g) {
+    memset(g, 0, sizeof(*g));
+    if (width <= 0) width = CAL_W;
+    g->card_x = DD_PAD;
+    g->card_y = DD_PAD;
+    g->card_w = width - DD_PAD * 2;
+
+    g->nav_y = g->card_y + CAL_CARD_PAD_Y;
+    g->nav_h = CAL_NAV_H;
+    g->prev_w = 28;
+    g->prev_h = 26;
+    g->prev_x = g->card_x + 8;
+    g->prev_y = g->nav_y + (g->nav_h - g->prev_h) / 2;
+
+    g->next_w = 28;
+    g->next_h = 26;
+    g->next_x = g->card_x + g->card_w - 8 - g->next_w;
+    g->next_y = g->prev_y;
+
+    g->sep_y = g->nav_y + g->nav_h + 4;
+    g->dow_y = g->sep_y + 6;
+    g->cell_w = (g->card_w - 16) / 7;
+    g->cell_h = CAL_CELL_H;
+    g->grid_x = g->card_x + (g->card_w - g->cell_w * 7) / 2;
+    g->grid_y = g->dow_y + CAL_DOW_H + 2;
+
+    g->card_h = (g->grid_y + CAL_ROWS * g->cell_h + CAL_CARD_PAD_Y) - g->card_y;
+    g->has_footer = (d && d->alt_format[0] != '\0');
+    if (g->has_footer) {
+        g->footer_y = g->card_y + g->card_h + DD_CARD_GAP;
+        g->footer_h = CAL_FOOTER_H;
+        g->total_h = g->footer_y + g->footer_h + DD_PAD;
+    } else {
+        g->total_h = g->card_y + g->card_h + DD_PAD;
+    }
+}
+
+static int cal_hit_btn(const ClockData *d, int dd_w, int x, int y) {
+    if (x < 0 || y < 0) return CAL_HOVER_NONE;
+    CalGeom g;
+    cal_geom(d, dd_w, &g);
+    if (x >= g.prev_x && x < g.prev_x + g.prev_w &&
+        y >= g.prev_y && y < g.prev_y + g.prev_h)
+        return CAL_HOVER_PREV;
+    if (x >= g.next_x && x < g.next_x + g.next_w &&
+        y >= g.next_y && y < g.next_y + g.next_h)
+        return CAL_HOVER_NEXT;
+    return CAL_HOVER_NONE;
+}
 
 static void format_time(const char *fmt, const struct tm *tm,
                         char *buf, size_t len) {
@@ -168,14 +240,17 @@ static void cl_dd_size(Widget *w, int *width, int *height) {
         *height = 0;
         return;
     }
+    CalGeom g;
+    cal_geom(d, CAL_W, &g);
     *width = CAL_W;
-    *height = d->alt_format[0] ? CAL_H : CAL_H_NO_FOOTER;
+    *height = g.total_h;
 }
 
 static void cl_dd_close(Widget *w) {
     ClockData *d = w->data;
     d->view_y = 0;
     d->view_m = 0;
+    d->hover_btn = CAL_HOVER_NONE;
 }
 
 static void cal_prev(ClockData *d) {
@@ -189,16 +264,15 @@ static void cal_next(ClockData *d) {
 static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     ClockData *d = w->data;
     Bar *bar = w->bar;
-    const Config *cfg = bar_config(bar);
     PangoLayout *layout = bar_dd_layout(bar);
     double r, g, b, a;
 
-    if (parse_color_bg("#201b14f2", bar_dd_bg_opacity(bar, w),
-                       &r, &g, &b, &a) && a > 0.0) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        draw_rounded_rect(cr, 0, 0, width, height, 10);
-        cairo_fill(cr);
-    }
+    dd_draw_popup_bg(cr, width, height, bar_dd_bg_opacity(bar, w));
+    pango_layout_set_font_description(layout, bar_font(bar));
+
+    CalGeom gm;
+    cal_geom(d, width, &gm);
+    dd_draw_card(cr, gm.card_x, gm.card_y, gm.card_w, gm.card_h);
 
     time_t t = (time_t)(render_wall_ms() / 1000);
     struct tm tm;
@@ -208,19 +282,31 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
         d->view_m = tm.tm_mon;
     }
 
-    /* header: < Month YYYY > */
+    /* Month navigation: ‹ Month YYYY › */
     char hdr[64];
     struct tm vm = {0};
     vm.tm_year = d->view_y;
     vm.tm_mon = d->view_m;
     vm.tm_mday = 1;
     if (strftime(hdr, sizeof(hdr), "%B %Y", &vm) == 0) hdr[0] = '\0';
-    if (parse_color("#83e0f2", &r, &g, &b, &a)) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-    }
-    draw_text(cr, layout, "<", 8, 4, 24, 30, "#83e0f2", true);
-    draw_text(cr, layout, ">", width - 32, 4, 24, 30, "#83e0f2", true);
-    draw_text(cr, layout, hdr, 30, 4, width - 60, 30, "#d4d4d4", true);
+
+    if (d->hover_btn == CAL_HOVER_PREV)
+        dd_draw_hover_rect(cr, gm.prev_x, gm.prev_y, gm.prev_w, gm.prev_h, 6.0);
+    draw_text(cr, layout, "\xe2\x80\xb9", gm.prev_x, gm.prev_y,
+              gm.prev_w, gm.prev_h, "@accent", true);
+
+    if (d->hover_btn == CAL_HOVER_NEXT)
+        dd_draw_hover_rect(cr, gm.next_x, gm.next_y, gm.next_w, gm.next_h, 6.0);
+    draw_text(cr, layout, "\xe2\x80\xba", gm.next_x, gm.next_y,
+              gm.next_w, gm.next_h, "@accent", true);
+
+    int hdr_x = gm.prev_x + gm.prev_w + 4;
+    int hdr_w = (gm.next_x - 4) - hdr_x;
+    draw_text(cr, layout, hdr, hdr_x, gm.nav_y, hdr_w, gm.nav_h,
+              "@dd_text", true);
+
+    dd_draw_sep(cr, gm.card_x + DD_CARD_PAD, gm.sep_y,
+                gm.card_w - DD_CARD_PAD * 2);
 
     int fd = d->first_day;
     int year = d->view_y + 1900;
@@ -234,49 +320,50 @@ static void cl_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     first.tm_mon = month;
     first.tm_mday = 1;
     mktime(&first);
-    int wday = first.tm_wday; /* 0 sunday */
-    int lead = (wday - fd + 7) % 7;
+    int lead = (first.tm_wday - fd + 7) % 7;
 
-    const char *names[] = {"Su","Mo","Tu","We","Th","Fr","Sa"};
-    int cell_w = (width - 20) / 7;
-    int cell_h = 28;
-    int gx = 10, gy = 38;
-    for (int i = 0; i < 7; i++)
-        draw_text(cr, layout, names[(fd + i) % 7], gx + i * cell_w, gy,
-                  cell_w, 22, "#83e0f2", true);
+    static const char *const names[] = {"Su","Mo","Tu","We","Th","Fr","Sa"};
+    for (int i = 0; i < 7; i++) {
+        draw_text(cr, layout, names[(fd + i) % 7],
+                  gm.grid_x + i * gm.cell_w, gm.dow_y,
+                  gm.cell_w, CAL_DOW_H, "@dd_header", true);
+    }
 
-    int today = (tm.tm_year == d->view_y && tm.tm_mon == d->view_m) ? tm.tm_mday : -1;
+    int today = (tm.tm_year == d->view_y && tm.tm_mon == d->view_m)
+                    ? tm.tm_mday : -1;
     for (int day = 1; day <= dim; day++) {
         int idx = lead + day - 1;
         int row = idx / 7, col = idx % 7;
-        int dx = gx + col * cell_w;
-        int dy = gy + 24 + row * cell_h;
-        if (day == today) {
-            if (parse_color("#83e0f2", &r, &g, &b, &a)) {
-                cairo_set_source_rgba(cr, r, g, b, a);
-                draw_rounded_rect(cr, dx + 2, dy, cell_w - 4, cell_h - 4, 6);
-                cairo_fill(cr);
-            }
+        int dx = gm.grid_x + col * gm.cell_w;
+        int dy = gm.grid_y + row * gm.cell_h;
+        if (day == today && parse_color("@accent", &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a);
+            draw_rounded_rect(cr, dx + 3, dy + 2,
+                              gm.cell_w - 6, gm.cell_h - 4, 6);
+            cairo_fill(cr);
         }
         char buf[16];
         snprintf(buf, sizeof(buf), "%d", day);
-        draw_text(cr, layout, buf, dx, dy, cell_w, cell_h - 4,
-                  day == today ? "#201b14" : "#d4d4d4", true);
+        draw_text(cr, layout, buf, dx, dy, gm.cell_w, gm.cell_h,
+                  day == today ? "@sel_fg" : "@dd_text", true);
     }
 
-    if (d->alt_format[0]) {
+    if (gm.has_footer) {
         char buf[256];
         format_time(d->alt_format, &tm, buf, sizeof(buf));
-        draw_text(cr, layout, buf, 10, height - 30, width - 20, 26,
-                  "#a0a0a0", true);
+        dd_draw_card(cr, gm.card_x, gm.footer_y, gm.card_w, gm.footer_h);
+        draw_text(cr, layout, buf, gm.card_x + DD_CARD_PAD, gm.footer_y,
+                  gm.card_w - DD_CARD_PAD * 2, gm.footer_h,
+                  "@dd_text_dim", true);
     }
-    (void)cfg;
 }
 
 static bool cl_dd_click(Widget *w, uint32_t button, int x, int y) {
     ClockData *d = w->data;
     if (button != BTN_LEFT) return false;
-    if (y < 34) {
+    int dd_w = bar_dropdown_width(w->bar);
+    int hit = cal_hit_btn(d, dd_w, x, y);
+    if (hit == CAL_HOVER_PREV || hit == CAL_HOVER_NEXT) {
         if (d->view_y == 0 && d->view_m == 0) {
             time_t t = (time_t)(render_wall_ms() / 1000);
             struct tm tm;
@@ -284,13 +371,26 @@ static bool cl_dd_click(Widget *w, uint32_t button, int x, int y) {
             d->view_y = tm.tm_year;
             d->view_m = tm.tm_mon;
         }
-        if (x < 30) cal_prev(d);
-        else if (x > CAL_W - 34) cal_next(d);
-        else return false;
-        bar_redraw(w->bar);
+        if (hit == CAL_HOVER_PREV) cal_prev(d);
+        else cal_next(d);
+        bar_dropdown_redraw(w->bar);
         return true;
     }
     return true;
+}
+
+static int cl_dd_hover_id(Widget *w, int x, int y) {
+    ClockData *d = w->data;
+    int dd_w = bar_dropdown_width(w->bar);
+    int dd_h = bar_dropdown_height(w->bar);
+    if (x < 0 || y < 0 || (dd_w > 0 && x >= dd_w) || (dd_h > 0 && y >= dd_h))
+        return CAL_HOVER_NONE;
+    return cal_hit_btn(d, dd_w, x, y);
+}
+
+static void cl_dd_motion(Widget *w, int x, int y) {
+    ClockData *d = w->data;
+    d->hover_btn = cl_dd_hover_id(w, x, y);
 }
 
 static void cl_destroy(Widget *w) { free(w->data); }
@@ -315,6 +415,7 @@ Widget *clock_widget_create(Bar *bar, const Config *cfg) {
     snprintf(d->bg, sizeof(d->bg), "%s",
              widget_opt_str(cfg, "clock", "bg", ""));
 
+    d->hover_btn = CAL_HOVER_NONE;
     schedule_next_tick(w, d);
     static const struct WidgetOps ops = {
         .measure = cl_measure,
@@ -324,6 +425,8 @@ Widget *clock_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_size = cl_dd_size,
         .dropdown_draw = cl_dd_draw,
         .dropdown_click = cl_dd_click,
+        .dropdown_motion = cl_dd_motion,
+        .dropdown_hover_id = cl_dd_hover_id,
         .dropdown_close = cl_dd_close,
         .destroy = cl_destroy,
     };

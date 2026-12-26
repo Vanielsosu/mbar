@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.9.0
+Version:        0.10.0
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -13,12 +13,14 @@ BuildRequires:  pkgconfig(wayland-cursor)
 BuildRequires:  pkgconfig(cairo)
 BuildRequires:  pkgconfig(pangocairo)
 BuildRequires:  pkgconfig(gdk-pixbuf-2.0)
+BuildRequires:  pkgconfig(xkbcommon)
 BuildRequires:  pkgconfig(dbus-1)
 BuildRequires:  lua-devel
 Requires:       wayland
 Requires:       cairo
 Requires:       pango
 Requires:       gdk-pixbuf2
+Requires:       libxkbcommon
 Requires:       dbus-libs
 Requires:       lua
 Recommends:     grim
@@ -53,6 +55,14 @@ engine.
 /usr/share/mbar
 
 %changelog
+* Sat Dec 26 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.10.0-1
+- Grouped-card drop-down overhaul with shared palette tokens, sliders, images, action rows, scrolling and hover styling across built-in widgets.
+- Sysmon: Overview and Task Manager tabs (search, sorting, grouping, one-second refresh, lazy `/proc` sampling and SIGTERM/SIGKILL actions); up to 256 CPUs with automatic 1–4 core columns.
+- Bundled Lua audio/microphone mixers with live sliders, per-stream mute and device routing; MPRIS now-playing cards, artwork cache, seek and controls.
+- Declarative Lua drop-down schema and inline bar controls; notification centre, tray, clock and keyboard pickers use the card layout.
+- `libxkbcommon` is now an explicit build/runtime dependency in Makefile, packaging metadata, docs and CI.
+- Updated build, packaging, guides and example `config.toml` for 0.10.0.
+
 * Fri Dec 25 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.9.0-1
 - Unified clock widget replacing separate `date` widget (combined `format`, `alt_format`, `calendar` toggle).
 - Rounded floating panels (`round`/`radius`, `margin`/`margin_x`/`margin_y`, 4-sided `border`) and `[pill-NAME]` container pills.

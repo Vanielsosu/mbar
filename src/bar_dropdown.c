@@ -1,12 +1,14 @@
-/* bar_dropdown.c — layer-shell popup lifecycle for a bar drop-down.
+/* bar_dropdown.c — layer-shell popup lifecycle and shared grouped-card
+ * rendering helpers for bar drop-downs.
  *
- * Owns the drop-down surface, its cairo/pango targets and the pointer/key
- * callbacks; widget code only implements dropdown_size/draw/click/motion/
- * close hooks and bar.c calls bar_dd_draw() when repainting the bar. */
+ * Owns the drop-down surface, its cairo/pango targets, pointer/scroll/xkb
+ * keyboard callbacks, key repeat, and autohide suppression while a slider drag
+ * or text input is active. */
 
 #include "bar_internal.h"
 
 #include <linux/input.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,8 +28,45 @@ Widget *bar_dropdown_owner(Bar *bar) { return bar ? bar->dd.owner : NULL; }
 int bar_dropdown_width(Bar *bar) { return bar ? bar->dd.w : 0; }
 int bar_dropdown_height(Bar *bar) { return bar ? bar->dd.h : 0; }
 
+bool bar_dd_busy(const Bar *bar) {
+    if (!bar || !bar->dd.open || !bar->dd.owner) return false;
+    if (bar->dd.pointer_grab) return true;
+    return bar->dd.owner->ops && bar->dd.owner->ops->dropdown_busy &&
+           bar->dd.owner->ops->dropdown_busy(bar->dd.owner);
+}
+
+int bar_dropdown_max_height(Bar *bar) {
+    int out_h = 720;
+    if (bar && bar->wl) {
+        int nout = wayland_output_count(bar->wl);
+        for (int i = 0; i < nout; i++) {
+            const WlOutputInfo *oi = wayland_output(bar->wl, i);
+            if (!oi || oi->height <= 0) continue;
+            if (!bar->output_name[0] ||
+                strcmp(oi->name, bar->output_name) == 0) {
+                int scale = oi->scale > 0 ? oi->scale : 1;
+                out_h = oi->height / scale;
+                break;
+            }
+        }
+    }
+    int reserve = 64;
+    if (bar) {
+        reserve = bar_cfg_thickness(&bar->bcfg) + bar->bcfg.margin_y + 32;
+        if (reserve < 48) reserve = 48;
+    }
+    int avail = out_h - reserve;
+    if (avail > 680) avail = 680;
+    if (avail < 240) avail = 240;
+    return avail;
+}
+
 void bar_dropdown_defer_close(Bar *bar, int delay_ms) {
     if (!bar || !bar->dd.open) return;
+    if (bar_dd_busy(bar)) {
+        bar->dd.close_at = 0;
+        return;
+    }
     if (delay_ms < 0) delay_ms = 0;
     bar->dd.close_at = render_now_ms() + delay_ms;
 }
@@ -42,6 +81,209 @@ void bar_dropdown_set_autohide_delay(Bar *bar, int delay_ms) {
     if (delay_ms < 0) delay_ms = 0;
     bar->dd.autohide_delay_ms = delay_ms;
 }
+
+void bar_dropdown_set_next_tick(Bar *bar, long long when_ms) {
+    if (!bar || !bar->dd.open) return;
+    bar->dd.next_tick_ms = when_ms > 0 ? when_ms : 0;
+}
+
+void bar_dropdown_cancel_repeat(Bar *bar) {
+    if (!bar) return;
+    bar->dd.repeat_key = 0;
+    bar->dd.repeat_sym = 0;
+    bar->dd.repeat_mods = 0;
+    bar->dd.repeat_utf8[0] = '\0';
+    bar->dd.repeat_next_ms = 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared grouped-card drawing helpers                                */
+/* ------------------------------------------------------------------ */
+
+void dd_draw_popup_bg(cairo_t *cr, int width, int height, int bg_opacity) {
+    if (!cr || width <= 0 || height <= 0) return;
+    double r, g, b, a;
+    if (parse_color_bg("@dd_bg", bg_opacity, &r, &g, &b, &a) && a > 0.0) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, 0, 0, width, height, DD_POPUP_RADIUS);
+        cairo_fill(cr);
+    }
+    if (bg_opacity != 0) {
+        draw_rounded_rect_stroke(cr, 0, 0, width, height, DD_POPUP_RADIUS,
+                                 1.0, "@card_border", OPACITY_UNSET);
+    }
+}
+
+void dd_draw_card(cairo_t *cr, double x, double y, double w, double h) {
+    if (!cr || w <= 0 || h <= 0) return;
+    double r, g, b, a;
+    if (parse_color("@card_bg", &r, &g, &b, &a) && a > 0.0) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, x, y, w, h, DD_CARD_RADIUS);
+        cairo_fill(cr);
+    }
+    draw_rounded_rect_stroke(cr, x, y, w, h, DD_CARD_RADIUS,
+                             1.0, "@card_border", OPACITY_UNSET);
+}
+
+void dd_draw_card_title(cairo_t *cr, PangoLayout *layout, const char *title,
+                        int x, int y, int w) {
+    if (!cr || !layout || !title || !title[0] || w <= 0) return;
+    draw_text(cr, layout, title, x, y, w, DD_CARD_HEADER_H,
+              "@dd_header", false);
+}
+
+void dd_draw_hover_rect(cairo_t *cr, double x, double y, double w, double h,
+                        double radius) {
+    if (!cr || w <= 0 || h <= 0) return;
+    double r, g, b, a;
+    if (parse_color("@dd_hover", &r, &g, &b, &a) && a > 0.0) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, x, y, w, h, radius);
+        cairo_fill(cr);
+    }
+}
+
+void dd_draw_sep(cairo_t *cr, double x, double y, double w) {
+    if (!cr || w <= 0) return;
+    double r, g, b, a;
+    if (parse_color("@card_border", &r, &g, &b, &a) && a > 0.0) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        cairo_rectangle(cr, x, y, w, 1.0);
+        cairo_fill(cr);
+    }
+}
+
+void dd_draw_scrollbar(cairo_t *cr, double x, double y, double h,
+                       int scroll_y, int content_h, int view_h) {
+    if (!cr || h <= 4 || view_h <= 0 || content_h <= view_h) return;
+    double max_scroll = (double)(content_h - view_h);
+    double frac = (double)scroll_y / max_scroll;
+    if (frac < 0.0) frac = 0.0;
+    if (frac > 1.0) frac = 1.0;
+    double thumb_h = h * ((double)view_h / (double)content_h);
+    if (thumb_h < 24.0) thumb_h = 24.0;
+    if (thumb_h > h) thumb_h = h;
+    double thumb_y = y + frac * (h - thumb_h);
+    double r, g, b, a;
+    if (parse_color("@dd_text_dim", &r, &g, &b, &a)) {
+        cairo_set_source_rgba(cr, r, g, b, a * 0.45);
+        draw_rounded_rect(cr, x, thumb_y, 3.0, thumb_h, 1.5);
+        cairo_fill(cr);
+    }
+}
+
+void dd_draw_slider(cairo_t *cr, double x, double y, double w, double h,
+                    double value, double min_v, double max_v,
+                    double mark_v, bool warn_above, bool hover, bool active) {
+    if (!cr || w <= 8 || h <= 0 || max_v <= min_v) return;
+    double range = max_v - min_v;
+    double t = (value - min_v) / range;
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    double track_h = 6.0;
+    double track_y = y + (h - track_h) * 0.5;
+    double r, g, b, a;
+
+    if (parse_color("@dd_track", &r, &g, &b, &a)) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, x, track_y, w, track_h, track_h * 0.5);
+        cairo_fill(cr);
+    }
+
+    bool show_mark = (mark_v > min_v && mark_v < max_v);
+    double mark_t = show_mark ? (mark_v - min_v) / range : 1.0;
+    double fill_w = w * t;
+    if (fill_w > 0.5) {
+        if (warn_above && show_mark && value > mark_v) {
+            /* Base accent up to mark_v, warning colour above it. */
+            double base_w = w * mark_t;
+            if (base_w > fill_w) base_w = fill_w;
+            if (parse_color("@accent", &r, &g, &b, &a)) {
+                cairo_set_source_rgba(cr, r, g, b, a);
+                draw_rounded_rect(cr, x, track_y, base_w, track_h,
+                                  track_h * 0.5);
+                cairo_fill(cr);
+            }
+            if (parse_color("@warn", &r, &g, &b, &a)) {
+                cairo_save(cr);
+                draw_rounded_rect(cr, x, track_y, fill_w, track_h,
+                                  track_h * 0.5);
+                cairo_clip(cr);
+                cairo_set_source_rgba(cr, r, g, b, a);
+                cairo_rectangle(cr, x + base_w, track_y, fill_w - base_w,
+                                track_h);
+                cairo_fill(cr);
+                cairo_restore(cr);
+            }
+        } else {
+            if (parse_color("@accent", &r, &g, &b, &a)) {
+                cairo_set_source_rgba(cr, r, g, b, a);
+                draw_rounded_rect(cr, x, track_y, fill_w, track_h,
+                                  track_h * 0.5);
+                cairo_fill(cr);
+            }
+        }
+    }
+
+    if (show_mark) {
+        double mx = x + w * mark_t;
+        if (parse_color("@dd_text_dim", &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, a * 0.75);
+            cairo_rectangle(cr, mx - 0.5, track_y - 2.0, 1.0, track_h + 4.0);
+            cairo_fill(cr);
+        }
+    }
+
+    double knob_r = (active || hover) ? 7.0 : 5.5;
+    double kx = x + w * t;
+    double ky = y + h * 0.5;
+    const char *knob_col = (warn_above && show_mark && value > mark_v)
+                               ? "@warn"
+                               : "@dd_text";
+    if (parse_color(knob_col, &r, &g, &b, &a)) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        cairo_arc(cr, kx, ky, knob_r, 0, 2.0 * M_PI);
+        cairo_fill(cr);
+    }
+    if (active || hover) {
+        if (parse_color("@accent", &r, &g, &b, &a)) {
+            cairo_set_source_rgba(cr, r, g, b, 0.25);
+            cairo_arc(cr, kx, ky, knob_r + 3.0, 0, 2.0 * M_PI);
+            cairo_fill(cr);
+        }
+    }
+}
+
+void dd_draw_button(cairo_t *cr, PangoLayout *layout,
+                    double x, double y, double w, double h,
+                    const char *label, bool active, bool danger, bool hover) {
+    if (!cr || w <= 0 || h <= 0) return;
+    double r, g, b, a;
+    const char *bg = danger ? (active ? "@danger" : "@danger_bg")
+                   : active ? "@accent"
+                   : hover  ? "@dd_hover"
+                            : "@dd_track";
+    const char *fg = danger ? (active ? "@sel_fg" : "@danger")
+                   : active ? "@sel_fg"
+                            : "@dd_text";
+    if (parse_color(bg, &r, &g, &b, &a) && a > 0.0) {
+        cairo_set_source_rgba(cr, r, g, b, a);
+        draw_rounded_rect(cr, x, y, w, h, 6.0);
+        cairo_fill(cr);
+    }
+    if (hover && (active || danger)) {
+        draw_rounded_rect_stroke(cr, x, y, w, h, 6.0, 1.0,
+                                 danger ? "@danger" : "@accent", OPACITY_UNSET);
+    }
+    if (label && label[0] && layout) {
+        draw_text(cr, layout, label, (int)x, (int)y, (int)w, (int)h, fg, true);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Wayland popup callbacks                                            */
+/* ------------------------------------------------------------------ */
 
 static void dd_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     (void)s;
@@ -68,9 +310,6 @@ static void dd_configure(WlSurface *s, int32_t w, int32_t h, void *ud) {
     cairo_font_options_set_antialias(fo, CAIRO_ANTIALIAS_GRAY);
     cairo_set_font_options(bar->dd.cr, fo);
     cairo_font_options_destroy(fo);
-    /* A PangoLayout is bound to the cairo context it was created with, so a
-     * fresh menu surface needs a fresh layout (widgets use bar_dd_layout()
-     * while drawing a drop-down). */
     bar->dd.layout = pango_cairo_create_layout(bar->dd.cr);
     if (bar->dd.layout && bar->font)
         pango_layout_set_font_description(bar->dd.layout, bar->font);
@@ -87,15 +326,59 @@ static void dd_frame(WlSurface *s, void *ud) {
     bar->dd.frame_pending = false;
 }
 
+static int dd_compute_hover(const Bar *bar, Widget *owner, int x, int y) {
+    if (!bar || !owner || !owner->ops) return -1;
+    if (owner->ops->dropdown_hover_id)
+        return owner->ops->dropdown_hover_id(owner, x, y);
+    return -1;
+}
+
 static void dd_button(WlSurface *s, uint32_t button, uint32_t state,
                       int32_t x, int32_t y, void *ud) {
     (void)s;
     Bar *bar = ud;
-    if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
-    if (bar->dd.open && bar->dd.owner && bar->dd.owner->ops->dropdown_click) {
-        bar->dd.owner->ops->dropdown_click(bar->dd.owner, button, x, y);
-        if (bar->dd.open) bar->dd.hover_row = -2;
+    if (!bar->dd.open || !bar->dd.owner) return;
+    Widget *owner = bar->dd.owner;
+    if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
+        bar->dd.pointer_grab = false;
+        if (owner->ops->dropdown_release)
+            owner->ops->dropdown_release(owner, button, x, y);
+        if (bar->dd.open && bar->dd.owner == owner) {
+            bar->dd.hover_row = dd_compute_hover(bar, owner, x, y);
+            bar->dd.dirty = true;
+            bar->dd.motion_dirty = false;
+            if (!bar->dd.ptr_inside && !bar_dd_busy(bar)) {
+                int delay = bar->dd.autohide_delay_ms;
+                if (delay < 0) delay = 0;
+                bar->dd.close_at = render_now_ms() + delay;
+            }
+        }
+        return;
     }
+    if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
+    if (owner->ops->dropdown_click) {
+        owner->ops->dropdown_click(owner, button, x, y);
+        if (bar->dd.open && bar->dd.owner == owner) {
+            if (owner->ops->dropdown_busy && owner->ops->dropdown_busy(owner)) {
+                bar->dd.pointer_grab = true;
+                bar->dd.close_at = 0;
+            }
+            bar->dd.hover_row = dd_compute_hover(bar, owner, x, y);
+            bar->dd.dirty = true;
+            bar->dd.motion_dirty = false;
+        }
+    }
+}
+
+static void dd_axis(WlSurface *s, int32_t axis, int32_t value, void *ud) {
+    (void)s;
+    Bar *bar = ud;
+    if (!bar->dd.open || !bar->dd.owner || !bar->dd.owner->ops->dropdown_scroll)
+        return;
+    bar->dd.owner->ops->dropdown_scroll(bar->dd.owner, axis,
+                                        bar_scroll_delta(value));
+    bar->dd.dirty = true;
+    bar->dd.motion_dirty = false;
 }
 
 static void dd_enter(WlSurface *s, void *ud) {
@@ -105,53 +388,10 @@ static void dd_enter(WlSurface *s, void *ud) {
     bar->dd.ptr_inside = true;
 }
 
-/* Row-bucket estimator for built-in vertical-list drop-downs whose
- * dropdown_motion() maps (x, y) deterministically to a row index. Returns
- * true and sets *out_row when intra-row motion can be deduplicated safely;
- * returns false for dynamic-height (lua:*) or 2D (taglist minimap) popups. */
-static bool dd_estimate_row(const Bar *bar, const Widget *owner,
-                            int x, int y, int *out_row) {
-    if (!bar || !owner || !out_row) return false;
-    if (x < 0 || y < 0 || x >= bar->dd.w || y >= bar->dd.h) {
-        if (strcmp(owner->name, "notifications") == 0 ||
-            strcmp(owner->name, "tray") == 0 ||
-            strcmp(owner->name, "keyboard") == 0) {
-            *out_row = -1;
-            return true;
-        }
-        return false;
-    }
-    if (strcmp(owner->name, "notifications") == 0) {
-        /* DD_HEADER = 42, DD_ITEM_H = 58 (src/widgets/notifications.c). */
-        *out_row = y < 42 ? -1 : (y - 42) / 58;
-        return true;
-    }
-    if (strcmp(owner->name, "tray") == 0) {
-        /* DD_HEADER = 30, DD_ROW_H = 26, rows at DD_HEADER + 2 (widgets/tray.c). */
-        *out_row = y < 30 ? -1 : (y - 32) / 26;
-        return true;
-    }
-    if (strcmp(owner->name, "keyboard") == 0) {
-        /* KB_DD_PAD_Y = 8, KB_DD_HEADER_H = 30, KB_DD_ROW_H = 30,
-         * KB_DD_SEP_H = 9 (src/widgets/keyboard.c). */
-        int top = 38;
-        if (bar->dd.h == 115) {
-            /* Fallback view (nlayouts == 0): info row + 9px sep + Next layout. */
-            *out_row = (y >= top + 30 + 9 && y < top + 30 + 9 + 30) ? 0 : -1;
-            return true;
-        }
-        if (bar->dd.h >= 76 && (bar->dd.h - 46) % 30 == 0) {
-            *out_row = y < top ? -1 : (y - top) / 30;
-            return true;
-        }
-        return false;
-    }
-    return false;
-}
-
-/* Pointer motion over the drop-down surface: skip redundant repaints when
- * pointer coordinates or the hovered row have not changed, and coalesce
- * remaining motion redraws via bar->dd.dirty + wl_surface.frame. */
+/* Pointer motion over the drop-down surface: skip redundant repaints only
+ * when the widget's dropdown_hover_id() confirms the target did not change and
+ * no drag/interactive control is busy. Horizontal motion is always preserved
+ * for interactive controls (sliders, buttons, tabs). */
 static void dd_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
     (void)s;
     Bar *bar = ud;
@@ -163,38 +403,15 @@ static void dd_motion(WlSurface *s, int32_t x, int32_t y, void *ud) {
     bar->dd.ptr_inside = true;
     if (!bar->dd.open || !bar->dd.owner || !bar->dd.owner->ops->dropdown_motion)
         return;
-    /* Ignore subpixel Wayland motion that rounds to the same integer pixel. */
     if (was_inside && x == prev_x && y == prev_y) return;
 
     Widget *owner = bar->dd.owner;
-    if (owner == &bar->menu_widget) {
-        int prev_hover = bar->menu.hover_idx;
-        owner->ops->dropdown_motion(owner, x, y);
-        bar->dd.hover_row = bar->menu.hover_idx;
-        if (bar->menu.hover_idx == prev_hover) return;
-        bar->dd.dirty = true;
-        bar->dd.motion_dirty = true;
-        return;
+    bool busy = bar_dd_busy(bar);
+    if (!busy && owner->ops->dropdown_hover_id) {
+        int id = owner->ops->dropdown_hover_id(owner, x, y);
+        if (id != -2 && id == bar->dd.hover_row) return;
+        bar->dd.hover_row = id;
     }
-
-    int row = -1;
-    if (dd_estimate_row(bar, owner, x, y, &row)) {
-        if (row == bar->dd.hover_row) return;
-        bar->dd.hover_row = row;
-        owner->ops->dropdown_motion(owner, x, y);
-        bar->dd.dirty = true;
-        bar->dd.motion_dirty = true;
-        return;
-    }
-
-    /* Lua dropdowns are 1D vertical lists: purely horizontal motion strictly
-     * inside the popup cannot change the hovered row. */
-    if (was_inside && y == prev_y &&
-        strncmp(owner->name, "lua:", 4) == 0 &&
-        x >= 0 && x < bar->dd.w && prev_x >= 0 && prev_x < bar->dd.w) {
-        return;
-    }
-
     owner->ops->dropdown_motion(owner, x, y);
     bar->dd.dirty = true;
     bar->dd.motion_dirty = true;
@@ -206,52 +423,113 @@ static void dd_leave(WlSurface *s, void *ud) {
     bar->dd.ptr_inside = false;
     bar->dd.px = -1;
     bar->dd.py = -1;
-    if (bar->dd.open && bar->dd.owner && bar->dd.owner->ops->dropdown_motion) {
+    if (bar->dd.open && bar->dd.owner && bar->dd.owner->ops->dropdown_motion &&
+        !bar->dd.pointer_grab) {
         Widget *owner = bar->dd.owner;
-        if (owner == &bar->menu_widget) {
-            int prev_hover = bar->menu.hover_idx;
-            owner->ops->dropdown_motion(owner, -1, -1);
-            bar->dd.hover_row = bar->menu.hover_idx;
-            if (bar->menu.hover_idx != prev_hover) {
-                bar->dd.dirty = true;
-                bar->dd.motion_dirty = false;
-            }
-        } else if (strcmp(owner->name, "notifications") == 0 ||
-                   strcmp(owner->name, "tray") == 0 ||
-                   strcmp(owner->name, "keyboard") == 0) {
-            int prev_row = bar->dd.hover_row;
-            owner->ops->dropdown_motion(owner, -1, -1);
-            bar->dd.hover_row = -1;
-            if (prev_row != -1) {
-                bar->dd.dirty = true;
-                bar->dd.motion_dirty = false;
-            }
-        } else {
-            owner->ops->dropdown_motion(owner, -1, -1);
-            bar->dd.hover_row = -1;
+        int prev_id = bar->dd.hover_row;
+        owner->ops->dropdown_motion(owner, -1, -1);
+        bar->dd.hover_row = -1;
+        if (prev_id != -1 || !owner->ops->dropdown_hover_id) {
             bar->dd.dirty = true;
             bar->dd.motion_dirty = false;
         }
+    }
+    if (bar_dd_busy(bar)) {
+        bar->dd.close_at = 0;
+        return;
     }
     int delay = bar->dd.autohide_delay_ms;
     if (delay < 0) delay = 0;
     bar->dd.close_at = render_now_ms() + delay;
 }
 
-static void dd_key(WlSurface *s, uint32_t key, uint32_t state, void *ud) {
+static bool dd_is_repeatable(uint32_t key, const char *utf8) {
+    if (utf8 && utf8[0]) return true;
+    return key == KEY_BACKSPACE || key == KEY_DELETE;
+}
+
+static void dd_dispatch_key(Bar *bar, uint32_t key, uint32_t state,
+                            const char *utf8, uint32_t sym, uint32_t mods) {
+    if (!bar || !bar->dd.open || !bar->dd.owner) return;
+    Widget *owner = bar->dd.owner;
+    bool handled = false;
+    if (owner->ops->dropdown_key)
+        handled = owner->ops->dropdown_key(owner, key, state, utf8, sym, mods);
+    if (!handled && state == WL_KEYBOARD_KEY_STATE_PRESSED && key == KEY_ESC) {
+        bar_dropdown_close(bar);
+        return;
+    }
+    if (handled && bar->dd.open) {
+        if (owner->ops->dropdown_busy && owner->ops->dropdown_busy(owner))
+            bar->dd.close_at = 0;
+        bar->dd.dirty = true;
+        bar->dd.motion_dirty = false;
+    }
+}
+
+static void dd_key_utf8(WlSurface *s, uint32_t key, uint32_t state,
+                        const char *utf8, uint32_t sym, uint32_t mods,
+                        void *ud) {
     (void)s;
     Bar *bar = ud;
-    if (state == WL_KEYBOARD_KEY_STATE_PRESSED && key == KEY_ESC)
-        bar_dropdown_close(bar);
+    if (state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+        if (key == bar->dd.repeat_key) bar_dropdown_cancel_repeat(bar);
+        if (bar->dd.open && bar->dd.owner && bar->dd.owner->ops->dropdown_key)
+            bar->dd.owner->ops->dropdown_key(bar->dd.owner, key, state,
+                                             utf8, sym, mods);
+        return;
+    }
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+    if (dd_is_repeatable(key, utf8) && !(mods & (WL_MOD_CTRL | WL_MOD_ALT | WL_MOD_SUPER))) {
+        int32_t rate = 0, delay = 0;
+        wayland_keyboard_repeat_info(bar->wl, &rate, &delay);
+        if (rate > 0 && delay > 0) {
+            bar->dd.repeat_key = key;
+            bar->dd.repeat_sym = sym;
+            bar->dd.repeat_mods = mods;
+            snprintf(bar->dd.repeat_utf8, sizeof(bar->dd.repeat_utf8), "%s",
+                     utf8 ? utf8 : "");
+            bar->dd.repeat_next_ms = render_now_ms() + delay;
+        }
+    } else {
+        bar_dropdown_cancel_repeat(bar);
+    }
+    dd_dispatch_key(bar, key, state, utf8, sym, mods);
+}
+
+static void dd_key_leave(WlSurface *s, void *ud) {
+    (void)s;
+    bar_dropdown_cancel_repeat((Bar *)ud);
+}
+
+void bar_dd_tick(Bar *bar, long long now_ms) {
+    if (!bar || !bar->dd.open || !bar->dd.owner) return;
+    if (bar->dd.repeat_next_ms && now_ms >= bar->dd.repeat_next_ms) {
+        int32_t rate = 0, delay = 0;
+        wayland_keyboard_repeat_info(bar->wl, &rate, &delay);
+        if (rate > 0 && bar->dd.repeat_key != 0) {
+            long long step = 1000 / rate;
+            if (step < 15) step = 15;
+            bar->dd.repeat_next_ms = now_ms + step;
+            dd_dispatch_key(bar, bar->dd.repeat_key,
+                            WL_KEYBOARD_KEY_STATE_PRESSED,
+                            bar->dd.repeat_utf8, bar->dd.repeat_sym,
+                            bar->dd.repeat_mods);
+            if (!bar->dd.open) return;
+        } else {
+            bar_dropdown_cancel_repeat(bar);
+        }
+    }
+    if (bar->dd.owner->ops->dropdown_tick &&
+        (!bar->dd.next_tick_ms || now_ms >= bar->dd.next_tick_ms)) {
+        bar->dd.next_tick_ms = 0;
+        bar->dd.owner->ops->dropdown_tick(bar->dd.owner, now_ms);
+    }
 }
 
 void bar_dd_draw(Bar *bar) {
     if (!bar || !bar->dd.open || !bar->dd.cr || !bar->dd.cs || !bar->dd.owner) return;
     if (cairo_surface_status(bar->dd.cs) != CAIRO_STATUS_SUCCESS) return;
-    /* Attaching a buffer to a layer surface that has not been configured yet is
-     * a protocol violation: the compositor may drop the whole client.  The
-     * surface is created asynchronously, so skip the first paint and let
-     * dd_configure() draw once the configure event has arrived. */
     if (!bar->dd.configured) return;
     cairo_save(bar->dd.cr);
     cairo_set_operator(bar->dd.cr, CAIRO_OPERATOR_SOURCE);
@@ -310,6 +588,8 @@ static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
 
     int w = 0, h = 0;
     owner->ops->dropdown_size(owner, &w, &h);
+    int max_h = bar_dropdown_max_height(bar);
+    if (h > max_h) h = max_h;
     BarDropdownPlace p = bar_dropdown_place_margined(bar->bcfg.position,
                                                      bar->width, bar->height,
                                                      bar->bcfg.margin_x,
@@ -319,7 +599,7 @@ static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
     if (p.w <= 0 || p.h <= 0) return;
 
     if (!bar->dd.surface) {
-        bar->dd.configured = false; /* wait for dd_configure() before drawing */
+        bar->dd.configured = false;
         WlSurfaceCfg sc = {
             .ns = "mbar-dropdown",
             .output = bar->output_name,
@@ -339,18 +619,17 @@ static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
             .configure = dd_configure,
             .button = dd_button,
             .motion = dd_motion,
+            .axis = dd_axis,
             .enter = dd_enter,
             .leave = dd_leave,
-            .key = dd_key,
+            .key_utf8 = dd_key_utf8,
+            .key_leave = dd_key_leave,
             .frame = dd_frame,
             .ud = bar,
         };
         bar->dd.surface = wayland_surface_create(bar->wl, &sc, &cb);
         if (!bar->dd.surface) return;
     } else {
-        /* Reusing the surface for a different owner/anchor: set_size() commits a
-         * null buffer (unmapping the layer surface), so wait for the following
-         * configure before attaching a new buffer again. */
         bar->dd.configured = false;
         wayland_surface_cancel_frame(bar->dd.surface);
         wayland_surface_set_exclusive(bar->dd.surface, 0);
@@ -371,10 +650,10 @@ static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x) {
     bar->dd.dirty = false;
     bar->dd.motion_dirty = false;
     bar->dd.frame_pending = false;
+    bar->dd.pointer_grab = false;
     bar->dd.last_draw_ms = 0;
-    /* An open drop-down keeps an autohide bar visible: cancel any pending
-     * hide timer. bar_tick()/bar_should_autohide() suppress hiding while the
-     * drop-down stays open. */
+    bar->dd.next_tick_ms = 0;
+    bar_dropdown_cancel_repeat(bar);
     bar_autohide_cancel(&bar->ah);
 }
 
@@ -386,6 +665,8 @@ void bar_dropdown_open_at(Bar *bar, Widget *owner, int anchor_x) {
 
 void bar_dropdown_resize(Bar *bar, int w, int h) {
     if (!bar || !bar->dd.open || !bar->dd.surface || w <= 0 || h <= 0) return;
+    int max_h = bar_dropdown_max_height(bar);
+    if (h > max_h) h = max_h;
     BarDropdownPlace p = bar_dropdown_place_margined(bar->bcfg.position,
                                                      bar->width, bar->height,
                                                      bar->bcfg.margin_x,
@@ -407,6 +688,14 @@ void bar_dropdown_resize(Bar *bar, int w, int h) {
     wayland_surface_cancel_frame(bar->dd.surface);
     wayland_surface_set_margin(bar->dd.surface, p.margin_x, p.margin_y);
     wayland_surface_set_size(bar->dd.surface, p.w, p.h);
+}
+
+void bar_dropdown_refresh_size(Bar *bar) {
+    if (!bar || !bar->dd.open || !bar->dd.owner || !bar->dd.owner->ops->dropdown_size)
+        return;
+    int w = 0, h = 0;
+    bar->dd.owner->ops->dropdown_size(bar->dd.owner, &w, &h);
+    if (w > 0 && h > 0) bar_dropdown_resize(bar, w, h);
 }
 
 void bar_dropdown_toggle(Bar *bar, Widget *owner) {
@@ -434,32 +723,27 @@ void bar_dropdown_close(Bar *bar) {
     bar->dd.dirty = false;
     bar->dd.motion_dirty = false;
     bar->dd.frame_pending = false;
+    bar->dd.pointer_grab = false;
     bar->dd.last_draw_ms = 0;
+    bar->dd.next_tick_ms = 0;
+    bar_dropdown_cancel_repeat(bar);
     if (owner && owner->ops->dropdown_motion)
         owner->ops->dropdown_motion(owner, -1, -1);
     if (owner && owner->ops->dropdown_close)
         owner->ops->dropdown_close(owner);
     if (bar->dd.surface) wayland_surface_destroy(bar->dd.surface);
     bar->dd.surface = NULL;
-    /* The cached cairo target belongs to the destroyed surface; leaving it
-     * around made the next open paint a stale-size image into a brand-new
-     * (not yet configured) surface. */
     if (bar->dd.cs) cairo_surface_destroy(bar->dd.cs);
     if (bar->dd.cr) cairo_destroy(bar->dd.cr);
     if (bar->dd.layout) g_object_unref(bar->dd.layout);
     bar->dd.cs = NULL;
     bar->dd.cr = NULL;
     bar->dd.layout = NULL;
-    /* Closing the drop-down re-arms auto-hide unless the pointer is already
-     * back on the bar (bar_leave() skipped arming while the pointer was over
-     * the drop-down, and bar_tick() kept clearing hide_at while it was open). */
     bar_autohide_arm_if_idle(&bar->ah, render_now_ms(),
                              bar->cfg->hide_delay_ms, bar->ptr_inside, false,
                              false);
 }
 
-/* Release cached cairo/pango objects at bar destruction (called after
- * bar_dropdown_close()). */
 void bar_dd_destroy(Bar *bar) {
     if (!bar) return;
     if (bar->dd.cs) cairo_surface_destroy(bar->dd.cs);

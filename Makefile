@@ -1,8 +1,8 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.9.0
+VERSION := 0.10.0
 
-PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client wayland-cursor dbus-1
+PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client wayland-cursor xkbcommon dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
 PKGS += $(LUA_PKG)
 
@@ -22,7 +22,7 @@ endif
 CORE_SRC := src/core/arena.c src/core/bytebuf.c src/core/reactor.c \
             src/core/statebus.c src/core/dbus_glue.c src/core/app.c \
             src/config.c src/log.c
-GFX_SRC := src/render.c src/theme.c src/icon.c src/capture.c src/capture_cache.c
+GFX_SRC := src/render.c src/theme.c src/icon.c src/capture.c src/capture_cache.c src/art_cache.c
 WAYLAND_SRC := src/wayland.c src/platform/mango_ipc.c src/xdg-popup-stub.c \
                src/wlr-layer-shell-unstable-v1-protocol.c \
                src/idle-inhibit-unstable-v1-protocol.c \

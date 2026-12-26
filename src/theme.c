@@ -33,6 +33,17 @@ typedef enum {
     THEME_SLOT_BG_230,
     THEME_SLOT_BG_245,
     THEME_SLOT_MIX_BG_FG_10,
+    THEME_SLOT_DD_BG,
+    THEME_SLOT_CARD_BG,
+    THEME_SLOT_CARD_BORDER,
+    THEME_SLOT_DD_HEADER,
+    THEME_SLOT_DD_TEXT,
+    THEME_SLOT_DD_TEXT_DIM,
+    THEME_SLOT_DD_HOVER,
+    THEME_SLOT_DD_TRACK,
+    THEME_SLOT_DANGER,
+    THEME_SLOT_DANGER_BG,
+    THEME_SLOT_WARN,
     THEME_SLOT_COUNT
 } ThemeSlot;
 
@@ -58,8 +69,19 @@ static const SlotMapEntry TOKEN_MAP[] = {
     { "accent", THEME_SLOT_SEL_BG },
     { "sel_bg", THEME_SLOT_SEL_BG },
     { "sel_fg", THEME_SLOT_SEL_FG },
-    { "border", THEME_SLOT_BORDER },
-    { "muted",  THEME_SLOT_MUTED },
+    { "border",      THEME_SLOT_BORDER },
+    { "muted",       THEME_SLOT_MUTED },
+    { "dd_bg",       THEME_SLOT_DD_BG },
+    { "card_bg",     THEME_SLOT_CARD_BG },
+    { "card_border", THEME_SLOT_CARD_BORDER },
+    { "dd_header",   THEME_SLOT_DD_HEADER },
+    { "dd_text",     THEME_SLOT_DD_TEXT },
+    { "dd_text_dim", THEME_SLOT_DD_TEXT_DIM },
+    { "dd_hover",    THEME_SLOT_DD_HOVER },
+    { "dd_track",    THEME_SLOT_DD_TRACK },
+    { "danger",      THEME_SLOT_DANGER },
+    { "danger_bg",   THEME_SLOT_DANGER_BG },
+    { "warn",        THEME_SLOT_WARN },
 };
 
 static const SlotMapEntry LEGACY_HEX_MAP[] = {
@@ -99,6 +121,17 @@ static const char *const DEFAULT_HEX[THEME_SLOT_COUNT] = {
     [THEME_SLOT_BG_230]       = "#201b14e6",
     [THEME_SLOT_BG_245]       = "#201b14f5",
     [THEME_SLOT_MIX_BG_FG_10] = "#36312be6",
+    [THEME_SLOT_DD_BG]        = "#181512f2",
+    [THEME_SLOT_CARD_BG]      = "#26211cff",
+    [THEME_SLOT_CARD_BORDER]  = "#ffffff14",
+    [THEME_SLOT_DD_HEADER]    = "#a09b94",
+    [THEME_SLOT_DD_TEXT]      = "#e6e4e0",
+    [THEME_SLOT_DD_TEXT_DIM]  = "#9a958e",
+    [THEME_SLOT_DD_HOVER]     = "#ffffff1a",
+    [THEME_SLOT_DD_TRACK]     = "#ffffff20",
+    [THEME_SLOT_DANGER]       = "#e06c75",
+    [THEME_SLOT_DANGER_BG]    = "#e06c752e",
+    [THEME_SLOT_WARN]         = "#e5c07b",
 };
 
 static const Rgba DEFAULT_RGBA[THEME_SLOT_COUNT] = {
@@ -112,6 +145,17 @@ static const Rgba DEFAULT_RGBA[THEME_SLOT_COUNT] = {
     [THEME_SLOT_BG_230]       = { 0x20 / 255.0, 0x1b / 255.0, 0x14 / 255.0, 230.0 / 255.0 },
     [THEME_SLOT_BG_245]       = { 0x20 / 255.0, 0x1b / 255.0, 0x14 / 255.0, 245.0 / 255.0 },
     [THEME_SLOT_MIX_BG_FG_10] = { 0x36 / 255.0, 0x31 / 255.0, 0x2b / 255.0, 0xe6 / 255.0 },
+    [THEME_SLOT_DD_BG]        = { 0x18 / 255.0, 0x15 / 255.0, 0x12 / 255.0, 0xf2 / 255.0 },
+    [THEME_SLOT_CARD_BG]      = { 0x26 / 255.0, 0x21 / 255.0, 0x1c / 255.0, 1.0          },
+    [THEME_SLOT_CARD_BORDER]  = { 1.0,          1.0,          1.0,          0x14 / 255.0 },
+    [THEME_SLOT_DD_HEADER]    = { 0xa0 / 255.0, 0x9b / 255.0, 0x94 / 255.0, 1.0          },
+    [THEME_SLOT_DD_TEXT]      = { 0xe6 / 255.0, 0xe4 / 255.0, 0xe0 / 255.0, 1.0          },
+    [THEME_SLOT_DD_TEXT_DIM]  = { 0x9a / 255.0, 0x95 / 255.0, 0x8e / 255.0, 1.0          },
+    [THEME_SLOT_DD_HOVER]     = { 1.0,          1.0,          1.0,          0x1a / 255.0 },
+    [THEME_SLOT_DD_TRACK]     = { 1.0,          1.0,          1.0,          0x20 / 255.0 },
+    [THEME_SLOT_DANGER]       = { 0xe0 / 255.0, 0x6c / 255.0, 0x75 / 255.0, 1.0          },
+    [THEME_SLOT_DANGER_BG]    = { 0xe0 / 255.0, 0x6c / 255.0, 0x75 / 255.0, 0x2e / 255.0 },
+    [THEME_SLOT_WARN]         = { 0xe5 / 255.0, 0xc0 / 255.0, 0x7b / 255.0, 1.0          },
 };
 
 static struct {
@@ -486,6 +530,36 @@ static void finish_palette(const char *source) {
     P.raw[THEME_SLOT_MIX_BG_FG_10] = mix_rgba8(P.raw[THEME_SLOT_BG],
                                                P.raw[THEME_SLOT_FG], 0.10);
 
+    /* Derived grouped-card dropdown tokens (works for both dark & light themes). */
+    int lum = (int)P.raw[THEME_SLOT_BG].r * 299 +
+              (int)P.raw[THEME_SLOT_BG].g * 587 +
+              (int)P.raw[THEME_SLOT_BG].b * 114;
+    bool dark_bg = lum < 128000;
+    Rgba8 black = { 0, 0, 0, 255 };
+    P.raw[THEME_SLOT_DD_BG] = dark_bg
+        ? mix_rgba8(P.raw[THEME_SLOT_BG], black, 0.22)
+        : mix_rgba8(P.raw[THEME_SLOT_BG], black, 0.06);
+    P.raw[THEME_SLOT_DD_BG].a = 242;
+    P.raw[THEME_SLOT_CARD_BG] = dark_bg
+        ? mix_rgba8(P.raw[THEME_SLOT_BG], P.raw[THEME_SLOT_FG], 0.07)
+        : P.raw[THEME_SLOT_BASE];
+    P.raw[THEME_SLOT_CARD_BG].a = 255;
+    P.raw[THEME_SLOT_CARD_BORDER] = P.raw[THEME_SLOT_FG];
+    P.raw[THEME_SLOT_CARD_BORDER].a = dark_bg ? 20 : 28;
+    P.raw[THEME_SLOT_DD_HEADER] = P.raw[THEME_SLOT_MUTED];
+    P.raw[THEME_SLOT_DD_TEXT] = P.raw[THEME_SLOT_FG];
+    P.raw[THEME_SLOT_DD_TEXT_DIM] = P.raw[THEME_SLOT_MUTED];
+    P.raw[THEME_SLOT_DD_HOVER] = P.raw[THEME_SLOT_FG];
+    P.raw[THEME_SLOT_DD_HOVER].a = 26;
+    P.raw[THEME_SLOT_DD_TRACK] = P.raw[THEME_SLOT_FG];
+    P.raw[THEME_SLOT_DD_TRACK].a = 32;
+    if (!P.has_raw[THEME_SLOT_DANGER])
+        P.raw[THEME_SLOT_DANGER] = (Rgba8){ 0xe0, 0x6c, 0x75, 0xff };
+    P.raw[THEME_SLOT_DANGER_BG] = P.raw[THEME_SLOT_DANGER];
+    P.raw[THEME_SLOT_DANGER_BG].a = 46;
+    if (!P.has_raw[THEME_SLOT_WARN])
+        P.raw[THEME_SLOT_WARN] = (Rgba8){ 0xe5, 0xc0, 0x7b, 0xff };
+
     for (int i = 0; i < THEME_SLOT_COUNT; i++) {
         P.rgba[i] = rgba8_to_rgba(P.raw[i]);
         fmt_hex(P.hex[i], sizeof(P.hex[i]), P.raw[i]);
@@ -529,6 +603,8 @@ void theme_load(const char *source) {
         const char *borders[] = { "borders", "border_color" };
         const char *muteds[] = { "insensitive_fg_color",
                                  "theme_unfocused_fg_color" };
+        const char *dangers[] = { "error_color", "destructive_color" };
+        const char *warns[] = { "warning_color" };
         if (find_any(bgs, 3, &P.raw[THEME_SLOT_BG]))
             P.has_raw[THEME_SLOT_BG] = true;
         if (find_any(fgs, 3, &P.raw[THEME_SLOT_FG]))
@@ -543,6 +619,10 @@ void theme_load(const char *source) {
             P.has_raw[THEME_SLOT_BORDER] = true;
         if (find_any(muteds, 2, &P.raw[THEME_SLOT_MUTED]))
             P.has_raw[THEME_SLOT_MUTED] = true;
+        if (find_any(dangers, 2, &P.raw[THEME_SLOT_DANGER]))
+            P.has_raw[THEME_SLOT_DANGER] = true;
+        if (find_any(warns, 1, &P.raw[THEME_SLOT_WARN]))
+            P.has_raw[THEME_SLOT_WARN] = true;
         finish_palette(want_gtk ? "gtk" : "auto");
         return;
     }

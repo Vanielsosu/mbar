@@ -94,7 +94,10 @@ Add `notifications` to a bar section (for example
 `right = ["clock", "notifications"]`); its padding and icon size are listed in
 [Widget-Options](Widget-Options.md#notifications).
 
-- Left click opens the drop-down; second click closes it.
+- Left click opens the drop-down; second click closes it. The centre is two
+  cards: a header card with the **Notifications** title, **DND** toggle and
+  **Clear all** button, above a history card. With an empty history the card
+  shows `No notifications`.
 - Right click toggles Do Not Disturb (also toggled by the **DND** button in
   the drop-down header); while DND is active the bell and badge render muted.
 - Rows show the notification icon (28×28 px; raw `image-data` avatars are

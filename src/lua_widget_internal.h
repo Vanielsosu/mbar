@@ -31,20 +31,83 @@ struct Widget;
 #define LUA_OPT_TYPE_MAX    96
 #define LUA_DROPDOWN_LINE   128
 #define LUA_DD_TITLE_H      30   /* title/header row height (interactive dd) */
-#define LUA_DD_ITEM_H       26   /* clickable row height */
-#define LUA_DD_SEP_H        8    /* separator row height */
+#define LUA_DD_ITEM_H       28   /* clickable row height */
+#define LUA_DD_SEP_H        9    /* separator row height */
+#define LUA_DD_HEADER_H     22   /* card/section header row height */
+#define LUA_DD_SLIDER_H     46   /* slider row height (with label) */
+#define LUA_DD_SLIDER_SM_H  28   /* compact slider row height (no label) */
+#define LUA_DD_ACTION_H     32   /* action_row button strip height */
+#define LUA_DD_BTN_MAX      8    /* max buttons in one action_row */
 #define LUA_EXEC_MAX        (64 * 1024) /* panel.exec stdout cap */
 #define LUA_WATCH_BUF       512  /* partial-line buffer per watch */
 #define LUA_WATCH_RESPAWN_MS 2000 /* respawn delay after the child exits */
 
-/* One dropdown row: interactive items and legacy plain lines share this
- * dynamic vector (ref = LUA_NOREF for static/non-clickable rows, sep = true
- * for separator rows). */
+typedef enum {
+    LUA_DD_ROW = 0,
+    LUA_DD_SEP,
+    LUA_DD_HEADER,
+    LUA_DD_SLIDER,
+    LUA_DD_IMAGE,
+    LUA_DD_ACTION_ROW,
+} LuaDDItemKind;
+
 typedef struct {
+    char label[64];
+    char icon[64];
+    int ref;               /* luaL_ref of button callback, or LUA_NOREF */
+    bool active;
+    bool danger;
+    bool disabled;
+    /* computed hit rect (content coords, before scroll) */
+    int rx, ry, rw, rh;
+} LuaDDButton;
+
+typedef struct {
+    char title[LUA_DROPDOWN_LINE];
+    int x, y, w, h;        /* computed card rect in content coords */
+} LuaDDCard;
+
+/* One inline clickable bar control returned in M.text().controls. */
+typedef struct {
+    char label[32];
+    char icon[64];
+    int ref;               /* luaL_ref of callback, or LUA_NOREF */
+    bool left;             /* true = before label/icon, false = after */
+    int x0, w;             /* widget-local hit rect computed in measure/draw */
+} LuaBarControl;
+
+/* One dropdown item: supports legacy rows/seps/lines plus declarative
+ * header, slider, image, and action_row items grouped inside optional cards. */
+typedef struct {
+    LuaDDItemKind kind;
+    int card_idx;          /* -1 = standalone, >=0 = index into dd_cards */
     char label[LUA_DROPDOWN_LINE];
-    char icon[64];         /* optional icon name, "" = none */
-    int ref;               /* luaL_ref of the callback, or LUA_NOREF */
-    bool sep;              /* true = separator row (no callback) */
+    char subtitle[LUA_DROPDOWN_LINE];
+    char value_text[64];
+    char icon[64];         /* optional icon name / fallback icon */
+    char image_uri[1024];  /* for LUA_DD_IMAGE (path or url) */
+    char action_label[48]; /* optional right-side button on LUA_DD_SLIDER */
+    int image_size;        /* px square for LUA_DD_IMAGE */
+    int ref;               /* callback / on_commit ref */
+    int change_ref;        /* on_change ref (LUA_DD_SLIDER) */
+    int mute_ref;          /* on_mute ref (LUA_DD_SLIDER) */
+    int action_ref;        /* action_callback ref (LUA_DD_SLIDER) */
+    bool sep;              /* true = separator row (compat flag) */
+    bool active;
+    bool muted;
+    bool danger;
+    bool disabled;
+    bool warn_above;
+    bool action_active;
+    bool has_mark;
+    double value, min_v, max_v, mark_v;
+    LuaDDButton buttons[LUA_DD_BTN_MAX];
+    int nbuttons;
+    /* computed layout rects in content coords (before scroll offset) */
+    int ry, rh;
+    int track_x, track_y, track_w, track_h;
+    int mute_x, mute_y, mute_w, mute_h;
+    int act_x, act_y, act_w, act_h;
 } LuaDDItem;
 
 /* One widget subscription attached to a SharedWatch. */
@@ -117,19 +180,32 @@ struct LuaWidgetData {
     int spacing;        /* gap between icon and text (default 4) */
     char icon[64];      /* cached M.icon() result (icon file name), "" = none */
     char text[256];     /* cached M.text() result */
+    LuaBarControl *controls; /* optional inline clickable bar controls */
+    int ncontrols;
+    int controls_cap;
     bool broken;        /* module errored: placeholder shown, retry scheduled */
     int fail_count;     /* consecutive failures, drives the retry backoff */
     long long retry_at; /* render_now_ms() when the next reload attempt is due */
     /* dropdown (filled from M.dropdown()) */
     bool has_dd;
     bool dd_known;
+    bool dd_open_fresh; /* set by lw_click so lw_dd_size skips duplicate fetch */
     bool dd_interactive;/* true = items style, false = legacy lines style */
     int dd_w, dd_h;
+    int dd_content_h;
+    int dd_scroll_y;
     char dd_title[LUA_DROPDOWN_LINE];
-    LuaDDItem *dd_items; /* unified dynamic row vector (items or lines) */
+    LuaDDItem *dd_items; /* unified dynamic item vector */
     int dd_nitems;
     int dd_items_cap;
-    int dd_hover;              /* hovered clickable row, -1 = none */
+    LuaDDCard *dd_cards; /* grouped card containers */
+    int dd_ncards;
+    int dd_cards_cap;
+    int dd_hover;              /* hovered row/target id, -1 = none */
+    int dd_drag_item;          /* slider item index being dragged, -1 = none */
+    double dd_drag_val;        /* live dragged slider value */
+    long long dd_drag_last_ms; /* last throttled on_change timestamp */
+    long long dd_tick_ms;      /* dropdown_tick interval (0 = disabled) */
     char dd_hover_bg[32];      /* row hover fill ([widget.lua.<name>] hover_bg) */
     /* panel.exec_async() jobs (dynamic array, no fixed cap) */
     LuaExecAsync *execs;
@@ -169,6 +245,7 @@ static inline LuaWidgetData *lw_ctx_data(lua_State *ls) {
 /* Shared helpers defined in lua_widget.c. */
 void lw_log(const LuaWidgetData *d, const char *what, const char *err);
 bool refresh_text(LuaWidgetData *d);
+void lw_refresh_open_dropdown(LuaWidgetData *d);
 
 /* panel.* child-process C functions implemented in lua_children.c. They are
  * closures with the owning LuaWidgetCtx as upvalue 1. */

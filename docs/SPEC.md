@@ -1,12 +1,13 @@
 # mbar 0.2 redesign specification
 
 Implementation contract for the widget/bar rewrite. Read this fully before coding.
-Repository root: current directory. Build: `make` (current 0.9.0 deps — see
-§12.20–§12.22: wayland-client wayland-cursor cairo pangocairo gdk-pixbuf-2.0 dbus-1
-lua5.3/lua; optional runtime `curl` for weather, `grim` fallback for previews,
-and `pw-play`/`paplay`/`aplay` for notification sounds). C11, `-Wall -Wextra` must
-stay warning-free. (This document started as the 0.2 redesign plan; §11–§12.22
-record how the shipped implementation evolved beyond it.)
+Repository root: current directory. Build: `make` (current 0.10.0 deps — see
+§12.20–§12.23: wayland-client wayland-cursor cairo pangocairo gdk-pixbuf-2.0
+xkbcommon dbus-1 lua5.3/lua; optional runtime `curl` for weather and remote
+artwork, `grim` fallback for previews, and `pw-play`/`paplay`/`aplay` for
+notification sounds). C11, `-Wall -Wextra` must stay warning-free. (This
+document started as the 0.2 redesign plan; §11–§12.23 record how the shipped
+implementation evolved beyond it.)
 
 ## 1. Goals
 
@@ -1741,5 +1742,93 @@ ASan/UBSan clean).
   `mode`) on `[wallpaper.<MONITOR>]` sections using the same ranges and enums
   as `[wallpaper]`.
 
+### 12.23 0.10.0 — grouped-card drop-downs, sysmon Task Manager, audio/mic sliders, MPRIS now playing and Lua art/widget schema
+
+Release `0.10.0` is the drop-down overhaul: grouped cards, sliders, images,
+buttons and inline bar controls replace the old flat row menus across the
+built-in widgets and bundled Lua modules. `make test` passes at **C 932**,
+core 100, bytebuf 100 and **Lua 302** (warning-free and ASan/UBSan clean).
+
+- **Shared grouped-card drop-down layer**: `src/bar_dropdown.c` gains popup
+  radius 12, padding 10, card gap 8, card padding 10/8, card radius 8, header
+  height 22, row height 28 and separator height 9 (`src/bar.h`), plus
+  `dd_draw_popup_bg`, `dd_draw_card`, `dd_draw_card_title`, `dd_draw_hover_rect`,
+  `dd_draw_sep`, `dd_draw_scrollbar`, `dd_draw_slider` and `dd_draw_button`.
+  Popups clip and wheel-scroll overflowing content, share modal chrome and
+  reuse per-row hover state. The clock calendar (~308 px high, 268 px without
+  the footer), keyboard picker, tray menu, notification centre, sysmon and
+  taskbar quick menu all use these cards.
+- **Theme palette**: `src/theme.c` adds `@dd_bg`, `@card_bg`, `@card_border`,
+  `@dd_header`, `@dd_text`, `@dd_text_dim`, `@dd_hover`, `@dd_track`, `@danger`,
+  `@danger_bg` and `@warn` slots. With a theme active they are derived from
+  `@bg`/`@fg`/`@muted`/`@base` (dark/light luminance decides the mix);
+  `danger`/`warn` also pick up GTK/Qt `error_color`/`destructive_color` and
+  `warning_color` when present. Drop-down opacity still follows the
+  widget → bar → general → `bg_opacity` cascade.
+- **Sysmon Overview + Task Manager**: sysmon supports up to 256 CPUs
+  (`MAX_CPU`), automatic 1–4 core columns by count (≤8, ≤32, ≤64, else 4) or
+  fixed `dd_columns`, CPU average load/frequency/temperature, Memory, per-GPU
+  cards (core or clock, temperature, VRAM) and a Sensors card. The drop-down
+  has `Overview` and `Task Manager` tabs. Task Manager samples `/proc` lazily
+  only while visible, updates once a second, has a UTF-8 case-insensitive
+  search box (`Ctrl+U`/Backspace/Esc), sortable Name/RAM/CPU columns, comm
+  grouping (`Group: ON/OFF`), 28 px rows, 3-row wheel scrolling and per-row
+  kill: left click arms `Confirm?` for 3 s then sends `SIGTERM`, right click
+  sends `SIGKILL` immediately, and a pending confirmation targets the same
+  grouped comm or PID. Process tables are freed when switching back to
+  Overview, closing or disabling the widget.
+- **Lua audio/microphone mixers**: `modules/_pactl.lua` (with `modules/_util.lua`
+  locale-safe command helpers) is rewritten to drive sliders. `audio`/`audio_mic`
+  drop-downs are 340 px grouped cards: **Master** (0–150 % slider, 100 % mark,
+  `@warn` above, mute button), **Output/Input Devices** and
+  **Applications/Recording** with one slider per stream, mute buttons and a
+  `⇄` device-routing toggle. `on_change` applies volume live (50 ms throttle)
+  and `on_commit`/`on_mute` update immediately; `pactl subscribe` remains the
+  asynchronous update source. Mouse-wheel scrolling keeps the configured
+  `step`; mute labels/icons and fallbacks are unchanged.
+- **MPRIS now playing**: `modules/mpris.lua` rewrites the bar label to show
+  `Title — Artist` with inline `‹`/`›` previous/next controls while Playing or
+  Paused, and a 320 px card drop-down with **Now Playing** artwork/title/artist,
+  **Playback** seek slider (`CanSeek`-gated) plus Prev/Play-Pause/Next/Stop
+  buttons, and a **Players** picker. `M.dropdown_tick` refreshes position once
+  a second while playing and pauses while dragging the seek slider. Artwork
+  comes from `modules/mpris.lua`'s `artwork` URL or local files via the new
+  `src/art_cache.{c,h}`: 32-entry/16 MiB decoded LRU, 32-entry/60 s negative
+  cache, 64-file on-disk LRU (4 MiB/file), up to 4 async `curl` jobs with
+  `--proto =http,https`, polled from the main loop and shut down with the app.
+- **Declarative Lua drop-down schema**: `src/lua_widget.c` accepts
+  `type = "card"`/`"group"` containers (optional title), `type = "header"`,
+  `sep = true`/`type = "sep"`, rows (`label`, `icon`, `value_text`, `active`,
+  `muted`, `danger`, `disabled`, `callback`), `type = "slider"` (`min`, `max`,
+  clamped `value`, `mark`, `warn_above`, `value_text`, `disabled`, `icon`,
+  `on_mute`, `muted`, `action_label`/`action_callback`/`action_active`,
+  `on_change`, `on_commit`; 0–100/0–150 auto `NN%`), `type = "image"` (`path` or
+  `url`, `fallback_icon`/`icon`, `title`/`label`, `subtitle`, `size` clamped
+  32..96 default 56, `disabled`, `callback`) and `type = "action_row"`
+  (`buttons`, up to 8, each with label/icon/active/danger/disabled/callback).
+  Legacy flat `items` and `lines` remain supported; top-level cards and bare
+  rows should not be mixed. Validation caps: 128-byte labels/titles and
+  subtitles (64-byte `value_text`, 48-byte `action_label`, 32-byte inline
+  control labels), 8 action-row buttons, 8 inline bar controls, 1024-byte image
+  URIs; widths are required for drop-downs and height can be overridden.
+- **Inline bar controls and refresh hook**: `M.text()` may return `controls`
+  (up to 8 entries with `label` and/or `icon`, `side = "left"|"right"`,
+  `callback(opts)`), rendered at `icon_size` on horizontal bars only and
+  rebuilt on every call; a left click inside a control's padded hit area runs
+  the callback and consumes the click instead of opening the drop-down.
+  `M.dropdown_tick(opts)` returns 50..60000 ms (or ≤0/off, default 1000 ms);
+  while the drop-down is open mbar refreshes `M.text()`/`M.dropdown()` and
+  redraws, pausing during slider drags. Callback failure handling: row/image/
+  button/mute/action/commit failures enter the existing widget error/backoff
+  path, while `M.icon`, `M.dropdown`, `M.dropdown_tick` and slider `on_change`
+  errors are logged without disabling the widget.
+- **Tests, build and packaging**: C tests add palette-token resolution checks
+  (932), Lua tests expand to 302 for nested card/slider/image/action_row
+  validation and audio/MPRIS rewrites. `xkbcommon` becomes an explicit
+  pkg-config/build dependency in the Makefile, PKGBUILD, Debian/nFPM/RPM
+  metadata, guides and CI/release workflows (`libxkbcommon-dev` on Debian/
+  Ubuntu, `libxkbcommon` on Arch). No new configuration keys were added for
+  these widgets beyond the documented existing options.
+
 Version/release status: `Makefile`, `src/version.h` (`MBAR_VERSION`) and
-`config/config.toml` are set to `0.9.0`.
+`config/config.toml` are set to `0.10.0`.

@@ -15,6 +15,7 @@
 
 #include <wayland-client.h>
 #include <wayland-cursor.h>
+#include <xkbcommon/xkbcommon.h>
 
 #include "cursor-shape-v1-client-protocol.h"
 #include "ext-foreign-toplevel-list-v1-client-protocol.h"
@@ -83,6 +84,11 @@ struct Wl {
     struct wl_seat *seat;
     struct wl_pointer *pointer;
     struct wl_keyboard *keyboard;
+    struct xkb_context *xkb_ctx;
+    struct xkb_keymap *xkb_keymap;
+    struct xkb_state *xkb_state;
+    int32_t repeat_rate;
+    int32_t repeat_delay;
     struct zwlr_layer_shell_v1 *layer_shell;
     struct zwp_idle_inhibit_manager_v1 *idle_inhibit_mgr;
     struct wp_cursor_shape_manager_v1 *cursor_shape_mgr;
@@ -666,8 +672,33 @@ static const struct wl_pointer_listener pointer_listener = {
 
 static void keyboard_keymap(void *data, struct wl_keyboard *k, uint32_t fmt,
                             int32_t fd, uint32_t size) {
-    (void)data; (void)k; (void)fmt; (void)size;
-    if (fd >= 0) close(fd);
+    (void)k;
+    Wl *wl = data;
+    if (fd < 0) return;
+    if (wl->xkb_state) {
+        xkb_state_unref(wl->xkb_state);
+        wl->xkb_state = NULL;
+    }
+    if (wl->xkb_keymap) {
+        xkb_keymap_unref(wl->xkb_keymap);
+        wl->xkb_keymap = NULL;
+    }
+    if (fmt != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || size == 0 || !wl->xkb_ctx) {
+        close(fd);
+        return;
+    }
+    void *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map == MAP_FAILED) {
+        close(fd);
+        return;
+    }
+    wl->xkb_keymap = xkb_keymap_new_from_string(
+        wl->xkb_ctx, (const char *)map, XKB_KEYMAP_FORMAT_TEXT_V1,
+        XKB_KEYMAP_COMPILE_NO_FLAGS);
+    munmap(map, size);
+    close(fd);
+    if (wl->xkb_keymap)
+        wl->xkb_state = xkb_state_new(wl->xkb_keymap);
 }
 
 static void keyboard_enter(void *data, struct wl_keyboard *k, uint32_t serial,
@@ -682,7 +713,26 @@ static void keyboard_leave(void *data, struct wl_keyboard *k, uint32_t serial,
     (void)k; (void)serial;
     Wl *wl = data;
     WlSurface *s = surface_from_wl_surface(wl, ws);
+    if (s && s->cb.key_leave) s->cb.key_leave(s, s->cb.ud);
     if (wl->keyboard_surface == s) wl->keyboard_surface = NULL;
+}
+
+static uint32_t current_xkb_mods(struct xkb_state *st) {
+    if (!st) return 0;
+    uint32_t mods = 0;
+    if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_SHIFT,
+                                     XKB_STATE_MODS_EFFECTIVE) > 0)
+        mods |= WL_MOD_SHIFT;
+    if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_CTRL,
+                                     XKB_STATE_MODS_EFFECTIVE) > 0)
+        mods |= WL_MOD_CTRL;
+    if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_ALT,
+                                     XKB_STATE_MODS_EFFECTIVE) > 0)
+        mods |= WL_MOD_ALT;
+    if (xkb_state_mod_name_is_active(st, XKB_MOD_NAME_LOGO,
+                                     XKB_STATE_MODS_EFFECTIVE) > 0)
+        mods |= WL_MOD_SUPER;
+    return mods;
 }
 
 static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial,
@@ -690,19 +740,43 @@ static void keyboard_key(void *data, struct wl_keyboard *k, uint32_t serial,
     (void)k; (void)serial; (void)time;
     Wl *wl = data;
     WlSurface *s = wl->keyboard_surface;
-    if (s && s->cb.key) s->cb.key(s, key, state, s->cb.ud);
+    if (!s) return;
+    if (s->cb.key_utf8) {
+        char utf8[32] = "";
+        uint32_t sym = 0;
+        uint32_t mods = 0;
+        if (wl->xkb_state) {
+            xkb_keycode_t kc = key + 8;
+            sym = (uint32_t)xkb_state_key_get_one_sym(wl->xkb_state, kc);
+            mods = current_xkb_mods(wl->xkb_state);
+            if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+                int n = xkb_state_key_get_utf8(wl->xkb_state, kc, utf8,
+                                               sizeof(utf8));
+                if (n <= 0 || ((unsigned char)utf8[0] < 0x20 || utf8[0] == 0x7f))
+                    utf8[0] = '\0';
+            }
+        }
+        s->cb.key_utf8(s, key, state, utf8, sym, mods, s->cb.ud);
+        return;
+    }
+    if (s->cb.key) s->cb.key(s, key, state, s->cb.ud);
 }
 
 static void keyboard_modifiers(void *data, struct wl_keyboard *k,
                                uint32_t serial, uint32_t dep, uint32_t lat,
                                uint32_t lock, uint32_t group) {
-    (void)data; (void)k; (void)serial; (void)dep; (void)lat; (void)lock;
-    (void)group;
+    (void)k; (void)serial;
+    Wl *wl = data;
+    if (wl->xkb_state)
+        xkb_state_update_mask(wl->xkb_state, dep, lat, lock, 0, 0, group);
 }
 
 static void keyboard_repeat_info(void *data, struct wl_keyboard *k,
                                  int32_t rate, int32_t delay) {
-    (void)data; (void)k; (void)rate; (void)delay;
+    (void)k;
+    Wl *wl = data;
+    wl->repeat_rate = rate;
+    wl->repeat_delay = delay;
 }
 
 static const struct wl_keyboard_listener keyboard_listener = {
@@ -857,6 +931,9 @@ Wl *wayland_init(char *err, unsigned errlen) {
         return NULL;
     }
     wl->debug = getenv("MBAR_DEBUG") != NULL;
+    wl->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    wl->repeat_rate = 25;
+    wl->repeat_delay = 500;
 
     wl_log_set_handler_client(wl_log_to_stderr);
     wl->display = wl_display_connect(NULL);
@@ -897,6 +974,9 @@ void wayland_destroy(Wl *wl) {
     if (wl->cursor_surface) wl_surface_destroy(wl->cursor_surface);
     if (wl->cursor_theme) wl_cursor_theme_destroy(wl->cursor_theme);
     if (wl->keyboard) wl_keyboard_destroy(wl->keyboard);
+    if (wl->xkb_state) xkb_state_unref(wl->xkb_state);
+    if (wl->xkb_keymap) xkb_keymap_unref(wl->xkb_keymap);
+    if (wl->xkb_ctx) xkb_context_unref(wl->xkb_ctx);
     if (wl->pointer) wl_pointer_destroy(wl->pointer);
     if (wl->seat) wl_seat_destroy(wl->seat);
     if (wl->shm) wl_shm_destroy(wl->shm);
@@ -1365,6 +1445,11 @@ void wayland_surface_set_cursor(WlSurface *s, WlCursorShape shape) {
     if (wl->pointer_surface == s && wl->pointer && wl->has_pointer_serial) {
         apply_cursor(wl, wl->pointer, wl->last_pointer_serial, shape);
     }
+}
+
+void wayland_keyboard_repeat_info(Wl *wl, int32_t *rate, int32_t *delay) {
+    if (rate) *rate = wl ? wl->repeat_rate : 0;
+    if (delay) *delay = wl ? wl->repeat_delay : 0;
 }
 
 /* ------------------------------------------------------------------ */

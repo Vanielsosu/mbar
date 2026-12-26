@@ -8,8 +8,8 @@ mbar needs a compositor data source for:
 - keyboard layout (current layout name)
 - actions (select tag, focus client, set layout, focus monitor)
 
-This page explains which backend 0.9.0 ships, why, and what a Wayland-standard
-backend would need. **The only implemented backend in 0.9.0 is MangoWM IPC,
+This page explains which backend 0.10.0 ships, why, and what a Wayland-standard
+backend would need. **The only implemented backend in 0.10.0 is MangoWM IPC,
 behind the `CompositorBackend` seam introduced in 0.8.0.** Alternative backends
 are documented scope, not shipped code.
 
@@ -58,7 +58,7 @@ MangoWM-specific semantics: up to 32 tags per monitor (`IpcTag`: `index`,
 `IpcMonitor`), and dispatch commands such as `view,`, `setlayout,` and
 `focusmon,`.
 
-## Why 0.9.0 still ships only MangoWM IPC
+## Why 0.10.0 still ships only MangoWM IPC
 
 Implementing another backend is not just a different JSON parser:
 
@@ -148,7 +148,7 @@ implementation is compiled in and hard-wired in `app_create`. The Lua API
 
 ## Compatibility matrix
 
-| Compositor | 0.9.0 backend | Tags / workspaces | Taskbar | Layout actions |
+| Compositor | 0.10.0 backend | Tags / workspaces | Taskbar | Layout actions |
 | --- | --- | --- | --- | --- |
 | MangoWM | MangoWM IPC | yes | yes | yes (`setlayout`) |
 | Compositors with `wlr-foreign-toplevel` | not implemented | no | taskbar only (future) | no |
@@ -158,9 +158,9 @@ implementation is compiled in and hard-wired in `app_create`. The Lua API
 MangoWM exposes its own IPC; mbar does not rely on MangoWM implementing
 `ext-workspace` or `wlr-foreign-toplevel`.
 
-## Current scope (0.9.0) and adding a backend
+## Current scope (0.10.0) and adding a backend
 
-Shipped since 0.8.0 (current in 0.9.0): the `CompositorBackend` seam, with
+Shipped since 0.8.0 (current in 0.10.0): the `CompositorBackend` seam, with
 MangoWM IPC as the first backend; the documented Wayland-standard scope above
 remains future work.
 

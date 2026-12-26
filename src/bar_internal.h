@@ -85,11 +85,18 @@ struct Bar {
         int autohide_delay_ms;
         int px, py;      /* last pointer position in drop-down-local coords */
         bool ptr_inside; /* pointer is currently over the drop-down surface */
-        int hover_row;   /* cached hover row for motion dedup (-1 none, -2 unknown) */
+        int hover_row;   /* cached hover target id for motion dedup (-1 none) */
         bool dirty;      /* pending drop-down redraw */
         bool motion_dirty; /* true when dirty came only from pointer motion */
         bool frame_pending; /* waiting for compositor wl_surface.frame */
+        bool pointer_grab; /* true while a slider/control drag is held */
         long long last_draw_ms; /* timestamp of last drop-down commit */
+        long long next_tick_ms; /* next dropdown_tick deadline (0 = none) */
+        uint32_t repeat_key;
+        uint32_t repeat_sym;
+        uint32_t repeat_mods;
+        char repeat_utf8[32];
+        long long repeat_next_ms;
     } dd;
 
     /* auto-hide state machine (bar_autohide.c) */
@@ -112,5 +119,7 @@ void bar_state_changed(Bar *bar, uint32_t topics);
 bool bar_draw_topics(Bar *bar);
 void bar_dd_draw(Bar *bar);
 void bar_dd_destroy(Bar *bar);
+void bar_dd_tick(Bar *bar, long long now_ms);
+bool bar_dd_busy(const Bar *bar);
 
 #endif

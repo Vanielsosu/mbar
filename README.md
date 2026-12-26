@@ -15,63 +15,57 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 > please review the code before deploying it in sensitive environments and
 > report any bugs or edge cases you run into.
 
-## What's new in 0.9.0
+## What's new in 0.10.0
 
-`v0.9.0` combines the post-`v0.8.4` performance waves with seven new feature
-areas and a `[wallpaper.<MONITOR>]` validation fix. Full notes live in
-[SPEC §12.21–§12.22](docs/SPEC.md).
+`v0.10.0` is the drop-down overhaul: grouped cards, sliders, images, keyboard
+input and a much deeper set of built-in controls. Full notes live in
+[SPEC §12.23](docs/SPEC.md).
 
 ### Features
 
-- **Drag-to-reorder (taskbar & tray)** — drag window buttons in `taskbar` or
-  icons in `tray` past a 6 px threshold to reorder them per widget for the
-  current session, with grab/grabbing cursor shapes and a 2 px insertion bar.
-- **Inline collapsible tray** — `[widget.tray]` adds `collapsible`,
-  `collapsed`, `collapse_icon`, `expand_icon`, `toggle_position`, `pinned`
-  (comma-separated substring list) and `hide_empty` so unpinned icons fold
-  behind a toggle button.
-- **Pill containers (`[pill-NAME]`)** — group multiple widgets (including
-  `lua:<name>`) inside a rounded capsule with optional background fill,
-  4-sided border, margins, padding, spacing and opacity controls.
-- **Floating & rounded bars** — `[bar-N]` adds `round` (alias `radius`),
-  `margin`, `margin_x`, `margin_y` and `border` (4-sided border following panel
-  rounding); `exclusive` accounts for the outer edge margin and drop-downs
-  offset cleanly from margined bars.
-- **Native window previews** — `ext-image-copy-capture-v1` (toplevel handle
-  via `ext-foreign-toplevel-list-v1` → output-crop → `grim` fallback) with a
-  stale-while-revalidate LRU thumbnail cache (`16` entries / `8 MiB`).
-- **Unified `clock` widget** — the separate `date` widget is removed; `clock`
-  now defaults to `format = "%a %d %b %H:%M"` with `alt_format = "%H:%M:%S"`,
-  `calendar = true`, `%%`-aware tick scheduling, `BTN_LEFT`-only toggling and
-  month reset on close.
-- **Notification sound alerts & DND** — `[notifications]` adds `sound`,
-  `sound_low`, `sound_normal`, `sound_critical`, `sound_volume`,
-  `sound_cooldown_ms`, `respect_sound_hints` and `sound_cmd`, with five bundled
-  WAV presets (`sounds/`), detached `pw-play` → `paplay` → `aplay` playback,
-  freedesktop sound hints and `"sound"` capability, Do Not Disturb toggle
-  (right-click bell or header button, preserved across reloads) and in-place
-  `SIGHUP` hot-reload.
+- **Grouped-card drop-downs everywhere** — clock, keyboard, tray,
+  notifications, sysmon and the bundled Lua audio/microphone/MPRIS widgets now
+  share rounded cards, section headers, per-row hover, scrollbars and modal
+  chrome. New palette tokens (`@dd_bg`, `@card_bg`, `@card_border`,
+  `@dd_header`, `@dd_text`, `@dd_text_dim`, `@dd_hover`, `@dd_track`,
+  `@danger`, `@danger_bg`, `@warn`) follow light and dark themes and fall
+  back to derived defaults.
+- **Sysmon task manager** — the sysmon drop-down gains `Overview` and
+  `Task Manager` tabs. Task Manager has a live search box, CPU/RAM/Name column
+  sorting, comm grouping, one-second refresh, per-row kill with a 3-second
+  confirmation (left click `SIGTERM`, right click `SIGKILL`), and lazy `/proc`
+  scanning only while the tab is open. The overview now supports up to 256
+  CPUs with automatic 1–4 column layout and a Sensors card.
+- **Audio & microphone mixer** — `lua:audio` and `lua:audio_mic` replace their
+  click rows with volume sliders (0–150 %, 100 % mark, warning above 100 %),
+  per-application sliders with mute toggles and output-device routing, master
+  mute buttons and device cards; `pactl subscribe` remains the update source.
+- **MPRIS now playing** — `lua:mpris` shows artwork (local files or remote
+  HTTP(S) with an on-disk LRU art cache), title/artist, a seek slider honouring
+  `CanSeek`, Prev/Play-Pause/Next/Stop buttons and a player picker, refreshing
+  while the media position advances.
+- **Declarative Lua drop-down schema** — the dropdown model adds `type = "card"`
+  groups, `type = "slider"`, `type = "image"` (path or URL, fallback icon,
+  subtitle, 32–96 px), `type = "action_row"` buttons and per-row
+  `value_text`/`active`/`muted`/`danger`/`disabled`/`on_mute`/`on_change`/
+  `on_commit` fields, plus shared `dropdown_opacity` /
+  `dropdown_bg_opacity` controls.
+- **Packaging & CI** — `libxkbcommon` is now an explicit build/runtime
+  dependency everywhere (Makefile pkg-config, PKGBUILD, deb/nfpm/RPM metadata,
+  guides and GitHub Actions). Debian/Ubuntu CI and release builds gained the
+  missing `libxkbcommon-dev`; Arch release builds gained `libxkbcommon`.
 
-### Performance waves & fixes
+### Fixes & housekeeping
 
-- **Direct MangoWM IPC** — compositor queries, actions and watches use
-  MangoWM's `AF_UNIX` socket directly; `mmsg` is no longer spawned.
-- **Async capture and tray** — non-blocking Reactor-driven capture (native
-  Wayland or `grim` raw PPM pipe, no temp files, bounded timeouts) and async
-  D-Bus tray metadata/icon probes.
-- **Caching and memory** — positive/negative icon LRU caches, single-buffered
-  SHM for static wallpapers, generation-tagged `Rgba` colour cache, shared
-  sysmon/weather state and a table-driven config parser.
-- **Lua performance** — shared `_util`/`_pactl` helpers, deduplicated
-  `panel.watch` children, `panel.monitors()` / `panel.active_layout()` hooks
-  and async network/MPRIS/audio refreshes.
-- **Validation fix** — `[wallpaper.<MONITOR>]` overrides now validate
-  explicitly set `effect`, `animation_ms`, `order` and `mode` keys during
-  config load and `mbar -p`.
-- **Tests** — C 932, core 100, bytebuf 100, Lua 290 (warning-free and
-  ASan/UBSan clean).
+- Sysmon overview scrolls when all cards do not fit, and the task-manager
+  process table is sampled lazily and released when the tab closes.
+- Notification centre, tray menu, clock calendar and keyboard picker share the
+  new card geometry and hover/active styling; compact menus keep their size.
+- Tests: **C 932** (new palette-token resolution checks), core 100, bytebuf
+  100, **Lua 302** (nested card/slider/image/action_row dropdown validation and
+  the audio/MPRIS rewrites); warning-free and ASan/UBSan clean.
 
-Older release notes (`0.8.4` and earlier): [GitHub Releases](https://github.com/Vanielsosu/mbar/releases).
+Older release notes (`0.9.0` and earlier): [GitHub Releases](https://github.com/Vanielsosu/mbar/releases).
 
 ## Install
 
@@ -84,8 +78,8 @@ makepkg -si
 ```
 
 Prebuilt packages on the [releases page](https://github.com/Vanielsosu/mbar/releases):
-`mbar-0.9.0-1-x86_64.pkg.tar.zst`, `mbar_0.9.0_amd64.deb` and
-`mbar-0.9.0-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
+`mbar-0.10.0-1-x86_64.pkg.tar.zst`, `mbar_0.10.0_amd64.deb` and
+`mbar-0.10.0-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
 
 Debian / Ubuntu, Fedora, dependencies and autostart are covered in
 [Installation](docs/guide/Installation.md); maintainer package builds live in

@@ -35,14 +35,25 @@ Fallback tick interval is 30 s (`30000` ms).
 
 ## Dropdown
 
-Width 320, title `Microphone — <default source>`. Rows:
+Width 340, title `Microphone — <active source description>`, grouped into
+three cards:
 
-1. `Volume +5%`, `Volume -5%` (uses `step` when configured)
-2. `Mute` / `Unmute` (toggles the default source)
-3. separator
-4. one row per `pactl list short sources` excluding names matching `.monitor$`;
-   the default source is prefixed `* ` and clicking a row makes it the default
-   (`pactl set-default-source`)
+1. **Master** — a 0–150 % slider labelled with the active input device, with a
+   100 % mark, `@warn` styling above 100 %, value text and a mute button.
+   Dragging updates the source volume live (`on_change`, async); releasing
+   commits the final value (`on_commit`) and the window refreshes from
+   `pactl subscribe`.
+2. **Input Devices** — one row per `pactl list short sources` excluding
+   names matching `.monitor$`; the default source has the active accent and
+   clicking a row makes it the default (`pactl set-default-source`).
+3. **Recording** — one slider per active source-output with the same 0–150 %
+   range, mark and mute toggle. When more than one input device exists, each
+   recording stream also has a `⇄` button that expands to the device list;
+   clicking a device row moves that stream to it (`pactl move-source-output`)
+   and collapses the list.
+
+Long lists scroll inside the drop-down. The old `Volume +`/`Volume -` rows are
+gone; the mouse wheel and `step` still adjust volume from the bar.
 
 ## Event-driven updates
 

@@ -1,3 +1,21 @@
+mbar (0.10.0-1) unstable; urgency=medium
+
+  * Grouped-card drop-down overhaul with shared palette tokens, sliders,
+    images, action rows, scrolling and hover styling across built-in widgets.
+  * Sysmon: Overview and Task Manager tabs (search, sorting, grouping,
+    one-second refresh, lazy `/proc` sampling and SIGTERM/SIGKILL actions);
+    up to 256 CPUs with automatic 1–4 core columns.
+  * Bundled Lua audio/microphone mixers with live sliders, per-stream mute and
+    device routing; MPRIS now-playing cards, artwork cache, seek and controls.
+  * Declarative Lua drop-down schema and inline bar controls; notification
+    centre, tray, clock and keyboard pickers use the card layout.
+  * `libxkbcommon` is now an explicit build/runtime dependency in Makefile,
+    packaging metadata, docs and CI.
+  * Tests: C 932, core 100, bytebuf 100, Lua 302; warning-free and ASan/UBSan
+    clean. Packaging, guides and example config updated for 0.10.0.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Sat, 26 Dec 2026 22:38:00 +0500
+
 mbar (0.9.0-1) unstable; urgency=medium
 
   * Unified clock widget: removed the separate `date` widget in favour of

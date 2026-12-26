@@ -16,12 +16,10 @@
 #define KEYBOARD_DEFAULT_ICON "keyboard"
 #define KEYBOARD_DEFAULT_GLYPH "\xEF\x84\x9C"
 
-#define KB_DD_PAD_Y 8
-#define KB_DD_HEADER_H 30
-#define KB_DD_ROW_H 30
-#define KB_DD_SEP_H 9
-#define KB_DD_MIN_W 180
-#define KB_DD_MAX_W 340
+#define KB_DD_CARD_PAD_Y  6
+#define KB_DD_AFTER_TITLE 6
+#define KB_DD_MIN_W       200
+#define KB_DD_MAX_W       360
 
 typedef struct {
     char layout[64];      /* raw layout string from the compositor */
@@ -293,113 +291,128 @@ static int kb_dd_measure_text(Widget *w, const char *text) {
     return tw;
 }
 
+typedef struct {
+    int card_x, card_y, card_w, card_h;
+    int title_y;
+    int sep_y;
+    int rows_y;
+} KbDdGeom;
+
+static void kb_dd_geom(const KeyboardData *d, int width, KbDdGeom *g) {
+    g->card_x = DD_PAD;
+    g->card_y = DD_PAD;
+    g->card_w = (width > 0 ? width : KB_DD_MIN_W) - DD_PAD * 2;
+    g->title_y = g->card_y + KB_DD_CARD_PAD_Y;
+    g->sep_y = g->title_y + DD_CARD_HEADER_H + 2;
+    g->rows_y = g->title_y + DD_CARD_HEADER_H + KB_DD_AFTER_TITLE;
+    int content_h = (d->nlayouts > 0)
+                        ? d->nlayouts * DD_ROW_H
+                        : DD_ROW_H + DD_SEP_H + DD_ROW_H;
+    g->card_h = (g->rows_y - g->card_y) + content_h + KB_DD_CARD_PAD_Y;
+}
+
 static void kb_dd_size(Widget *w, int *width, int *height) {
     KeyboardData *d = w->data;
     int max_tw = kb_dd_measure_text(w, "Keyboard layout");
-    int h = KB_DD_PAD_Y + KB_DD_HEADER_H;
     if (d->nlayouts > 0) {
         for (int i = 0; i < d->nlayouts; i++) {
             int tw = kb_dd_measure_text(w, d->layouts[i].label) + 18;
             if (tw > max_tw) max_tw = tw;
         }
-        h += d->nlayouts * KB_DD_ROW_H;
     } else {
         const char *cur = d->layout[0] ? d->layout : d->unknown;
         int tw = kb_dd_measure_text(w, cur);
         if (tw > max_tw) max_tw = tw;
         tw = kb_dd_measure_text(w, "Next layout");
         if (tw > max_tw) max_tw = tw;
-        h += KB_DD_ROW_H + KB_DD_SEP_H + KB_DD_ROW_H;
     }
-    h += KB_DD_PAD_Y;
 
-    int dw = max_tw + 32;
+    int dw = max_tw + (DD_PAD + DD_CARD_PAD) * 2;
     if (dw < KB_DD_MIN_W) dw = KB_DD_MIN_W;
     if (dw > KB_DD_MAX_W) dw = KB_DD_MAX_W;
+    KbDdGeom g;
+    kb_dd_geom(d, dw, &g);
     *width = dw;
-    *height = h;
+    *height = g.card_y + g.card_h + DD_PAD;
 }
 
-static int kb_dd_row_at(const KeyboardData *d, int y) {
-    int top = KB_DD_PAD_Y + KB_DD_HEADER_H;
-    if (y < top) return -1;
+static int kb_dd_row_at(const KeyboardData *d, int dd_w, int x, int y) {
+    if (!d || x < 0 || y < 0) return -1;
+    KbDdGeom g;
+    kb_dd_geom(d, dd_w, &g);
+    if (dd_w > 0 && (x < g.card_x + 4 || x >= g.card_x + g.card_w - 4))
+        return -1;
+    if (y < g.rows_y) return -1;
     if (d->nlayouts > 0) {
-        int idx = (y - top) / KB_DD_ROW_H;
+        int idx = (y - g.rows_y) / DD_ROW_H;
         if (idx < 0 || idx >= d->nlayouts) return -1;
         return idx;
     }
     /* Fallback view: info row (non-clickable), separator, "Next layout" (idx 0). */
-    int next_top = top + KB_DD_ROW_H + KB_DD_SEP_H;
-    if (y >= next_top && y < next_top + KB_DD_ROW_H) return 0;
+    int next_top = g.rows_y + DD_ROW_H + DD_SEP_H;
+    if (y >= next_top && y < next_top + DD_ROW_H) return 0;
     return -1;
 }
 
 static void kb_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     KeyboardData *d = w->data;
     PangoLayout *layout = bar_dd_layout(w->bar);
-    double r, g, b, a;
+    dd_draw_popup_bg(cr, width, height, bar_dd_bg_opacity(w->bar, w));
 
-    int dd_bg_op = bar_dd_bg_opacity(w->bar, w);
-    if (parse_color_bg("#201b14f2", dd_bg_op, &r, &g, &b, &a) && a > 0.0) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        draw_rounded_rect(cr, 0, 0, width, height, 10);
-        cairo_fill(cr);
-    }
-    if (dd_bg_op != 0 && parse_color("#ffffff18", &r, &g, &b, &a)) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        cairo_set_line_width(cr, 1.0);
-        draw_rounded_rect(cr, 0.5, 0.5, width - 1.0, height - 1.0, 10);
-        cairo_stroke(cr);
-    }
+    KbDdGeom g;
+    kb_dd_geom(d, width, &g);
+    if (g.card_w <= 0) return;
 
+    dd_draw_card(cr, g.card_x, g.card_y, g.card_w, g.card_h);
     pango_layout_set_font_description(layout, bar_font(w->bar));
-    draw_text(cr, layout, "Keyboard layout", 12, KB_DD_PAD_Y, width - 24,
-              KB_DD_HEADER_H - 4, "#a0a0a0", false);
+    dd_draw_card_title(cr, layout, "Keyboard layout",
+                       g.card_x + DD_CARD_PAD, g.title_y,
+                       g.card_w - DD_CARD_PAD * 2);
+    dd_draw_sep(cr, g.card_x + DD_CARD_PAD, g.sep_y,
+                g.card_w - DD_CARD_PAD * 2);
 
-    int y = KB_DD_PAD_Y + KB_DD_HEADER_H;
+    int y = g.rows_y;
     if (d->nlayouts > 0) {
         int active = kb_match_layout_index(d->layout, d->layouts, d->nlayouts);
         for (int i = 0; i < d->nlayouts; i++) {
-            if (i == d->hover_idx && width > 12 &&
-                parse_color("#ffffff1a", &r, &g, &b, &a)) {
-                cairo_set_source_rgba(cr, r, g, b, a);
-                draw_rounded_rect(cr, 6, y + 1, width - 12, KB_DD_ROW_H - 2, 6);
-                cairo_fill(cr);
+            if (i == d->hover_idx && g.card_w > 8) {
+                dd_draw_hover_rect(cr, g.card_x + 4, y + 1,
+                                   g.card_w - 8, DD_ROW_H - 2, 6.0);
             }
             bool is_active = (i == active);
-            if (is_active)
-                draw_text(cr, layout, "\xe2\x97\x8f", 12, y, 16, KB_DD_ROW_H,
-                          "#83e0f2", false);
-            draw_text(cr, layout, d->layouts[i].label, 28, y, width - 40,
-                      KB_DD_ROW_H, is_active ? "#83e0f2" : "#d4d4d4", false);
-            y += KB_DD_ROW_H;
+            if (is_active) {
+                draw_text(cr, layout, "\xe2\x97\x8f",
+                          g.card_x + DD_CARD_PAD, y, 16, DD_ROW_H,
+                          "@accent", false);
+            }
+            draw_text(cr, layout, d->layouts[i].label,
+                      g.card_x + DD_CARD_PAD + 16, y,
+                      g.card_w - DD_CARD_PAD * 2 - 16, DD_ROW_H,
+                      is_active ? "@accent" : "@dd_text", false);
+            y += DD_ROW_H;
         }
         return;
     }
 
     const char *cur = d->layout[0] ? d->layout : d->unknown;
-    draw_text(cr, layout, cur, 12, y, width - 24, KB_DD_ROW_H, "#9a9a9a", false);
-    y += KB_DD_ROW_H;
-    if (parse_color("#333333ff", &r, &g, &b, &a)) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        cairo_rectangle(cr, 12, y + KB_DD_SEP_H / 2, width - 24, 1);
-        cairo_fill(cr);
+    draw_text(cr, layout, cur, g.card_x + DD_CARD_PAD, y,
+              g.card_w - DD_CARD_PAD * 2, DD_ROW_H, "@dd_text_dim", false);
+    y += DD_ROW_H;
+    dd_draw_sep(cr, g.card_x + DD_CARD_PAD, y + DD_SEP_H / 2,
+                g.card_w - DD_CARD_PAD * 2);
+    y += DD_SEP_H;
+    if (d->hover_idx == 0 && g.card_w > 8) {
+        dd_draw_hover_rect(cr, g.card_x + 4, y + 1,
+                           g.card_w - 8, DD_ROW_H - 2, 6.0);
     }
-    y += KB_DD_SEP_H;
-    if (d->hover_idx == 0 && width > 12 &&
-        parse_color("#ffffff1a", &r, &g, &b, &a)) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        draw_rounded_rect(cr, 6, y + 1, width - 12, KB_DD_ROW_H - 2, 6);
-        cairo_fill(cr);
-    }
-    draw_text(cr, layout, "Next layout", 12, y, width - 24, KB_DD_ROW_H,
-              "#d4d4d4", false);
+    draw_text(cr, layout, "Next layout", g.card_x + DD_CARD_PAD, y,
+              g.card_w - DD_CARD_PAD * 2, DD_ROW_H, "@dd_text", false);
 }
 
 static bool kb_dd_click(Widget *w, uint32_t button, int x, int y) {
-    (void)button; (void)x;
+    (void)button;
     KeyboardData *d = w->data;
-    int idx = kb_dd_row_at(d, y);
+    int idx = kb_dd_row_at(d, bar_dropdown_width(w->bar), x, y);
     if (idx < 0) return false;
     CompositorBackend *backend = bar_backend(w->bar);
     char cmd[64];
@@ -410,13 +423,18 @@ static bool kb_dd_click(Widget *w, uint32_t button, int x, int y) {
     return true;
 }
 
+static int kb_dd_hover_id(Widget *w, int x, int y) {
+    KeyboardData *d = w->data;
+    int dd_w = bar_dropdown_width(w->bar);
+    int dd_h = bar_dropdown_height(w->bar);
+    if (x < 0 || y < 0 || (dd_w > 0 && x >= dd_w) || (dd_h > 0 && y >= dd_h))
+        return -1;
+    return kb_dd_row_at(d, dd_w, x, y);
+}
+
 static void kb_dd_motion(Widget *w, int x, int y) {
     KeyboardData *d = w->data;
-    if (x < 0 || y < 0) {
-        d->hover_idx = -1;
-        return;
-    }
-    d->hover_idx = kb_dd_row_at(d, y);
+    d->hover_idx = kb_dd_hover_id(w, x, y);
 }
 
 static void kb_dd_close(Widget *w) {
@@ -483,6 +501,7 @@ Widget *keyboard_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_draw = kb_dd_draw,
         .dropdown_click = kb_dd_click,
         .dropdown_motion = kb_dd_motion,
+        .dropdown_hover_id = kb_dd_hover_id,
         .dropdown_close = kb_dd_close,
         .destroy = kb_destroy,
         .topics = STATEBUS_TOPIC_KEYBOARD,

@@ -348,18 +348,50 @@ PangoFontDescription *bar_font(Bar *bar);
 PangoFontDescription *bar_icon_font(Bar *bar);
 struct Widget **bar_widgets(Bar *bar, int *count);
 
+/* Shared grouped-card drop-down layout tokens (src/bar_dropdown.c). */
+#define DD_POPUP_RADIUS   12
+#define DD_PAD            10
+#define DD_CARD_GAP       8
+#define DD_CARD_PAD       10
+#define DD_CARD_PAD_Y     8
+#define DD_CARD_RADIUS    8
+#define DD_CARD_HEADER_H  22
+#define DD_ROW_H          28
+#define DD_SEP_H          9
+
 /* Drop-down support: open/close the bar's popup surface for a widget. */
 void bar_dropdown_toggle(Bar *bar, Widget *owner);
 void bar_dropdown_open_at(Bar *bar, Widget *owner, int anchor_x);
 void bar_dropdown_resize(Bar *bar, int w, int h);
+void bar_dropdown_refresh_size(Bar *bar);
 void bar_dropdown_close(Bar *bar);
 void bar_dropdown_redraw(Bar *bar);
 bool bar_dropdown_is_open(Bar *bar);
 Widget *bar_dropdown_owner(Bar *bar);
 int bar_dropdown_width(Bar *bar);
 int bar_dropdown_height(Bar *bar);
+int bar_dropdown_max_height(Bar *bar);
 void bar_dropdown_defer_close(Bar *bar, int delay_ms);
 void bar_dropdown_cancel_close(Bar *bar);
 void bar_dropdown_set_autohide_delay(Bar *bar, int delay_ms);
+void bar_dropdown_set_next_tick(Bar *bar, long long when_ms);
+void bar_dropdown_cancel_repeat(Bar *bar);
+
+/* Shared grouped-card drawing helpers (use @tokens from src/theme.c). */
+void dd_draw_popup_bg(cairo_t *cr, int width, int height, int bg_opacity);
+void dd_draw_card(cairo_t *cr, double x, double y, double w, double h);
+void dd_draw_card_title(cairo_t *cr, PangoLayout *layout, const char *title,
+                        int x, int y, int w);
+void dd_draw_hover_rect(cairo_t *cr, double x, double y, double w, double h,
+                        double radius);
+void dd_draw_sep(cairo_t *cr, double x, double y, double w);
+void dd_draw_scrollbar(cairo_t *cr, double x, double y, double h,
+                       int scroll_y, int content_h, int view_h);
+void dd_draw_slider(cairo_t *cr, double x, double y, double w, double h,
+                    double value, double min_v, double max_v,
+                    double mark_v, bool warn_above, bool hover, bool active);
+void dd_draw_button(cairo_t *cr, PangoLayout *layout,
+                    double x, double y, double w, double h,
+                    const char *label, bool active, bool danger, bool hover);
 
 #endif

@@ -222,8 +222,8 @@ for _, name in ipairs(modules) do
         -- text
         if type(M.text) == "function" then
             local ok, s = pcall(M.text, {})
-            check(ok and type(s) == "string",
-                  "%s: M.text({}) returns a string", name)
+            local text_ok = ok and (type(s) == "string" or (type(s) == "table" and type(s.text) == "string"))
+            check(text_ok, "%s: M.text({}) returns a string or {text=...} table", name)
         else
             pass("%s: no M.text (dropdown-only module), skipped", name)
         end
@@ -275,39 +275,86 @@ for _, name in ipairs(modules) do
                 check(has_lines or has_items,
                       "%s: dropdown has lines or items", name)
                 if has_items then
-                    local rows_ok = true
-                    local bad
-                    for i, row in ipairs(dd.items) do
-                        if type(row) ~= "table" then
-                            rows_ok, bad = false, "row " .. i .. " not a table"
-                            break
-                        end
-                        if row.sep == true then
-                            -- separator row: fine
-                        elseif type(row.label) == "string" then
-                            -- labelled row: fine
-                        else
-                            rows_ok, bad = false,
-                                ("row %d: sep==true or string label required "
-                                 .. "(sep=%s label=%s)"):format(
-                                    i, tostring(row.sep), tostring(row.label))
-                            break
-                        end
-                    end
-                    check(rows_ok, "%s: dropdown items rows well-formed%s",
-                          name, bad and (": " .. bad) or "")
-                    local cb_ok = true
-                    local cb_err
-                    for i, row in ipairs(dd.items) do
-                        if type(row) == "table" and type(row.callback) == "function" then
-                            local ok2, err2 = pcall(row.callback)
-                            if not ok2 then
-                                cb_ok, cb_err = false,
-                                    ("row %d: %s"):format(i, tostring(err2))
-                                break
+                    local function validate_rows(list, path_pfx)
+                        for i, row in ipairs(list) do
+                            local loc = path_pfx .. "[" .. i .. "]"
+                            if type(row) ~= "table" then
+                                return false, loc .. " not a table"
+                            end
+                            local t = row.type
+                            if t == "card" or t == "group" then
+                                if type(row.items) ~= "table" then
+                                    return false, loc .. ": card requires items table"
+                                end
+                                local ok_c, err_c = validate_rows(row.items, loc .. ".items")
+                                if not ok_c then return false, err_c end
+                            elseif t == "header" then
+                                if type(row.label) ~= "string" then
+                                    return false, loc .. ": header requires string label"
+                                end
+                            elseif t == "slider" then
+                                if type(row.value) ~= "number" then
+                                    return false, loc .. ": slider requires numeric value"
+                                end
+                            elseif t == "image" then
+                                if type(row.title) ~= "string" then
+                                    return false, loc .. ": image requires string title"
+                                end
+                            elseif t == "action_row" then
+                                if type(row.buttons) ~= "table" then
+                                    return false, loc .. ": action_row requires buttons table"
+                                end
+                            elseif row.sep == true then
+                                -- separator row: fine
+                            elseif type(row.label) == "string" then
+                                -- labelled row: fine
+                            else
+                                return false,
+                                    ("%s: sep==true, string label, or valid type required "
+                                     .. "(type=%s sep=%s label=%s)"):format(
+                                        loc, tostring(t), tostring(row.sep), tostring(row.label))
                             end
                         end
+                        return true, nil
                     end
+                    local rows_ok, bad = validate_rows(dd.items, "items")
+                    check(rows_ok, "%s: dropdown items rows well-formed%s",
+                          name, bad and (": " .. bad) or "")
+                    local function run_cbs(list, path_pfx)
+                        for i, row in ipairs(list) do
+                            local loc = path_pfx .. "[" .. i .. "]"
+                            if type(row) == "table" then
+                                if (row.type == "card" or row.type == "group") and type(row.items) == "table" then
+                                    local ok2, err2 = run_cbs(row.items, loc .. ".items")
+                                    if not ok2 then return false, err2 end
+                                elseif row.type == "action_row" and type(row.buttons) == "table" then
+                                    for j, btn in ipairs(row.buttons) do
+                                        if type(btn) == "table" and type(btn.callback) == "function" then
+                                            local ok2, err2 = pcall(btn.callback)
+                                            if not ok2 then return false, loc .. ".buttons[" .. j .. "]: " .. tostring(err2) end
+                                        end
+                                    end
+                                else
+                                    for _, fn_key in ipairs({ "callback", "on_mute", "action_callback" }) do
+                                        if type(row[fn_key]) == "function" then
+                                            local ok2, err2 = pcall(row[fn_key])
+                                            if not ok2 then return false, loc .. "." .. fn_key .. ": " .. tostring(err2) end
+                                        end
+                                    end
+                                    if type(row.on_change) == "function" then
+                                        local ok2, err2 = pcall(row.on_change, row.value or 0)
+                                        if not ok2 then return false, loc .. ".on_change: " .. tostring(err2) end
+                                    end
+                                    if type(row.on_commit) == "function" then
+                                        local ok2, err2 = pcall(row.on_commit, row.value or 0)
+                                        if not ok2 then return false, loc .. ".on_commit: " .. tostring(err2) end
+                                    end
+                                end
+                            end
+                        end
+                        return true, nil
+                    end
+                    local cb_ok, cb_err = run_cbs(dd.items, "items")
                     check(cb_ok, "%s: all dropdown callbacks run without error%s",
                           name, cb_err and (": " .. cb_err) or "")
                 end
@@ -393,20 +440,35 @@ end
 -- --------------------------------------------------------------------
 
 set_canned("get-sink-volume",
-    "Volume: front-left: 39321 /  50% / -8.93 dB, front-right: 39321 /  50% / -8.93 dB\n")
+    "Volume: front-left: 39321 /  48% / -8.93 dB, front-right: 39321 /  52% / -8.93 dB\n")
 set_canned("get-sink-mute", "Mute: no\n")
-set_canned("list short sinks",
-    "0\talsa_output.pci-0000_00_1f.3.analog-stereo\tmodule-always-sink\n" ..
-    "1\talsa_output.pci-0000_01_00.1.hdmi-stereo\tmodule-always-sink\n")
+set_canned("pactl list sinks",
+    "Sink #0\n" ..
+    "\tName: alsa_output.pci-0000_00_1f.3.analog-stereo\n" ..
+    "\tDescription: Built-in Speakers\n" ..
+    "Sink #1\n" ..
+    "\tName: alsa_output.pci-0000_01_00.1.hdmi-stereo\n" ..
+    "\tDescription: HDMI Display Audio\n")
+set_canned("pactl list sink-inputs",
+    "Sink Input #7\n" ..
+    "\tSink: 0\n" ..
+    "\tMute: no\n" ..
+    "\tVolume: front-left: 32768 /  60% / 0 dB, front-right: 32768 /  60% / 0 dB\n" ..
+    "\t\tapplication.name = \"Firefox\"\n")
 set_canned("get-default-sink",
     "alsa_output.pci-0000_00_1f.3.analog-stereo\n")
 
 set_canned("get-source-volume",
     "Volume: front-left: 32768 /  42% / -12.00 dB, front-right: 32768 /  42% / -12.00 dB\n")
 set_canned("get-source-mute", "Mute: no\n")
-set_canned("list short sources",
-    "0\talsa_input.pci-0000_00_1f.3.analog-stereo\tmodule-echo-cancel\n" ..
-    "1\talsa_input.pci-0000_00_1f.3.analog-stereo.monitor\tmodule-echo-cancel\n")
+set_canned("pactl list sources",
+    "Source #0\n" ..
+    "\tName: alsa_input.pci-0000_00_1f.3.analog-stereo\n" ..
+    "\tDescription: Studio Mic\n" ..
+    "Source #1\n" ..
+    "\tName: alsa_input.pci-0000_00_1f.3.analog-stereo.monitor\n" ..
+    "\tDescription: Monitor of Built-in Speakers\n")
+set_canned("pactl list source-outputs", "")
 set_canned("get-default-source",
     "alsa_input.pci-0000_00_1f.3.analog-stereo\n")
 
@@ -464,13 +526,15 @@ do
     set_canned("get-sink-mute", "Mute: no\n")
     audio.on_event("Event 'change' on server #0")
 
-    -- Irrelevant pactl subscribe lines must be filtered out (0 forks).
+    -- sink-input events now refresh audio; source/client remain filtered out.
     exec_before = #exec_calls
-    audio.on_event("Event 'change' on sink-input #5")
     audio.on_event("Event 'change' on source #1")
     audio.on_event("Event 'new' on client #12")
     check(#exec_calls == exec_before,
           "audio: irrelevant pactl subscribe events trigger 0 refreshes")
+    audio.on_event("Event 'change' on sink-input #5")
+    check(#exec_calls == exec_before + 1,
+          "audio: sink-input subscribe event triggers refresh")
 
     -- Coalescing test: 5 rapid events while async is in flight -> 1 inflight + 1 follow-up.
     async_defer = true
@@ -493,11 +557,40 @@ do
           "audio: coalesced pending_refresh runs exactly 1 follow-up (total 2, got: %d)",
           #async_exec_calls - async_before)
 
-    -- Dropdown has volume/mute/sep/sink rows.
+    -- Dropdown uses 3 grouped cards (Master, Output Devices, Applications) with 0 sync execs.
+    local sync_dd_before = #sync_exec_calls
     local ok2, dd = pcall(audio.dropdown, {})
+    check(#sync_exec_calls == sync_dd_before,
+          "audio: dropdown makes 0 blocking panel.exec calls")
     check(ok2 and type(dd) == "table" and type(dd.items) == "table"
-          and #dd.items >= 4,
-          "audio: dropdown has volume/mute/sep/sink rows")
+          and #dd.items == 3
+          and dd.items[1].type == "card" and dd.items[1].title == "Master"
+          and dd.items[2].type == "card" and dd.items[2].title == "Output Devices"
+          and dd.items[3].type == "card" and dd.items[3].title == "Applications",
+          "audio: dropdown has Master, Output Devices, and Applications cards")
+    if ok2 and dd.items[1] and dd.items[2] and dd.items[3] then
+        local master_s = dd.items[1].items[1]
+        check(master_s and master_s.type == "slider" and master_s.max == 150
+              and master_s.mark == 100 and master_s.warn_above == true,
+              "audio: master slider supports 0..150%% with 100%% mark")
+        check(dd.items[2].items[1].label == "Built-in Speakers",
+              "audio: devices card shows human-readable Description (got: %s)",
+              tostring(dd.items[2].items[1].label))
+        local stream_s = dd.items[3].items[1]
+        check(stream_s and stream_s.type == "slider" and stream_s.label == "Firefox"
+              and type(stream_s.action_callback) == "function",
+              "audio: applications card shows Firefox stream with route toggle")
+        stream_s.action_callback()
+        local _, dd_exp = pcall(audio.dropdown, {})
+        local saw_move = false
+        for _, row in ipairs(dd_exp.items[3].items) do
+            if type(row.label) == "string" and row.label:find("HDMI Display Audio", 1, true) then
+                saw_move = true
+                if type(row.callback) == "function" then row.callback() end
+            end
+        end
+        check(saw_move, "audio: expanding stream route lists HDMI Display Audio")
+    end
 
     -- audio_mic: refresh via watch event, verify text, monitor filtering, zero-fork icon.
     mic.on_event("Event 'change' on source #0")
@@ -525,14 +618,18 @@ do
     set_canned("get-source-mute", "Mute: no\n")
     mic.on_event("Event 'change' on source #0")
 
-    -- audio_mic dropdown skips .monitor sources.
+    -- audio_mic dropdown skips .monitor sources (checked inside Input Devices card).
     local mdd_ok, mdd = pcall(mic.dropdown, {})
     local saw_monitor = false
     if mdd_ok and type(mdd) == "table" and type(mdd.items) == "table" then
-        for _, row in ipairs(mdd.items) do
-            if type(row) == "table" and type(row.label) == "string"
-               and row.label:find("%.monitor$") then
-                saw_monitor = true
+        for _, card in ipairs(mdd.items) do
+            if type(card) == "table" and type(card.items) == "table" then
+                for _, row in ipairs(card.items) do
+                    if type(row) == "table" and type(row.label) == "string"
+                       and (row.label:find("%.monitor$") or row.label:find("Monitor of", 1, true)) then
+                        saw_monitor = true
+                    end
+                end
             end
         end
     end
@@ -749,13 +846,21 @@ end
 -- mpris: canned playerctl / gdbus output, async caching, zero-fork icon.
 -- --------------------------------------------------------------------
 
+local SEP = string.char(31)
+
 local function set_two_players()
     set_canned("playerctl -l",
         "chromium.instance4630\nfirefox.instance_1_2599\n")
     set_canned("playerctl -p 'chromium.instance4630' status", "Stopped\n")
     set_canned("playerctl -p 'firefox.instance_1_2599' status", "Playing\n")
     set_canned("playerctl -p 'firefox.instance_1_2599' metadata",
-        "Some Video|Channel\n")
+        "Some Video" .. SEP .. "Channel" .. SEP .. "file:///tmp/art.png" .. SEP .. "180000000" .. SEP .. "45000000" .. SEP .. "/org/mpris/track/1\n")
+    set_canned("CanSeek", "(<true>,)\n")
+end
+
+local function mpris_text_str(res)
+    if type(res) == "table" then return res.text end
+    return res
 end
 
 local function set_no_players()
@@ -763,6 +868,7 @@ local function set_no_players()
     set_canned("ListNames", "")
     set_canned("PlaybackStatus", "")
     set_canned("Metadata", "")
+    set_canned("CanSeek", "")
 end
 
 do
@@ -771,12 +877,15 @@ do
         check(mpris.tick_ms() == 15000,
               "mpris: tick_ms() == 15000 (got: %s)", tostring(mpris.tick_ms()))
 
-        -- Nothing playing, no players on the bus.
+        -- Nothing playing, no players on the bus -> plain string (no controls).
         set_no_players()
         mpris.on_event("Stopped")
-        check(mpris.text({}) == "Nothing playing",
-              "mpris (empty): M.text == 'Nothing playing' (got: %s)",
-              tostring(mpris.text({})))
+        local empty_res = mpris.text({})
+        check(type(empty_res) == "string" and empty_res == "Nothing playing",
+              "mpris (empty): M.text == plain 'Nothing playing' (got: %s)",
+              tostring(empty_res))
+        check(mpris.dropdown_tick({}) == 0,
+              "mpris (empty): dropdown_tick returns 0")
 
         -- Two players: the default (first) player is Stopped while another
         -- is Playing — the widget must show the active one via exec_async.
@@ -787,9 +896,11 @@ do
               "mpris: background refresh uses panel.exec_async (0 blocking exec)")
 
         local exec_before = #exec_calls
-        local ok, s = pcall(mpris.text, {})
-        check(ok and s:find("Some Video", 1, true) ~= nil,
-              "mpris (two players): M.text shows the Playing player's title "
+        local ok, res = pcall(mpris.text, {})
+        local s = mpris_text_str(res)
+        check(ok and type(res) == "table" and type(res.controls) == "table"
+              and #res.controls == 2 and s:find("Some Video", 1, true) ~= nil,
+              "mpris (two players): M.text returns title + Prev/Next controls "
               .. "(got: %s)", ok and tostring(s) or "<error>")
         check(mpris.icon({ show_icon = true }) == "play",
               "mpris (two players): M.icon == 'play' (got: %s)",
@@ -797,31 +908,45 @@ do
         check(#exec_calls == exec_before,
               "mpris: M.text + M.icon trigger 0 subprocess forks (got: %d)",
               #exec_calls - exec_before)
+        check(mpris.dropdown_tick({}) == 1000,
+              "mpris (playing): dropdown_tick returns 1000")
 
+        local sync_dd = #sync_exec_calls
         local ok2, dd = pcall(mpris.dropdown, {})
+        check(#sync_exec_calls == sync_dd,
+              "mpris: dropdown makes 0 blocking panel.exec calls")
         check(ok2 and type(dd) == "table" and type(dd.title) == "string"
-              and dd.title:find("firefox", 1, true) ~= nil,
-              "mpris (two players): dropdown title contains 'firefox' "
+              and dd.title:find("firefox", 1, true) ~= nil
+              and #dd.items == 3
+              and dd.items[1].type == "card" and dd.items[1].title == "Now Playing"
+              and dd.items[2].type == "card" and dd.items[2].title == "Playback"
+              and dd.items[3].type == "card" and dd.items[3].title == "Players",
+              "mpris (two players): dropdown has 3 cards and title contains 'firefox' "
               .. "(got: %s)", ok2 and tostring(dd and dd.title) or "<error>")
 
-        -- Paused scenario: the active player is Paused -> pause icon.
+        -- Paused scenario: the active player is Paused -> pause icon, controls kept, tick=0.
         set_canned("playerctl -p 'firefox.instance_1_2599' status", "Paused\n")
         mpris.on_event("Paused")
         exec_before = #exec_calls
         check(mpris.icon({ show_icon = true }) == "pause",
               "mpris (paused): M.icon == 'pause' (got: %s)",
               tostring(mpris.icon({ show_icon = true })))
+        check(type(mpris.text({})) == "table",
+              "mpris (paused): M.text keeps Prev/Next controls while paused")
+        check(mpris.dropdown_tick({}) == 0,
+              "mpris (paused): dropdown_tick returns 0")
         check(#exec_calls == exec_before,
               "mpris (paused): M.icon triggers 0 subprocess forks")
 
-        -- Yandex Music case: long Cyrillic title, empty artist.
+        -- Yandex Music case: long Cyrillic title with '|' inside, empty artist.
         set_canned("playerctl -p 'firefox.instance_1_2599' metadata",
-            "Яндекс Музыка — собираем музыку и подкасты для вас|\n")
+            "Яндекс Музыка | собираем музыку и подкасты для вас" .. SEP .. SEP .. SEP .. "0" .. SEP .. "0" .. SEP .. "\n")
         set_canned("playerctl -p 'firefox.instance_1_2599' status", "Playing\n")
         mpris.on_event("Playing")
-        ok, s = pcall(mpris.text, {})
-        check(ok and s:find("Яндекс Музыка", 1, true) ~= nil,
-              "mpris (yandex): M.text contains the title (got: %s)",
+        ok, res = pcall(mpris.text, {})
+        s = mpris_text_str(res)
+        check(ok and s:find("Яндекс Музыка |", 1, true) ~= nil,
+              "mpris (yandex): M.text preserves '|' delimiter in title (got: %s)",
               ok and tostring(s) or "<error>")
         check(ok and s ~= "Nothing playing",
               "mpris (yandex): M.text is not 'Nothing playing'")
@@ -833,46 +958,50 @@ do
 
         -- Explicit player selection: opts.player picks that player.
         set_two_players()
-        ok, s = pcall(mpris.text, { player = "firefox.instance_1_2599" })
+        ok, res = pcall(mpris.text, { player = "firefox.instance_1_2599" })
+        s = mpris_text_str(res)
         check(ok and s:find("Some Video", 1, true) ~= nil,
               "mpris (explicit player): opts.player honoured (got: %s)",
               ok and tostring(s) or "<error>")
 
-        -- Dropdown switch: choosing a Stopped player falls back to Playing.
+        -- Dropdown switch: player list lives inside Players card (dd.items[3]).
         set_two_players()
         ok2, dd = pcall(mpris.dropdown, {})
         local switch_cb
-        if ok2 and type(dd) == "table" and type(dd.items) == "table" then
-            for _, row in ipairs(dd.items) do
+        if ok2 and type(dd) == "table" and type(dd.items) == "table" and dd.items[3] then
+            for _, row in ipairs(dd.items[3].items) do
                 if type(row) == "table" and type(row.label) == "string"
-                   and row.label:find("Switch to chromium", 1, true) then
+                   and row.label:find("chromium", 1, true) then
                     switch_cb = row.callback
                 end
             end
         end
         check(switch_cb ~= nil,
-              "mpris: dropdown lists detected player 'chromium'")
+              "mpris: dropdown Players card lists detected player 'chromium'")
         if switch_cb then
             local ok3 = pcall(switch_cb)
             check(ok3, "mpris: switch callback runs without error")
-            ok, s = pcall(mpris.text, {})
+            ok, res = pcall(mpris.text, {})
+            s = mpris_text_str(res)
             check(ok and s:find("Some Video", 1, true) ~= nil,
                   "mpris (switch): stopped preferred player falls back to "
                   .. "the active one (got: %s)",
                   ok and tostring(s) or "<error>")
         end
 
-        -- gdbus fallback: no playerctl, one MPRIS player, Paused.
+        -- gdbus fallback: escaped quotes + multi-artist join.
         set_canned("playerctl -l", "")
         set_canned("ListNames",
             "(['org.freedesktop.DBus', 'org.mpris.MediaPlayer2.vlc'])\n")
         set_canned("PlaybackStatus", "('Paused',)\n")
         set_canned("Metadata",
-            "{'xesam:title': <'Gdbus Song'>, 'xesam:artist': <['Gdbus Artist', 'Other']>}\n")
+            "{'xesam:title': <'Don\\'t Stop'>, 'xesam:artist': <['Artist One', 'Artist Two']>}\n")
         mpris.on_event("Paused")
-        ok, s = pcall(mpris.text, {})
-        check(ok and s:find("Gdbus Song", 1, true) ~= nil,
-              "mpris (gdbus): M.text contains gdbus title (got: %s)",
+        ok, res = pcall(mpris.text, { max_chars = 64 })
+        s = mpris_text_str(res)
+        check(ok and s:find("Don't Stop", 1, true) ~= nil
+              and s:find("Artist One, Artist Two", 1, true) ~= nil,
+              "mpris (gdbus): parses escaped quotes and joins artists (got: %s)",
               ok and tostring(s) or "<error>")
         check(mpris.icon({ show_icon = true }) == "pause",
               "mpris (gdbus): M.icon == 'pause' when Paused (got: %s)",
@@ -880,25 +1009,26 @@ do
 
         ok2, dd = pcall(mpris.dropdown, {})
         check(ok2 and type(dd) == "table" and type(dd.items) == "table"
-              and #dd.items >= 5,
-              "mpris: dropdown has control/player/stop rows")
-        if ok2 and type(dd) == "table" and type(dd.items) == "table" then
+              and #dd.items == 3,
+              "mpris: dropdown has 3 cards on gdbus fallback")
+        if ok2 and dd.items[3] then
             local has_player = false
-            for _, row in ipairs(dd.items) do
+            for _, row in ipairs(dd.items[3].items) do
                 if type(row) == "table" and type(row.label) == "string"
-                   and row.label:find("Switch to vlc", 1, true) then
+                   and row.label:find("vlc", 1, true) then
                     has_player = true
                 end
             end
             check(has_player, "mpris: dropdown lists detected player 'vlc'")
         end
 
-        -- No players at all -> placeholder row.
+        -- No players at all -> placeholder row inside Players card.
         set_no_players()
+        mpris.on_event("Stopped")
         ok2, dd = pcall(mpris.dropdown, {})
         local has_placeholder = false
-        if ok2 and type(dd) == "table" and type(dd.items) == "table" then
-            for _, row in ipairs(dd.items) do
+        if ok2 and dd.items[3] then
+            for _, row in ipairs(dd.items[3].items) do
                 if type(row) == "table" and row.label == "No media player running" then
                     has_placeholder = true
                 end
@@ -938,9 +1068,13 @@ do
 
         -- Two-player bus so click/scroll have an active player to control.
         set_two_players()
+        mpris.on_event("Playing")
+
+        check(mpris.click(0x110, 0, 0, {}) == false,
+              "mpris (click): left click returns false to open dropdown")
 
         local before = #exec_calls
-        mpris.click(0x110, 0, 0, {})
+        mpris.click(0x111, 0, 0, {})
         local saw_toggle = false
         for i = before + 1, #exec_calls do
             if exec_calls[i]:find("playerctl %-p 'firefox.instance_1_2599' play%-pause", 1, false) then
@@ -949,7 +1083,7 @@ do
             end
         end
         check(saw_toggle,
-              "mpris (click): left click issues 'playerctl -p <active> play-pause'")
+              "mpris (click): right click issues 'playerctl -p <active> play-pause'")
 
         before = #exec_calls
         mpris.scroll(1, {})
@@ -1476,15 +1610,16 @@ end
 do
     -- 1. audio / audio_mic shell-quote sink/source names containing single quotes.
     local audio = dofile(root .. "modules/audio.lua")
-    set_canned("pactl list short sinks", "1\tbad'sink\tPipeWire\ts32le\tRUNNING\n")
+    set_canned("pactl list sinks", "Sink #1\n\tName: bad'sink\n\tDescription: bad'sink\n")
     set_canned("get-default-sink", "bad'sink\n")
     set_canned("get-sink-volume", "Volume: front-left: 50%\n")
     set_canned("get-sink-mute", "Mute: no\n")
     exec_calls = {}
+    audio.on_event("Event 'change' on sink #1")
     local add = audio.dropdown({})
     local clicked_sink = false
-    if type(add) == "table" and type(add.items) == "table" then
-        for _, row in ipairs(add.items) do
+    if type(add) == "table" and type(add.items) == "table" and add.items[2] then
+        for _, row in ipairs(add.items[2].items) do
             if type(row) == "table" and row.label and row.label:find("bad'sink", 1, true) then
                 row.callback()
                 clicked_sink = true
@@ -1499,15 +1634,16 @@ do
           "regression/audio: sink name with single quote is shell-escaped")
 
     local mic = dofile(root .. "modules/audio_mic.lua")
-    set_canned("pactl list short sources", "2\tbad'src\tPipeWire\ts32le\tRUNNING\n")
+    set_canned("pactl list sources", "Source #2\n\tName: bad'src\n\tDescription: bad'src\n")
     set_canned("get-default-source", "bad'src\n")
     set_canned("get-source-volume", "Volume: front-left: 60%\n")
     set_canned("get-source-mute", "Mute: no\n")
     exec_calls = {}
+    mic.on_event("Event 'change' on source #2")
     local mdd = mic.dropdown({})
     local clicked_src = false
-    if type(mdd) == "table" and type(mdd.items) == "table" then
-        for _, row in ipairs(mdd.items) do
+    if type(mdd) == "table" and type(mdd.items) == "table" and mdd.items[2] then
+        for _, row in ipairs(mdd.items[2].items) do
             if type(row) == "table" and row.label and row.label:find("bad'src", 1, true) then
                 row.callback()
                 clicked_src = true
@@ -1543,8 +1679,9 @@ do
     set_canned("playerctl -l", "alpha\nbeta\n")
     set_canned("playerctl -p 'alpha' status", "Playing\n")
     set_canned("playerctl -p 'beta' status", "Paused\n")
-    set_canned("playerctl -p 'alpha' metadata", "A Long Song Title|Artist Name\n")
-    local mok, mtxt = pcall(mpris.text, { max_chars = "12" })
+    set_canned("playerctl -p 'alpha' metadata", "A Long Song Title" .. SEP .. "Artist Name\n")
+    local mok, mres = pcall(mpris.text, { max_chars = "12" })
+    local mtxt = mpris_text_str(mres)
     check(mok and type(mtxt) == "string" and #mtxt > 0,
           "regression/mpris: string max_chars works (got: %s)", tostring(mtxt))
     local before_icon = #exec_calls

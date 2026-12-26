@@ -56,12 +56,14 @@ function M.tick_ms() return 1000 end      -- optional: <= 0 disables polling; el
 function M.click(button, x, y, opts) end  -- optional: true = handled/redraw
 function M.scroll(delta, opts) end        -- optional
 function M.dropdown(opts) end             -- optional: drop-down contents
+function M.dropdown_tick(opts) return 0 end -- optional: ms until open refresh; <=0 off
 return M
 ```
 
 - `text(opts)` is required and is called on every tick and on creation. It may
-  return a string or a table `{ text = "...", fg = "...", bg = "..." }` for
-  per-state styling (see [Dynamic text styling](#dynamic-text-styling)).
+  return a string or a table `{ text = "...", fg = "...", bg = "...",
+  controls = { ... } }` for per-state styling and inline controls (see
+  [Dynamic text styling](#dynamic-text-styling)).
 - `icon(opts)` is refreshed together with the text; return an icon name from
   `[general] icons-path` (see
   [Configuration](Configuration.md#icon-files-icons-path)) and it is drawn
@@ -80,22 +82,80 @@ return M
 
 ### Drop-down contents
 
-`dropdown(opts)` returns `nil` or a table using either `items` or `lines`
-(`items` takes precedence — if `items` is a table, `lines` is ignored):
+`dropdown(opts)` returns `nil` or a table. `width` (px) is required for any
+drop-down; `title` is optional; `height` overrides the computed height.
 
-- informational: `{ width = 240, height = 90, lines = { "line 1", "line 2" } }`
-  — lines are drawn but not clickable;
-- interactive: `{ width = 260, title = "Volume", items = { ... } }` where each
-  entry is `{ label = "Volume +5%", callback = function(opts) ... end }`, a
-  separator is `{ sep = true }`, and an optional `height` overrides the computed
-  height. A row may carry `icon = "name"` — a named icon from `icons-path`,
-  drawn at 16 px to the left of the label and tinted like the label when
-  monochrome.
+```lua
+return {
+    width = 320,
+    title = "Mixer",
+    items = {
+        { type = "card", title = "Master", items = {
+            { label = "Speaker", value_text = "42%", callback = ... },
+        } },
+    },
+}
+```
 
-Tapping an item runs `callback(opts)`; mbar then refreshes the bar text and the
-drop-down and redraws. The drop-down is re-fetched every time it is opened. The
-number of rows is not capped; row label and title text are truncated to 128
+**Legacy forms** still work:
+
+- informational only: `{ width = 240, lines = { "line 1", "line 2" } }` — drawn
+  but not clickable;
+- flat interactive items: `{ width = 260, items = { { label = "...",
+  callback = ... }, { sep = true } } }` — with no cards present, all rows are
+  wrapped in one implicit card.
+
+**Cards.** Entries with `type = "card"` (or `"group"`) create a floating card
+with an optional `title`, containing nested `items`. A `type = "header"` entry
+is a section heading inside a card (`label`, or `title`); `{ sep = true }` or
+`type = "sep"` draws a divider. Cards are laid out as a vertical stack of
+rounded boxes; long drop-downs scroll with the wheel, and a scrollbar appears
+when content exceeds the view. Do not mix top-level cards and bare rows.
+
+**Card items.**
+
+- **Rows** (default, or `type = "row"`): `label`, `icon` (named icon from
+  `icons-path`, 16 px, tinted with the label), `value_text` (right-aligned
+  secondary text), `active` (accent colour), `muted` (dimmed, e.g. muted audio),
+  `danger` (danger colour; an active danger row also gets the danger
+  background), `disabled` (dimmed, non-clickable) and `callback(opts)`.
+- **Sliders** (`type = "slider"`): `label`, `min` (default `0`), `max` (default
+  `100`; if `max <= min` it becomes `min + 100`), clamped `value`, optional
+  numeric `mark` (tick line; defaults to `max`), `warn_above` (render the value
+  in `@warn` when above `mark`), `value_text` (automatic `NN%` when omitted and
+  the range is 0–100 or 0–150), and `disabled`. `icon` is used for a mute
+  button when `on_mute` is set (otherwise as a leading icon), `muted` dims
+  it; `action_label` / `action_callback` add a right-side button (also
+  `action_active`). `on_change(value, opts)` fires while dragging (throttled to
+  50 ms); `on_commit(value, opts)` (or `callback` as a fallback) fires once on
+  release. `on_mute(opts)` and `action_callback(opts)` run on their buttons.
+  Dragging temporarily overrides `value` with the pointer position, and mbar
+  refreshes the drop-down when the callback returns.
+- **Images** (`type = "image"`): `path` or `url` (local file or remote
+  http/https via the art cache), `fallback_icon` (or `icon`) shown when the
+  image cannot load, `title` (or `label`), `subtitle`, `size` (default `56`,
+  clamped to `32..96`), `disabled` and `callback(opts)` (the image tile is
+  clickable).
+- **Action rows** (`type = "action_row"`): `buttons = { { label, icon, active,
+  danger, disabled, callback } , ... }` up to 8 buttons sharing the row width;
+  `active` uses the selected style, `danger` the danger style, and `icon` is
+  drawn at 16 px beside the label.
+
+Tapping a row, image or button runs its callback with `opts`; mbar then
+refreshes the bar text and the open drop-down and redraws. A slider callback
+error is logged without disabling the widget; a failing `on_commit` follows the
+module error/backoff path. Labels, titles and subtitles are truncated to 128
 bytes.
+
+### Drop-down refresh tick
+
+If a module defines `M.dropdown_tick(opts)`, mbar calls it while its drop-down
+is open. Return the milliseconds until the next refresh (`50..60000`; values
+outside the range are clamped) or `<= 0` to stop; no return value defaults to
+1000 ms. Each refresh re-runs `M.text()` and `M.dropdown()` and redraws, and
+pauses while a slider is being dragged. A missing `dropdown_tick` disables the
+timer; an error is logged and retried after 1000 ms. `mpris.lua` uses it to
+advance the seek position once a second while playing.
 
 ## Dynamic text styling
 
@@ -122,13 +182,39 @@ end
 - Returning a string keeps the default styling. `fg`/`bg` are reset on every
   call, so returning a string clears any dynamic colours.
 
+### Inline bar controls
+
+The same returned table may carry clickable controls butted against the label:
+
+```lua
+return {
+    text = "Title — Artist",
+    controls = {
+        { label = "‹", side = "left", callback = function() prev() end },
+        { label = "›", side = "right", callback = function() next() end },
+    },
+}
+```
+
+- Each entry takes `label` and/or `icon` (a named icon from `icons-path`,
+  drawn at `icon_size`), `side = "left"` (default) or `"right"`, and
+  `callback(opts)`. Up to 8 controls are kept; entries with neither label nor
+  icon are dropped.
+- Controls render only on horizontal bars. A left click inside a control's
+  padded hit area runs its callback and consumes the click, so it does not
+  open the drop-down; other clicks still reach `M.click`.
+- The `controls` list is rebuilt from every `M.text()` call (like `fg`/`bg`), so
+  return it on each call or it disappears.
+
 ## Error recovery and reloading
 
-- If module loading or `M.init`, `M.tick_ms`, `M.text`, `M.click`, `M.scroll`
-  or a drop-down row callback raises an error, mbar logs
+- If module loading or `M.init`, `M.tick_ms`, `M.text`, `M.click`, `M.scroll`,
+  a bar-control callback, or a drop-down row/image/button/`on_mute`/
+  `action_callback`/`on_commit` callback raises an error, mbar logs
   `[lua] widget '<name>': <phase>: <error>` and shows a `!<name>` placeholder
-  instead of the bar text. Errors in `M.icon` and `M.dropdown` are logged via
-  `lw_log()` without disabling the widget.
+  instead of the bar text. Errors in `M.icon`, `M.dropdown`, `M.dropdown_tick`
+  and slider `on_change` are logged via `lw_log()` without disabling the
+  widget.
 - The widget is retried with an exponential backoff: 1 s, 2 s, 4 s, 8 s, 16 s,
   then every 30 s. Each retry drops the module table and its per-widget
   environment, stops its watches and `exec_async` jobs, clears the drop-down

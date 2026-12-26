@@ -4,6 +4,12 @@
 
 local U = {}
 
+-- Prefix a shell command with LC_ALL=C so CLI parsers never break on
+-- non-English locales.
+function U.lc_c(cmd)
+    return "LC_ALL=C " .. tostring(cmd)
+end
+
 -- POSIX single-quote shell escaping: embedded ' becomes '\''.
 function U.shq(s)
     return "'" .. tostring(s):gsub("'", "'\\''") .. "'"

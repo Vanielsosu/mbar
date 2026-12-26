@@ -18,6 +18,15 @@ only describes what each widget does.
 Common click semantics: left click does the main action, right click the
 secondary one, scroll where documented.
 
+All built-in drop-downs (clock, keyboard, tray, notifications, sysmon, the
+taskbar's quick menu) and the bundled Lua mixers/player use the same grouped-card layout:
+a modal popup with rounded cards, small section headings, hovered rows, scroll
+bars when content overflows and a title bar. Its colours are controlled by the
+`@dd_*`, `@card_*`, `@danger*` and `@warn` palette tokens documented in
+[Configuration](Configuration.md#colour-palettes-and-colours). Sliders support
+click-to-set, drag, and `on_commit` actions once released; search boxes and
+sliders keep the popup open and receive keys while active.
+
 ## taglist
 
 Reads tags from MangoWM (`get all-monitors` plus the live `watch all-monitors`
@@ -81,6 +90,10 @@ entries visible. `com.canonical.dbusmenu` takes priority over native
 `ContextMenu`: when an item exposes a dbusmenu (Steam, EasyEffects, Discord,
 …), both left and right clicks open its menu as a bar drop-down; otherwise left
 click calls `Activate` and right click calls `ContextMenu` (when supported).
+The menu uses grouped cards: a header card with the item title, a menu-items
+card with hovered rows, separators, dimmed disabled entries and `▸` submenu
+arrows, and an `‹ Back` header when inside a submenu. Empty menus show
+`No items`.
 
 ## clock
 
@@ -89,7 +102,11 @@ the current date/time (`format` defaults to `"%a %d %b %H:%M"`) and, when
 `calendar = true` (default), opens a month calendar on left click; click again
 to close. In the calendar `<` / `>` switch months (resetting to the current
 month when closed), `monday_first` changes the first column, and `alt_format`
-(default `"%H:%M:%S"`) renders a secondary footer line below the grid. Tick
+(default `"%H:%M:%S"`) renders a secondary footer line below the grid. The
+calendar is a single rounded card: month header with hoverable `‹`/`›` buttons,
+a separator, weekday row and day grid with today highlighted in the accent
+colour; the optional footer is a second card below it. Popup height is 308 px
+with the footer and 268 px without it (previously 262 / 236 px). Tick
 scheduling parses `strftime` specifiers while ignoring escaped `%%`: second
 specifiers tick every second, minute/hour specifiers tick on each wall-clock
 minute boundary, and date-only formats tick at midnight so it never drifts
@@ -134,7 +151,9 @@ row to select it directly (`switch_keyboard_layout,<1..N>`). The layout list
 comes from `[widget.keyboard] layouts` or, when empty, is read from MangoWM's
 config (`mango_config`, following `source` and `source_optional` includes and
 globs). If neither yields a list, the drop-down shows a single "Next layout"
-entry. Up to 16 layouts are supported; see
+entry. Up to 16 layouts are supported. The picker is a single grouped card
+titled **Keyboard layout**: the active layout is marked with an accent `●`,
+rows highlight on hover, and selecting one closes the popup; see
 [Widget-Options](Widget-Options.md#keyboard).
 
 ## caffeine
@@ -160,18 +179,51 @@ appends the unit string. Left click triggers an immediate refresh. See
 Shows CPU, RAM, GPU, VRAM and temperature readings selected with `show`
 (sampled once per second and shared across bars/monitors). Data comes from
 `/proc/stat` (total and per-core), `/proc/meminfo`, DRM sysfs
-(`gpu_busy_percent`, VRAM used/total) and `/sys/class/hwmon/*/temp*_input` (the
-hottest sensor plus named hwmon readings). Click opens a drop-down showing total
-CPU %, per-core load bars (`dd_columns`), RAM %, GPU %, VRAM used/total GiB, max
-temperature and up to 4 named `hwmon` sensor rows. Labels and colours are
-documented in [Widget-Options](Widget-Options.md#sysmon).
+(`gpu_busy_percent`, VRAM used/total, frequency) and
+`/sys/class/hwmon/*/temp*_input` (the hottest sensor plus named hwmon
+readings).
+
+Left click opens a grouped-card drop-down with two tabs:
+
+- **Overview** (default) — CPU card (total %, average frequency, CPU package
+  temperature, and per-core bars in 1–4 columns), Memory card (used/total GiB
+  and percent), one card per detected AMD/Intel GPU (core utilisation or clock,
+  frequency, temperature and VRAM when available), and a Sensors card listing
+  the remaining non-duplicate hwmon readings. The overview scrolls with the wheel when its
+  cards do not fit. `dd_columns` selects 1–4 CPU-core columns; `0` (default)
+  picks automatically: up to 8 CPUs uses 1 column, up to 32 uses 2, up to 64
+  uses 3, and more uses 4 (up to 256 CPUs).
+- **Task Manager** — a live process table from `/proc` with a search box, comm
+  grouping and CPU/RAM/Name sorting. Search filters the process `comm`
+  case-insensitively (UTF-8; `Esc` clears it while focused, `Backspace`
+  deletes, `Ctrl+Backspace`/`Ctrl+U` clear); the box starts focused when the
+  tab opens and focus ends when you click elsewhere. The **Group: ON/OFF**
+  control merges processes with the same `comm` and sums their CPU/RAM (default
+  ON; grouped rows show `comm (count)`). Click **Name**, **RAM** or **CPU %** to
+  sort; clicking the active column reverses the order (default CPU descending;
+  CPU colour turns warning at 30 % and danger at 80 %). Rows scroll with the
+  wheel and each has a **Kill** button: the first left click arms it as
+  **Confirm?** for 3 seconds, a second left click sends `SIGTERM`, and a right
+  click on an armed row sends `SIGKILL`. With grouping ON the signal goes to
+  every PID in the group; with grouping OFF it targets the single PID. Changing
+  the search, grouping or sort, switching tab, closing, rebuilding the view or
+  letting the confirmation expire disarms it; clicking a different **Kill**
+  button re-arms it for that row. `/proc` is scanned and the process table is
+  kept only while the Task Manager tab is open on the screen; switching back
+  to Overview, closing the drop-down or destroying the widget frees it, and
+  opening the tab samples immediately before the one-second refresh tick.
+
+Parsing and refresh happen only while a bar uses the widget; labels and colours
+are documented in [Widget-Options](Widget-Options.md#sysmon).
 
 ## notifications
 
 Bell with an unread counter that opens the notification-centre drop-down. Right
 click the bell (or click the **DND** button in the drop-down header) to toggle
 Do Not Disturb, muting alert sounds and dimming the bell/badge while keeping
-history and toasts. The server, sounds, history and centre rows are documented
-in [Notifications](Notifications.md); widget options are in
+history and toasts. The centre is laid out as a header card (**Notifications**
+title, **DND** toggle and **Clear all** button) above a history card; an empty
+centre shows `No notifications`. The server, sounds, history and centre rows
+are documented in [Notifications](Notifications.md); widget options are in
 [Widget-Options](Widget-Options.md#notifications) and popup styling in
 [Toasts](Toasts.md).

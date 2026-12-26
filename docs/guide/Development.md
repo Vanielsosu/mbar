@@ -13,7 +13,7 @@ for the complete file-by-file tree and static-archive breakdown:
 
 | Path | Contents |
 |---|---|
-| `src/main.c`, `src/version.h` | thin CLI entry point (flags documented in [Installation](Installation.md#configuration)) and `MBAR_VERSION` (`0.9.0`) |
+| `src/main.c`, `src/version.h` | thin CLI entry point (flags documented in [Installation](Installation.md#configuration)) and `MBAR_VERSION` (`0.10.0`) |
 | `src/core/` | `app`, `reactor` event loop, `arena` allocator, `statebus`, `bytebuf`, `dbus_glue` |
 | `src/platform/` | `CompositorBackend` vtable seam (`backend.h`) and MangoWM IPC socket backend (`mango_ipc.{c,h}`) |
 | `src/bar*.c`, `src/widget.{c,h}` | bar coordinator, pure layout/autohide engines, `src/bar_dropdown.c` (declarations in `src/bar_internal.h`), widget factory |
@@ -95,7 +95,7 @@ checks the pin against the tag's tarball. For end-user installation steps, see
 Version lives in `Makefile` (`VERSION`), `PKGBUILD` (`pkgver`), `rpm/mbar.spec`
 (`Version`), `packaging/nfpm.yaml` (`version`), `debian/changelog`,
 `src/version.h` (`MBAR_VERSION`) and the `config/config.toml` header comment
-(currently `0.9.0`); release docs (README, Installation, Backends, SPEC
+(currently `0.10.0`); release docs (README, Installation, Backends, SPEC
 changelog) use the same version in sections and artifact names.
 
 ## Continuous integration

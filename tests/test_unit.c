@@ -2182,8 +2182,19 @@ static void test_theme_and_color_cache(void) {
     CHECK(theme_resolve_rgba("@base", &c) &&
           theme_resolve_rgba("@sel_fg", &c) &&
           theme_resolve_rgba("@border", &c) &&
-          theme_resolve_rgba("@muted", &c),
-          "theme: all remaining @tokens resolve when inactive");
+          theme_resolve_rgba("@muted", &c) &&
+          theme_resolve_rgba("@dd_bg", &c) &&
+          theme_resolve_rgba("@card_bg", &c) &&
+          theme_resolve_rgba("@card_border", &c) &&
+          theme_resolve_rgba("@dd_header", &c) &&
+          theme_resolve_rgba("@dd_text", &c) &&
+          theme_resolve_rgba("@dd_text_dim", &c) &&
+          theme_resolve_rgba("@dd_hover", &c) &&
+          theme_resolve_rgba("@dd_track", &c) &&
+          theme_resolve_rgba("@danger", &c) &&
+          theme_resolve_rgba("@danger_bg", &c) &&
+          theme_resolve_rgba("@warn", &c),
+          "theme: all remaining @tokens (including dropdown tokens) resolve when inactive");
     CHECK(!theme_resolve_rgba("@unknown", &c) &&
           !theme_resolve_rgba(NULL, &c) &&
           !theme_resolve_rgba("@fg", NULL) &&

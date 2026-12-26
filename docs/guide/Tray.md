@@ -19,8 +19,12 @@ tray protocol used by KDE, Steam, Discord, Telegram, nm-applet, etc.
 - `com.canonical.dbusmenu` (`Menu` property) takes priority over native SNI
   actions — Steam, EasyEffects, Discord and most AppIndicator apps expose it.
   When dbusmenu is available, both left and right clicks open the menu as a bar
-  drop-down with separators and nested submenus; otherwise left click calls
-  `Activate` and right click calls `ContextMenu` (when supported).
+  drop-down; otherwise left click calls `Activate` and right click calls
+  `ContextMenu` (when supported). The drop-down draws two floating cards: a
+  header card with the item title (inside a submenu it also shows a clickable
+  `‹ Back` affordance), and an items card with hovered rows, separators,
+  dimmed label-disabled entries and `▸` submenu arrows. An empty menu shows
+  `No items` in the items card.
 - If the existing watcher disappears while mbar runs in observer mode, mbar
   re-claims `org.kde.StatusNotifierWatcher` on the next dispatch (no restart
   needed), and switches back to observer mode if another watcher appears.

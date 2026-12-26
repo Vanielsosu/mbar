@@ -81,10 +81,8 @@ void bar_set_panel_ops(Bar *bar, const BarPanelOps *ops, void *ud) {
 /* Unused-space context menu + Quick settings submenu                  */
 /* ------------------------------------------------------------------ */
 
-#define MENU_PAD_Y 8
-#define MENU_ROW_H 30
-#define MENU_SEP_H 9
-#define MENU_MIN_W 220
+#define MENU_CARD_PAD_Y 4
+#define MENU_MIN_W 228
 #define MENU_MAX_W 360
 
 enum {
@@ -289,14 +287,46 @@ static int menu_measure_text(Bar *bar, const char *text) {
     return tw;
 }
 
-static int menu_row_at(const MenuRow *rows, int n, int y) {
-    if (!rows || y < MENU_PAD_Y) return -1;
-    int cy = MENU_PAD_Y;
-    for (int i = 0; i < n; i++) {
-        int rh = rows[i].kind == MENU_ROW_SEP ? MENU_SEP_H : MENU_ROW_H;
-        if (y >= cy && y < cy + rh)
-            return rows[i].kind == MENU_ROW_SEP ? -1 : i;
-        cy += rh;
+typedef struct {
+    int start;
+    int end;
+    int y;
+    int h;
+} MenuCard;
+
+static bool menu_next_card(const MenuRow *rows, int n, int *pos, int *cy,
+                           MenuCard *out) {
+    int i = *pos;
+    while (i < n && rows[i].kind == MENU_ROW_SEP) i++;
+    if (i >= n) {
+        *pos = n;
+        return false;
+    }
+    int start = i;
+    while (i < n && rows[i].kind != MENU_ROW_SEP) i++;
+    int y = (*cy > DD_PAD) ? (*cy + DD_CARD_GAP) : DD_PAD;
+    int h = MENU_CARD_PAD_Y * 2 + (i - start) * DD_ROW_H;
+    out->start = start;
+    out->end = i;
+    out->y = y;
+    out->h = h;
+    *cy = y + h;
+    *pos = i;
+    return true;
+}
+
+static int menu_row_at(const MenuRow *rows, int n, int width, int x, int y) {
+    if (!rows || n <= 0 || x < 0 || y < DD_PAD) return -1;
+    if (width > 0 && (x < DD_PAD + 4 || x >= width - DD_PAD - 4)) return -1;
+    int pos = 0, cy = DD_PAD;
+    MenuCard c;
+    while (menu_next_card(rows, n, &pos, &cy, &c)) {
+        int rtop = c.y + MENU_CARD_PAD_Y;
+        int rbot = c.y + c.h - MENU_CARD_PAD_Y;
+        if (y >= rtop && y < rbot) {
+            int idx = c.start + (y - rtop) / DD_ROW_H;
+            return idx < c.end ? idx : -1;
+        }
     }
     return -1;
 }
@@ -323,21 +353,22 @@ static void menu_dd_size(Widget *w, int *width, int *height) {
     const MenuRow *rows = bar->menu.rows;
     int n = bar->menu.nrows;
     int max_w = 0;
-    int h = MENU_PAD_Y * 2;
-    for (int i = 0; i < n; i++) {
-        if (rows[i].kind == MENU_ROW_SEP) {
-            h += MENU_SEP_H;
-            continue;
+    int pos = 0, cy = DD_PAD;
+    MenuCard c;
+    while (menu_next_card(rows, n, &pos, &cy, &c)) {
+        for (int i = c.start; i < c.end; i++) {
+            int rw = menu_measure_text(bar, rows[i].label);
+            if (rows[i].value[0])
+                rw += 24 + menu_measure_text(bar, rows[i].value);
+            if (rw > max_w) max_w = rw;
         }
-        h += MENU_ROW_H;
-        int rw = menu_measure_text(bar, rows[i].label);
-        if (rows[i].value[0])
-            rw += 24 + menu_measure_text(bar, rows[i].value);
-        if (rw > max_w) max_w = rw;
     }
-    int dw = max_w + 28;
+    int dw = max_w + (DD_PAD + DD_CARD_PAD) * 2;
     if (dw < MENU_MIN_W) dw = MENU_MIN_W;
     if (dw > MENU_MAX_W) dw = MENU_MAX_W;
+    int h = cy + DD_PAD;
+    int min_h = DD_PAD * 2 + MENU_CARD_PAD_Y * 2 + DD_ROW_H;
+    if (h < min_h) h = min_h;
     *width = dw;
     *height = h;
 }
@@ -345,59 +376,52 @@ static void menu_dd_size(Widget *w, int *width, int *height) {
 static void menu_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     Bar *bar = w->bar;
     PangoLayout *layout = bar_dd_layout(bar);
-    double r, g, b, a;
-    int bg_op = bar_dd_bg_opacity(bar, w);
-
-    if (parse_color_bg("#201b14f2", bg_op, &r, &g, &b, &a) && a > 0.0) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        draw_rounded_rect(cr, 0, 0, width, height, 10);
-        cairo_fill(cr);
-    }
-    if (bg_op != 0 && parse_color("#ffffff18", &r, &g, &b, &a)) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        cairo_set_line_width(cr, 1.0);
-        draw_rounded_rect(cr, 0.5, 0.5, width - 1.0, height - 1.0, 10);
-        cairo_stroke(cr);
-    }
+    dd_draw_popup_bg(cr, width, height, bar_dd_bg_opacity(bar, w));
 
     pango_layout_set_font_description(layout, bar_font(bar));
     if (!bar->menu.rows) menu_rebuild_rows(bar);
     const MenuRow *rows = bar->menu.rows;
     int n = bar->menu.nrows;
-    int y = MENU_PAD_Y;
-    for (int i = 0; i < n; i++) {
-        if (rows[i].kind == MENU_ROW_SEP) {
-            if (parse_color("#333333ff", &r, &g, &b, &a)) {
-                cairo_set_source_rgba(cr, r, g, b, a);
-                cairo_rectangle(cr, 12, y + MENU_SEP_H / 2, width - 24, 1);
-                cairo_fill(cr);
+    int card_w = width - DD_PAD * 2;
+    if (card_w <= 0) return;
+
+    int pos = 0, cy = DD_PAD;
+    MenuCard c;
+    while (menu_next_card(rows, n, &pos, &cy, &c)) {
+        dd_draw_card(cr, DD_PAD, c.y, card_w, c.h);
+        for (int i = c.start; i < c.end; i++) {
+            int ry = c.y + MENU_CARD_PAD_Y + (i - c.start) * DD_ROW_H;
+            if (i > c.start && i != bar->menu.hover_idx &&
+                (i - 1) != bar->menu.hover_idx) {
+                dd_draw_sep(cr, DD_PAD + DD_CARD_PAD, ry,
+                            card_w - DD_CARD_PAD * 2);
             }
-            y += MENU_SEP_H;
-            continue;
+            if (i == bar->menu.hover_idx && card_w > 8) {
+                dd_draw_hover_rect(cr, DD_PAD + 4, ry + 1,
+                                   card_w - 8, DD_ROW_H - 2, 6.0);
+            }
+            int val_w = 0;
+            if (rows[i].value[0]) {
+                val_w = menu_measure_text(bar, rows[i].value);
+                const char *vcol = "@dd_header";
+                if (strcmp(rows[i].value, "ON") == 0) vcol = "@accent";
+                else if (strcmp(rows[i].value, "OFF") == 0) vcol = "@dd_text_dim";
+                else if (rows[i].kind == MENU_ROW_THEME)
+                    vcol = strcmp(rows[i].value, "none") == 0
+                               ? "@dd_text_dim" : "@accent";
+                draw_text(cr, layout, rows[i].value,
+                          width - DD_PAD - DD_CARD_PAD - val_w, ry,
+                          val_w + 4, DD_ROW_H, vcol, false);
+            }
+            int label_w = card_w - DD_CARD_PAD * 2 -
+                          (val_w > 0 ? val_w + 16 : 0);
+            if (label_w < 16) label_w = 16;
+            const char *lcol = rows[i].kind == MENU_ROW_BACK
+                                   ? "@accent" : "@dd_text";
+            draw_text(cr, layout, rows[i].label,
+                      DD_PAD + DD_CARD_PAD, ry, label_w, DD_ROW_H,
+                      lcol, false);
         }
-        if (i == bar->menu.hover_idx && width > 12 &&
-            parse_color("#ffffff1a", &r, &g, &b, &a)) {
-            cairo_set_source_rgba(cr, r, g, b, a);
-            draw_rounded_rect(cr, 6, y + 1, width - 12, MENU_ROW_H - 2, 6);
-            cairo_fill(cr);
-        }
-        int val_w = 0;
-        if (rows[i].value[0]) {
-            val_w = menu_measure_text(bar, rows[i].value);
-            const char *vcol = "#a0a0a0";
-            if (strcmp(rows[i].value, "ON") == 0) vcol = "#83e0f2";
-            else if (strcmp(rows[i].value, "OFF") == 0) vcol = "#808080";
-            else if (rows[i].kind == MENU_ROW_THEME)
-                vcol = strcmp(rows[i].value, "none") == 0 ? "#808080" : "#83e0f2";
-            draw_text(cr, layout, rows[i].value, width - 14 - val_w, y,
-                      val_w + 4, MENU_ROW_H, vcol, false);
-        }
-        int label_w = width - 28 - (val_w > 0 ? val_w + 16 : 0);
-        if (label_w < 16) label_w = 16;
-        const char *lcol = rows[i].kind == MENU_ROW_BACK ? "#a0a0a0" : "#d4d4d4";
-        draw_text(cr, layout, rows[i].label, 14, y, label_w, MENU_ROW_H,
-                  lcol, false);
-        y += MENU_ROW_H;
     }
 }
 
@@ -409,11 +433,11 @@ static const char *menu_next_theme(const char *cur) {
 }
 
 static bool menu_dd_click(Widget *w, uint32_t button, int x, int y) {
-    (void)x;
     if (button != BTN_LEFT) return false;
     Bar *bar = w->bar;
     if (!bar->menu.rows) menu_rebuild_rows(bar);
-    int idx = menu_row_at(bar->menu.rows, bar->menu.nrows, y);
+    int idx = menu_row_at(bar->menu.rows, bar->menu.nrows,
+                          bar_dropdown_width(bar), x, y);
     if (idx < 0 || idx >= bar->menu.nrows) return false;
     MenuRow chosen = bar->menu.rows[idx];
 
@@ -486,13 +510,18 @@ static bool menu_dd_click(Widget *w, uint32_t button, int x, int y) {
     }
 }
 
+static int menu_dd_hover_id(Widget *w, int x, int y) {
+    Bar *bar = w->bar;
+    if (!bar || x < 0 || y < 0) return -1;
+    int dd_w = bar_dropdown_width(bar);
+    int dd_h = bar_dropdown_height(bar);
+    if ((dd_w > 0 && x >= dd_w) || (dd_h > 0 && y >= dd_h)) return -1;
+    return menu_row_at(bar->menu.rows, bar->menu.nrows, dd_w, x, y);
+}
+
 static void menu_dd_motion(Widget *w, int x, int y) {
     Bar *bar = w->bar;
-    if (x < 0 || y < 0) {
-        bar->menu.hover_idx = -1;
-        return;
-    }
-    bar->menu.hover_idx = menu_row_at(bar->menu.rows, bar->menu.nrows, y);
+    bar->menu.hover_idx = menu_dd_hover_id(w, x, y);
 }
 
 static void menu_dd_close(Widget *w) {
@@ -508,6 +537,7 @@ static const struct WidgetOps g_menu_ops = {
     .dropdown_draw = menu_dd_draw,
     .dropdown_click = menu_dd_click,
     .dropdown_motion = menu_dd_motion,
+    .dropdown_hover_id = menu_dd_hover_id,
     .dropdown_close = menu_dd_close,
 };
 
@@ -1770,8 +1800,13 @@ void bar_tick(Bar *bar, long long now_ms) {
             bar_tick_widget(bar, w, i, w, now_ms);
         }
     }
-    if (bar->dd.open && bar->dd.close_at && now_ms >= bar->dd.close_at) {
-        bar_dropdown_close(bar);
+    if (bar->dd.open)
+        bar_dd_tick(bar, now_ms);
+    if (bar->dd.open && bar->dd.close_at) {
+        if (bar_dd_busy(bar))
+            bar->dd.close_at = 0;
+        else if (now_ms >= bar->dd.close_at)
+            bar_dropdown_close(bar);
     }
     /* While a drop-down is open the bar must stay visible: drop any pending
      * hide timer instead of hiding and losing the popup's anchor. */
@@ -1807,11 +1842,19 @@ long long bar_next_deadline(Bar *bar, long long now_ms) {
             best = w->next_tick;
         }
     }
-    if (bar->dd.open && bar->dd.close_at &&
-        (!best || bar->dd.close_at < best)) best = bar->dd.close_at;
-    if (bar->dd.open && bar->dd.dirty && bar->dd.frame_pending) {
-        long long fb = bar->dd.last_draw_ms + 33;
-        if (!best || fb < best) best = fb;
+    if (bar->dd.open) {
+        if (bar->dd.close_at && (!best || bar->dd.close_at < best))
+            best = bar->dd.close_at;
+        if (bar->dd.repeat_next_ms &&
+            (!best || bar->dd.repeat_next_ms < best))
+            best = bar->dd.repeat_next_ms;
+        if (bar->dd.next_tick_ms &&
+            (!best || bar->dd.next_tick_ms < best))
+            best = bar->dd.next_tick_ms;
+        if (bar->dd.dirty && bar->dd.frame_pending) {
+            long long fb = bar->dd.last_draw_ms + 33;
+            if (!best || fb < best) best = fb;
+        }
     }
     if (bar->ah.enabled && !bar->ah.hidden && bar->ah.hide_at &&
         (!best || bar->ah.hide_at < best)) best = bar->ah.hide_at;

@@ -34,13 +34,25 @@ Fallback tick interval is 30 s (`30000` ms).
 
 ## Dropdown
 
-Width 320, title `Audio — <default sink>`. Rows:
+Width 340, title `Audio — <active sink description>`, grouped into three
+cards:
 
-1. `Volume +5%`, `Volume -5%` (uses `step` when configured)
-2. `Mute` / `Unmute` (toggles the default sink)
-3. separator
-4. one row per `pactl list short sinks`; the default sink is prefixed `* ` and
-   clicking a row makes it the default (`pactl set-default-sink`)
+1. **Master** — a 0–150 % slider labelled with the active output device, with
+   a 100 % mark, `@warn` styling above 100 %, value text and a mute button.
+   Dragging updates the sink volume live (`on_change`, async); releasing
+   commits the final value (`on_commit`) and the window refreshes from
+   `pactl subscribe`.
+2. **Output Devices** — one row per `pactl list short sinks`, labelled with the
+   device description; the default sink has the active accent and clicking a
+   row makes it the default (`pactl set-default-sink`).
+3. **Applications** — one slider per playing sink-input with the same 0–150 %
+   range, mark and mute toggle. When more than one output device exists, each
+   stream also has a `⇄` button that expands to the device list; clicking a
+   device row moves that stream to it (`pactl move-sink-input`) and collapses
+   the list.
+
+Long lists scroll inside the drop-down. The old `Volume +`/`Volume -` rows are
+gone; the mouse wheel and `step` still adjust volume from the bar.
 
 ## Event-driven updates
 

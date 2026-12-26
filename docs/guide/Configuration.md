@@ -32,7 +32,7 @@ default and accepted value is documented in [Widget-Options](Widget-Options.md).
 `FILE`:
 
 ```text
-2026-12-16 02:40:23 [INFO] [startup] mbar 0.9.0 starting (log opened)
+2026-12-16 02:40:23 [INFO] [startup] mbar 0.10.0 starting (log opened)
 2026-12-16 02:40:23 [WARN] mbar: warning: IPC watch 'watch all-clients' unavailable, falling back to polling
 2026-12-16 03:10:23 [MEM] periodic: rss=18240 kB data=9024 kB
 2026-12-16 03:10:23 [INFO] [cache] icons=42 lua=310 kB
@@ -131,6 +131,24 @@ colour:
 | `@border` | borders |
 | `@muted` | dimmed text |
 | `@accent` | accent colour |
+
+Grouped drop-downs, cards, sliders and buttons use their own palette tokens.
+They are derived from `@bg`/`@fg` when a theme is active, so dark and light
+palettes stay readable; with `theme = "none"` they use these defaults:
+
+| Token | Meaning | Default |
+|---|---|---|
+| `@dd_bg` | drop-down panel background | `#181512f2` |
+| `@card_bg` | grouped-card background | `#26211cff` |
+| `@card_border` | grouped-card border | `#ffffff14` |
+| `@dd_header` | card/section headings and tab labels | `#a09b94` |
+| `@dd_text` | normal drop-down text and slider knob | `#e6e4e0` |
+| `@dd_text_dim` | dimmed text, disabled rows, slider marks | `#9a958e` |
+| `@dd_hover` | hovered row background | `#ffffff1a` |
+| `@dd_track` | slider track / button background | `#ffffff20` |
+| `@danger` | destructive text/buttons (e.g. kill, stop) | `#e06c75` |
+| `@danger_bg` | destructive button background | `#e06c752e` |
+| `@warn` | volume above the slider mark; warnings | `#e5c07b` |
 
 ```toml
 [general]

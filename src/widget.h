@@ -57,6 +57,17 @@ struct WidgetOps {
      * x = y = -1 when the pointer leaves). Widgets update their hovered row
      * here; bar.c repaints the drop-down if it is still open. */
     void (*dropdown_motion)(struct Widget *w, int x, int y);
+    void (*dropdown_release)(struct Widget *w, uint32_t button, int x, int y);
+    void (*dropdown_scroll)(struct Widget *w, int axis, int delta);
+    /* Return true if the key was handled (so ESC can clear search before closing). */
+    bool (*dropdown_key)(struct Widget *w, uint32_t key, uint32_t state,
+                         const char *utf8, uint32_t sym, uint32_t mods);
+    /* Return true while dragging a slider or a text input has focus. */
+    bool (*dropdown_busy)(struct Widget *w);
+    /* Optional periodic tick invoked only while this widget's drop-down is open. */
+    void (*dropdown_tick)(struct Widget *w, long long now_ms);
+    /* Hit-target id for motion dedup (-1 = none, -2 = always forward motion). */
+    int  (*dropdown_hover_id)(struct Widget *w, int x, int y);
     void (*dropdown_close)(struct Widget *w);
     /* Pointer hover inside the widget's own bar area (no button pressed). */
     void (*hover_enter)(struct Widget *w, int x, int y);

@@ -34,6 +34,7 @@ is modified or vendored by mbar.
 | cairo | drawing | LGPL-2.1 or MPL-1.1 | yes (dynamic linking) |
 | pango / pangocairo | text layout | LGPL-2.1 | yes (dynamic linking) |
 | gdk-pixbuf | loading icons and wallpapers | LGPL-2.1 | yes (dynamic linking) |
+| xkbcommon (`libxkbcommon`) | keyboard-key decoding for the task-manager search box | MIT | yes |
 | D-Bus (`libdbus-1`) | notifications, tray, dbusmenu | AFL-2.1 or GPL-2.0-or-later | yes (GPL-2+ may be upgraded to GPL-3) |
 | Lua (5.3 preferred, or system `lua`) | Lua widgets | MIT | yes |
 | librsvg (optional, via gdk-pixbuf) | SVG icons | LGPL-2.1 | yes (loaded by gdk-pixbuf at runtime) |

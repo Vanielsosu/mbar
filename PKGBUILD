@@ -1,12 +1,12 @@
 # Maintainer: mbar contributors
 pkgname=mbar
-pkgver=0.9.0
+pkgver=0.10.0
 pkgrel=1
 pkgdesc='Lightweight Wayland status bar for MangoWM, written in C'
 arch=('x86_64' 'aarch64')
 license=('GPL-3.0-or-later')
-optdepends=('curl: weather widget' 'librsvg: SVG icons' 'grim: taskbar window previews (fallback)' 'network-manager: network Lua widget' 'pipewire: notification sounds (pw-play)' 'libpulse: notification sounds (paplay)' 'alsa-utils: notification sounds (aplay)')
-depends=('wayland' 'cairo' 'pango' 'gdk-pixbuf2' 'dbus' 'lua')
+optdepends=('curl: weather widget and remote MPRIS artwork' 'librsvg: SVG icons' 'grim: taskbar window previews (fallback)' 'network-manager: network Lua widget' 'pipewire: notification sounds (pw-play)' 'libpulse: notification sounds (paplay)' 'alsa-utils: notification sounds (aplay)')
+depends=('wayland' 'cairo' 'pango' 'gdk-pixbuf2' 'libxkbcommon' 'dbus' 'lua')
 makedepends=('make' 'gcc' 'pkgconf')
 options=(!debug)
 # Straight from `git clone`, `makepkg -si` downloads the released tarball and
@@ -14,7 +14,7 @@ options=(!debug)
 # Run `make dist`, update sha256sums from `sha256sum mbar-<version>.tar.gz`,
 # then `make pkg` (reproducible tarball; the pin tracks the release tag).
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Vanielsosu/mbar/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('fe4160f017c5e1cdb106fc2dc2e1284dae9032773328952169c29dac039990f1')
+sha256sums=('1049ce93a59cb4a3eac059b77a930501d02c528b9e879a5d45252df498600849')
 
 build() {
     cd "$pkgname-$pkgver"

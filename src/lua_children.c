@@ -342,10 +342,11 @@ int l_panel_exec_async(lua_State *ls) {
 
 static void lw_watch_refresh(LuaWidgetData *d) {
     if (!d || d->broken) return;
-    /* Module callbacks resolve panel.* and mbar.* through their per-widget
-     * environment, so a text/watch callback that calls panel.watch() keeps
-     * registering against the same widget. */
     if (refresh_text(d) && d->bar) bar_redraw(d->bar);
+    if (d->widget && d->bar && bar_dropdown_is_open(d->bar) &&
+        bar_dropdown_owner(d->bar) == d->widget && d->dd_drag_item < 0) {
+        lw_refresh_open_dropdown(d);
+    }
 }
 
 /* Close a dead pipe and schedule a lazy respawn. */

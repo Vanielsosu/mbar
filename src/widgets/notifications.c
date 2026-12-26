@@ -12,12 +12,19 @@
 #include "render.h"
 #include "widget_int.h"
 
-#define DD_W 380
-#define DD_HEADER 42
-#define DD_ITEM_H 58
-#define DD_CLEAR_X(w) ((w) - 96)
-#define DD_DND_X(w)   ((w) - 168)
-#define DD_DND_W      62
+#define NW_DD_W          380
+#define NW_DD_HDR_H      44
+#define NW_DD_BTN_H      26
+#define NW_DD_BTN_GAP    6
+#define NW_DD_DND_W      54
+#define NW_DD_CLEAR_W    72
+#define NW_DD_CARD_PAD_Y 6
+#define NW_DD_ITEM_H     60
+#define NW_DD_EMPTY_H    44
+
+#define NW_HOVER_NONE    (-1)
+#define NW_HOVER_DND     1000
+#define NW_HOVER_CLEAR   1001
 
 typedef struct {
     int padding;
@@ -148,14 +155,50 @@ static void nw_tick(Widget *w, long long now_ms) {
         bar_redraw(w->bar);
 }
 
+typedef struct {
+    int card_x, card_w;
+    int hdr_y, hdr_h;
+    int dnd_x, dnd_y, dnd_w, dnd_h;
+    int clr_x, clr_y, clr_w, clr_h;
+    int list_y, list_h;
+    int rows_y;
+    int count;
+} NwDdGeom;
+
+static void nw_dd_geom(int width, Notify *n, NwDdGeom *g) {
+    memset(g, 0, sizeof(*g));
+    if (width <= 0) width = NW_DD_W;
+    int total = n ? notify_count(n) : 0;
+    g->count = nw_max_rows(n, total);
+
+    g->card_x = DD_PAD;
+    g->card_w = width - DD_PAD * 2;
+    g->hdr_y = DD_PAD;
+    g->hdr_h = NW_DD_HDR_H;
+
+    int btn_y = g->hdr_y + (g->hdr_h - NW_DD_BTN_H) / 2;
+    g->clr_w = NW_DD_CLEAR_W;
+    g->clr_h = NW_DD_BTN_H;
+    g->clr_x = g->card_x + g->card_w - DD_CARD_PAD - g->clr_w;
+    g->clr_y = btn_y;
+
+    g->dnd_w = NW_DD_DND_W;
+    g->dnd_h = NW_DD_BTN_H;
+    g->dnd_x = g->clr_x - NW_DD_BTN_GAP - g->dnd_w;
+    g->dnd_y = btn_y;
+
+    g->list_y = g->hdr_y + g->hdr_h + DD_CARD_GAP;
+    g->rows_y = g->list_y + NW_DD_CARD_PAD_Y;
+    int inner_h = g->count > 0 ? g->count * NW_DD_ITEM_H : NW_DD_EMPTY_H;
+    g->list_h = NW_DD_CARD_PAD_Y * 2 + inner_h;
+}
+
 static void dd_size(Widget *w, int *width, int *height) {
     (void)w;
-    Notify *n = notify_global();
-    int count = n ? notify_count(n) : 0;
-    count = nw_max_rows(n, count);
-    *width = DD_W;
-    *height = DD_HEADER + count * DD_ITEM_H + 12;
-    if (*height < 90) *height = 90;
+    NwDdGeom g;
+    nw_dd_geom(NW_DD_W, notify_global(), &g);
+    *width = NW_DD_W;
+    *height = g.list_y + g.list_h + DD_PAD;
 }
 
 static void fmt_age(long long time_ms, char *buf, size_t len) {
@@ -168,17 +211,31 @@ static void fmt_age(long long time_ms, char *buf, size_t len) {
     else snprintf(buf, len, "%lldd", s / 86400);
 }
 
-/* History row index under drop-down-local y, or -1 for the header / when y
- * is past the last item. Shared by dd_draw, dd_click and nw_dd_motion so the
- * highlight and the click always target the same row. */
-static int nw_dd_row_at(Widget *w, int y) {
-    (void)w;
-    Notify *n = notify_global();
-    if (!n || y < DD_HEADER) return -1;
-    int count = nw_max_rows(n, notify_count(n));
-    int k = (y - DD_HEADER) / DD_ITEM_H;
-    if (k < 0 || k >= count) return -1;
-    return k;
+/* Drop-down hit target under local (x, y): NW_HOVER_DND, NW_HOVER_CLEAR,
+ * history row index 0..count-1, or NW_HOVER_NONE. Shared by dd_draw,
+ * dd_click, nw_dd_hover_id and nw_dd_motion. */
+static int nw_dd_hit(Widget *w, int x, int y) {
+    if (x < 0 || y < 0) return NW_HOVER_NONE;
+    int dd_w = bar_dropdown_width(w->bar);
+    int dd_h = bar_dropdown_height(w->bar);
+    if (dd_w <= 0) dd_w = NW_DD_W;
+    if (x >= dd_w || (dd_h > 0 && y >= dd_h)) return NW_HOVER_NONE;
+
+    NwDdGeom g;
+    nw_dd_geom(dd_w, notify_global(), &g);
+    if (x >= g.dnd_x && x < g.dnd_x + g.dnd_w &&
+        y >= g.dnd_y && y < g.dnd_y + g.dnd_h)
+        return NW_HOVER_DND;
+    if (x >= g.clr_x && x < g.clr_x + g.clr_w &&
+        y >= g.clr_y && y < g.clr_y + g.clr_h)
+        return NW_HOVER_CLEAR;
+    if (g.count > 0 &&
+        x >= g.card_x + 4 && x < g.card_x + g.card_w - 4 &&
+        y >= g.rows_y && y < g.rows_y + g.count * NW_DD_ITEM_H) {
+        int k = (y - g.rows_y) / NW_DD_ITEM_H;
+        if (k >= 0 && k < g.count) return k;
+    }
+    return NW_HOVER_NONE;
 }
 
 /* Wrap `text` to at most max_lines lines of max_w pixels, ellipsizing the
@@ -203,6 +260,9 @@ static void draw_wrapped(cairo_t *cr, PangoLayout *layout,
 
     cairo_move_to(cr, x, y);
     pango_cairo_show_layout(cr, layout);
+    pango_layout_set_height(layout, -1);
+    pango_layout_set_width(layout, -1);
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
 }
 
 static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
@@ -210,56 +270,61 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     Notify *n = notify_global();
     PangoLayout *layout = bar_dd_layout(w->bar);
     double r, g, b, a;
-    if (parse_color_bg("#201b14f2", bar_dd_bg_opacity(w->bar, w),
-                       &r, &g, &b, &a) && a > 0.0) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        draw_rounded_rect(cr, 0, 0, width, height, 10);
-        cairo_fill(cr);
+
+    dd_draw_popup_bg(cr, width, height, bar_dd_bg_opacity(w->bar, w));
+    pango_layout_set_font_description(layout, bar_font(w->bar));
+
+    NwDdGeom gm;
+    nw_dd_geom(width, n, &gm);
+
+    /* Header card with title, DND toggle and Clear all button. */
+    dd_draw_card(cr, gm.card_x, gm.hdr_y, gm.card_w, gm.hdr_h);
+    int title_w = gm.dnd_x - (gm.card_x + DD_CARD_PAD) - 8;
+    if (title_w > 0) {
+        draw_text(cr, layout, "Notifications",
+                  gm.card_x + DD_CARD_PAD, gm.hdr_y, title_w, gm.hdr_h,
+                  "@dd_text", false);
     }
     bool dnd = notify_get_dnd(n);
-    draw_text(cr, layout, "Notifications", 12, 6, width - 188, 30,
-              "#d4d4d4", false);
-    int dnd_x = DD_DND_X(width);
-    const char *dnd_bg = dnd ? "#e06c7533" : "#ffffff14";
-    const char *dnd_fg = dnd ? "#e06c75" : "#9a9a9a";
-    if (parse_color(dnd_bg, &r, &g, &b, &a)) {
-        cairo_set_source_rgba(cr, r, g, b, a);
-        draw_rounded_rect(cr, dnd_x, 8, DD_DND_W, 26, 6);
-        cairo_fill(cr);
-    }
-    draw_text(cr, layout, "DND", dnd_x, 8, DD_DND_W, 26, dnd_fg, true);
-    draw_text(cr, layout, "Clear all", DD_CLEAR_X(width), 6, 84, 30,
-              "#83e0f2", false);
+    dd_draw_button(cr, layout, gm.dnd_x, gm.dnd_y, gm.dnd_w, gm.dnd_h,
+                   "DND", dnd, dnd, d->hover_idx == NW_HOVER_DND);
+    dd_draw_button(cr, layout, gm.clr_x, gm.clr_y, gm.clr_w, gm.clr_h,
+                   "Clear all", false, false, d->hover_idx == NW_HOVER_CLEAR);
 
+    /* History card. */
+    dd_draw_card(cr, gm.card_x, gm.list_y, gm.card_w, gm.list_h);
     int total = n ? notify_count(n) : 0;
-    if (total == 0) {
-        draw_text(cr, layout, "No notifications", 12, DD_HEADER, width - 24, 30,
-                  "#808080", true);
+    if (gm.count <= 0 || total == 0) {
+        draw_text(cr, layout, "No notifications",
+                  gm.card_x + DD_CARD_PAD, gm.rows_y,
+                  gm.card_w - DD_CARD_PAD * 2, NW_DD_EMPTY_H,
+                  "@dd_text_dim", true);
         return;
     }
-    int count = nw_max_rows(n, total);
-    int y = DD_HEADER;
-    for (int k = 0; k < count; k++) {
+    int y = gm.rows_y;
+    for (int k = 0; k < gm.count; k++) {
         const Notification *nt = notify_get(n, total - 1 - k);
-        if (!nt) continue;
-        if (k == d->hover_idx && width > 16 &&
-            parse_color("#ffffff1a", &r, &g, &b, &a)) {
-            cairo_set_source_rgba(cr, r, g, b, a);
-            draw_rounded_rect(cr, 8, y + 2, width - 16, DD_ITEM_H - 4, 6);
-            cairo_fill(cr);
+        if (!nt) {
+            y += NW_DD_ITEM_H;
+            continue;
         }
-        const char *uc = nt->urgency == 2 ? "#e06c75"
-                       : nt->urgency == 0 ? "#808080" : "#83e0f2";
+        if (k == d->hover_idx && gm.card_w > 8) {
+            dd_draw_hover_rect(cr, gm.card_x + 4, y + 2,
+                               gm.card_w - 8, NW_DD_ITEM_H - 4, 6.0);
+        }
+        const char *uc = nt->urgency == 2 ? "@danger"
+                       : nt->urgency == 0 ? "@dd_text_dim" : "@accent";
         if (parse_color(uc, &r, &g, &b, &a)) {
             cairo_set_source_rgba(cr, r, g, b, a);
-            cairo_rectangle(cr, 6, y + 4, 3, DD_ITEM_H - 10);
+            draw_rounded_rect(cr, gm.card_x + 8, y + 8,
+                              3, NW_DD_ITEM_H - 16, 1.5);
             cairo_fill(cr);
         }
         cairo_surface_t *icon = notify_notification_icon(n, nt);
-        int tx = 16; /* text column: indented when an icon is present */
+        int tx = gm.card_x + 19; /* indented when an icon is present */
         if (icon) {
-            int ix = 14;
-            int iy = y + (DD_ITEM_H - 28) / 2;
+            int ix = gm.card_x + 17;
+            int iy = y + (NW_DD_ITEM_H - 28) / 2;
             if (nt->icon_data != NULL) {
                 /* Raw image-data avatars can be 64-256px: clip to a circle
                  * so they cannot cover the row text. */
@@ -271,23 +336,22 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
             } else {
                 render_icon_fit(cr, icon, ix, iy, 28, 28);
             }
-            tx = 46;
+            tx = gm.card_x + 51;
         }
+        int content_r = gm.card_x + gm.card_w - DD_CARD_PAD;
         char age[16];
         fmt_age(nt->time_ms, age, sizeof(age));
-        draw_text(cr, layout, age, width - 60, y + 4, 48, 20, "#808080", false);
-        draw_text(cr, layout, nt->summary[0] ? nt->summary : nt->app_name, tx,
-                  y + 2, width - 60 - tx, 22, "#e0e0e0", false);
-        draw_wrapped(cr, layout, bar_font(w->bar), nt->body, tx, y + 24,
-                     width - tx - 12, 2, 15, "#9a9a9a");
-        if (k < count - 1) {
-            if (parse_color("#333333ff", &r, &g, &b, &a)) {
-                cairo_set_source_rgba(cr, r, g, b, a);
-                cairo_rectangle(cr, 12, y + DD_ITEM_H - 1, width - 24, 1);
-                cairo_fill(cr);
-            }
+        draw_text(cr, layout, age, content_r - 44, y + 4, 44, 20,
+                  "@dd_text_dim", false);
+        draw_text(cr, layout, nt->summary[0] ? nt->summary : nt->app_name,
+                  tx, y + 4, content_r - 48 - tx, 22, "@dd_text", false);
+        draw_wrapped(cr, layout, bar_font(w->bar), nt->body,
+                     tx, y + 26, content_r - tx, 2, 15, "@dd_text_dim");
+        if (k < gm.count - 1) {
+            dd_draw_sep(cr, gm.card_x + DD_CARD_PAD, y + NW_DD_ITEM_H - 1,
+                        gm.card_w - DD_CARD_PAD * 2);
         }
-        y += DD_ITEM_H;
+        y += NW_DD_ITEM_H;
     }
 }
 
@@ -296,46 +360,43 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     NotifWidgetData *d = w->data;
     Notify *n = notify_global();
     if (!n) return false;
-    int dd_w = bar_dropdown_width(w->bar);
-    if (dd_w <= 0) dd_w = DD_W;
-    if (y < DD_HEADER) {
-        if (x >= DD_CLEAR_X(dd_w)) {
-            notify_clear(n);
-        } else if (x >= DD_DND_X(dd_w) && x < DD_DND_X(dd_w) + DD_DND_W) {
-            notify_toggle_dnd(n);
-        }
-        d->hover_idx = -1;
+    int hit = nw_dd_hit(w, x, y);
+    if (hit == NW_HOVER_CLEAR) {
+        notify_clear(n);
+        d->hover_idx = NW_HOVER_NONE;
+        bar_redraw(w->bar);
+        bar_dropdown_refresh_size(w->bar);
+        return true;
+    }
+    if (hit == NW_HOVER_DND) {
+        notify_toggle_dnd(n);
         bar_redraw(w->bar);
         return true;
     }
-    int k = nw_dd_row_at(w, y);
-    if (k < 0) return true;
+    if (hit < 0) return true;
     int total = notify_count(n);
     int count = nw_max_rows(n, total);
-    if (k >= count) return true;
-    const Notification *nt = notify_get(n, total - 1 - k);
+    if (hit >= count) return true;
+    const Notification *nt = notify_get(n, total - 1 - hit);
     if (nt) notify_dismiss(n, nt->id);
-    d->hover_idx = -1;
+    d->hover_idx = NW_HOVER_NONE;
     bar_redraw(w->bar);
+    bar_dropdown_refresh_size(w->bar);
     return true;
+}
+
+static int nw_dd_hover_id(Widget *w, int x, int y) {
+    return nw_dd_hit(w, x, y);
 }
 
 static void nw_dd_motion(Widget *w, int x, int y) {
     NotifWidgetData *d = w->data;
-    int row = -1;
-    if (x >= 0 && y >= 0) {
-        int dd_w = bar_dropdown_width(w->bar);
-        if (dd_w <= 0) dd_w = DD_W;
-        int dd_h = bar_dropdown_height(w->bar);
-        if (x < dd_w && (dd_h <= 0 || y < dd_h))
-            row = nw_dd_row_at(w, y);
-    }
-    d->hover_idx = row;
+    d->hover_idx = nw_dd_hit(w, x, y);
 }
 
 static void nw_dd_close(Widget *w) {
     NotifWidgetData *d = w->data;
-    if (d) d->hover_idx = -1;
+    if (d) d->hover_idx = NW_HOVER_NONE;
 }
 
 static void nw_destroy(Widget *w) { free(w->data); }
@@ -376,6 +437,7 @@ Widget *notifications_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_draw = dd_draw,
         .dropdown_click = dd_click,
         .dropdown_motion = nw_dd_motion,
+        .dropdown_hover_id = nw_dd_hover_id,
         .dropdown_close = nw_dd_close,
         .destroy = nw_destroy,
         .topics = STATEBUS_TOPIC_NOTIFY,

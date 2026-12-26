@@ -143,7 +143,7 @@ Unified clock and date widget (`date` was removed in `v0.9.0`).
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `format` | string | `%a %d %b %H:%M` | `strftime` format (`%%`-aware: `%S`/`%T`/`%X`/`%r`/`%c`/`%s` tick every second; `%M`/`%R`/`%H`/`%I`/`%k`/`%l`/`%p`/`%P`/`%z`/`%Z` tick every minute; other formats tick at midnight) |
-| `alt_format` | string | `%H:%M:%S` | secondary `strftime` line shown below the calendar grid; empty hides the footer and shrinks calendar height from 262 px to 236 px |
+| `alt_format` | string | `%H:%M:%S` | secondary `strftime` line shown in its own card below the calendar grid; empty hides the footer and shrinks popup height from 308 px to 268 px |
 | `calendar` | bool | `true` | left click (`BTN_LEFT` only) toggles the drop-down month calendar; displayed month resets to today on close |
 | `padding` | int | `10` | horizontal padding, px |
 | `radius` | int | `4` | background corner radius, px |
@@ -209,7 +209,7 @@ The widget hides itself while no data is available and needs `curl`.
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `show` | string | `cpu,ram,gpu,vram,temp` | items to display; each token is substring-matched against `cpu`, `ram`, `gpu`, `vram`, `temp` and drawn in that fixed order (a token containing `vram` also contains `ram`) |
-| `dd_columns` | int | `0` | drop-down core columns: `0` = auto (1 column for ≤ 16 cores, 2 columns for 17–32 cores; `MAX_CPU = 32`), or `1`..`4` fixed (clamped) |
+| `dd_columns` | int | `0` | Overview CPU-core columns: `0` = auto (1 column for ≤ 8 CPUs, 2 for 9–32, 3 for 33–64, 4 for 65–256; `MAX_CPU = 256`), or `1`..`4` fixed (clamped) |
 | `padding` | int | `10` | horizontal padding, px |
 | `radius` | int | `4` | background corner radius, px |
 | `fg` | colour | `#d4d4d4` | text colour |
@@ -219,6 +219,12 @@ The widget hides itself while no data is available and needs `curl`.
 | `label_gpu` | string | `G` | prefix before the GPU percentage |
 | `label_vram` | string | `V` | prefix before the VRAM usage |
 | `label_temp` | string | `T` | prefix before the temperature |
+
+The drop-down opens on the **Overview** tab. **Task Manager** is built in and
+has no extra options: it defaults to comm grouping ON and CPU-descending sort,
+refreshes once a second while open, samples `/proc` and keeps the process table
+only while that tab is visible, and disarms a pending **Confirm?** kill after
+3 seconds (see [Widgets](Widgets.md#sysmon) for the controls).
 
 ### notifications
 
@@ -280,8 +286,13 @@ contract, `M.icon()`, dynamic `M.text()` tables and drop-down rows are on
 | `icon` | string | `volume` | unmuted icon name; while muted, `icon_mute` is used if set, else `icon` if it was set, else `mute` |
 | `icon_mute` | string | `mute` | muted icon name (fallback order: `icon_mute` → `icon` → `mute`) |
 | `label` | string | `no pactl` | text when `pactl` is unavailable or reports no volume |
-| `step` | int | `5` | volume change step percentage for scroll and drop-down `Volume +`/`-` actions |
+| `step` | int | `5` | percentage step for mouse-wheel volume changes; drop-down sliders are continuous 0–150 % |
 
+The bar keeps scroll-to-adjust and click-to-mute; the drop-down is a
+**Master** card with a 0–150 % slider (mark at 100 %, `@warn` above it, value
+text, mute button), an **Output Devices** card and an **Applications** card
+with one slider per playing stream plus per-stream mute and, when several
+output devices exist, a `⇄` button that expands the device list for routing.
 Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`.
 
 ### audio_mic
@@ -295,9 +306,14 @@ Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`.
 | `icon` | string | `mic` | unmuted icon name; while muted, `icon_mute` is used if set, else `icon` if it was set, else `mic_mute` |
 | `icon_mute` | string | `mic_mute` | muted icon name (fallback order: `icon_mute` → `icon` → `mic_mute`) |
 | `label` | string | `no pactl` | text when `pactl` is unavailable or reports no volume |
-| `step` | int | `5` | volume change step percentage for scroll and drop-down `Volume +`/`-` actions |
+| `step` | int | `5` | percentage step for mouse-wheel volume changes; drop-down sliders are continuous 0–150 % |
 
-Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`.
+The bar keeps scroll-to-adjust and click-to-mute; the drop-down is a
+**Master** card with a 0–150 % slider (mark at 100 %, `@warn` above it, value
+text, mute button), an **Input Devices** card and a **Recording** card with
+one slider per recording stream plus per-stream mute and, when several input
+devices exist, a `⇄` button that expands the device list for routing. Uses the
+shared options `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`.
 
 ### clock_extra
 
@@ -385,7 +401,16 @@ fallback). See [Lua mpris](Lua-mpris.md).
 | `label` | string | `Nothing playing` | text when nothing is playing |
 | `max_chars` | int | `28` | maximum text length; a cut title gets a trailing `…` |
 
-Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and
+When a track is Playing or Paused, the bar label is flanked by inline `‹`
+(previous) and `›` (next) controls; between them it shows `Title — Artist`
+(or title, artist or player name if fields are missing). The grouped-card
+drop-down is 320 px wide and has a **Now Playing** card (artwork or fallback
+icon, title, artist), a **Playback** card (seek slider disabled unless
+`CanSeek`, with elapsed/total time; **Prev**, **Play**/**Pause**, **Next** and
+danger-styled **Stop** buttons) and a **Players** card listing every player
+with the active one marked. While open on a Playing player the seek position
+refreshes once a second; dragging the slider pauses position updates until
+release. Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and
 `hover_bg`.
 
 ### network

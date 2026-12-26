@@ -8,6 +8,7 @@ Build-Depends: debhelper-compat (= 13),
                libcairo2-dev,
                libpango1.0-dev,
                libgdk-pixbuf-2.0-dev,
+               libxkbcommon-dev,
                libdbus-1-dev,
                liblua5.3-dev
 Standards-Version: 4.6.2

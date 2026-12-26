@@ -17,6 +17,10 @@ defaults and shared host options.
 no Playing/Paused track (or an empty title) the widget shows `label` (default
 `Nothing playing`).
 
+While a track is Playing or Paused, a horizontal bar shows clickable inline
+`‹` (previous) and `›` (next) controls on either side of the label. They are
+horizontal-only; on an upright vertical bar the label is shown without them.
+
 With `show_icon = true`, icon override precedence is:
 
 - Playing: `icon_play` → `icon` → `play`
@@ -42,25 +46,33 @@ precedence over a player selected in the drop-down on the next refresh.
 
 ## Interactions
 
-- **Left click** — play/pause on the active player (async via
-  `panel.exec_async`).
+- **Left click** — returns `false`, so the bar opens the drop-down (except on
+  the inline `‹`/`›` controls, which send previous/next).
+- **Right click** or **middle click** — play/pause on the active player (async
+  via `panel.exec_async`).
 - **Scroll up** — next track; **scroll down** — previous track (async).
-- **Right click** — returns `false`; the bar opens the drop-down.
 
 ## Dropdown
 
-Width 280, title `Media — <active player>`:
+Width 320, title `Media — <active player>`. Three cards:
 
-1. `Play/Pause`, `Next`, `Previous`
-2. separator
-3. one `Switch to <player>` row per detected player (with none:
-   `No media player running`)
-4. separator
-5. `Stop`
+1. **Now Playing** — 60 px artwork (cover art from the track URL, local file or
+   remote http/https through the art cache) or a fallback play/pause icon,
+   track title, and artist or status line. With no player it shows
+   `Nothing playing` / `No media player running`.
+2. **Playback** — when the track length is known, a seek slider with
+   elapsed/total time (`value_text`), disabled unless the player reports
+   `CanSeek`; **Prev**, **Play**/**Pause**, **Next** and danger-styled
+   **Stop** buttons (disabled when no player). Dragging pauses live position
+   updates; releasing seeks.
+3. **Players** — one row per detected player, with the active player marked;
+   with none it shows `No media player running`.
 
 Choosing a player switches immediately, so the bar text and controls follow it
 (unless a `player` option is configured in `[widget.lua.mpris]`, which
-overrides the drop-down selection on the next refresh).
+overrides the drop-down selection on the next refresh). While the drop-down is
+open on a Playing player, the seek position refreshes once a second; multiple
+monitor bars share the state.
 
 ## Event-driven updates
 

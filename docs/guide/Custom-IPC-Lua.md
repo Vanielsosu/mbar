@@ -8,8 +8,16 @@ you do not have to write a C backend: mbar's [Lua widget API](Lua-Widgets.md)
 `M.dropdown`, and `mbar.publish` / `mbar.subscribe`) is enough to build full,
 event-driven replacements in Lua.
 
-This page walks through five complete, copy-pasteable Lua widgets saved under
-`~/.config/mbar/widgets/` (the default `[lua] dir`):
+> **Bundled modules available:** All five widgets below now ship directly in
+> `modules/` (`ipc_workspaces.lua`, `ipc_taskbar.lua`, `ipc_layout.lua`,
+> `ipc_keyboard.lua`, `ipc_tray.lua`, sharing `modules/_ipc.lua` and
+> `modules/_util.lua`) and install to `/usr/share/mbar/modules/`. The bundled
+> compositor widgets auto-detect **Hyprland** (legacy `.conf` and 0.56+ Lua
+> config), **Sway**, **Niri**, and **River (classic)** — override via
+> `backend = "auto" | "hyprland" | "hyprland-lua" | "sway" | "niri" | "river"`
+> in `[widget.lua.<name>]`. You can use `"lua:ipc_workspaces"` etc. without
+> copying anything; the walkthrough below also documents standalone Hyprland
+> snippets if you prefer to fork your own copy in `~/.config/mbar/widgets/`.
 
 1. **[Workspaces / Tags](#1-workspaces--tags-ipc_workspaceslua)** (`lua:ipc_workspaces`)
 2. **[Taskbar / Window Switcher](#2-taskbar--window-switcher-ipc_taskbarlua)** (`lua:ipc_taskbar`)
@@ -29,6 +37,16 @@ equivalent commands on other compositors.
 - **Hyprland examples:** `hyprctl`, `jq`, and `socat` (for live push events on
   `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock`). Without
   `socat`, each widget still works via its `M.tick_ms()` fallback.
+  The full code blocks below target **legacy `.conf` Hyprland** (verified on
+  **0.55.4**). On **Hyprland 0.56+ (Lua config, verified on 0.57.2)**,
+  `hyprctl keyword` returns `unknown request` and `hyprctl dispatch` expects
+  Lua `hl.dsp.*` expressions — see the 0.56+ drop-in replacements noted in
+  sections 1–3 and the [Verified compatibility](#verified-compatibility) table
+  below.
+  Adding `2>/dev/null` isn't enough to hide `hyprctl`'s stdout error message
+  when `HYPRLAND_INSTANCE_SIGNATURE` is unset (e.g., testing on another
+  compositor), which prints `jq: parse error` to stderr; that is harmless, or
+  guard refreshes with `if not os.getenv("HYPRLAND_INSTANCE_SIGNATURE") then return end`.
 - **Custom tray example:** `gdbus` (part of GLib, usually already installed) —
   or any CLI tool/script that prints your tray items.
   Note that mbar's built-in `tray` widget is already compositor-independent
@@ -165,6 +183,22 @@ fg = "#d4d4d4"
 bg = "#2a2a2a"
 bg_opacity = 80
 ```
+
+> **Hyprland 0.56+ (Lua config):** `hyprctl dispatch workspace <target>` fails
+> with a Lua syntax error (`dispatch` is shorthand for `hl.dispatch(...)`).
+> Replace `switch_ws` with:
+>
+> ```lua
+> local function switch_ws(target)
+>     local expr = "hl.dsp.focus({ workspace = " .. string.format("%q", tostring(target)) .. " })"
+>     panel.exec_async("hyprctl dispatch " .. sh_quote(expr), function()
+>         dirty = true
+>     end)
+> end
+> ```
+>
+> Verified with workspace IDs/names (`"2"`), `"e+1"`, `"e-1"`, and `"empty"` on
+> Hyprland 0.57.2.
 
 ---
 
@@ -319,6 +353,28 @@ show_icon = true
 padding = 8
 ```
 
+> **Hyprland 0.56+ (Lua config):** Replace the three `hyprctl dispatch` calls
+> with Lua `hl.dsp.*` calls (verified on Hyprland 0.57.2):
+>
+> - Scroll (`M.scroll`):
+>   ```lua
+>   local cmd = (delta > 0) and "hyprctl dispatch 'hl.dsp.window.cycle_next()'"
+>                            or "hyprctl dispatch 'hl.dsp.window.cycle_next({ next = false })'"
+>   ```
+>   (`{ prev = true }`, `"prev"`, and `{ direction = "prev" }` are silently
+>   ignored and still cycle forward; `{ next = false }` cycles backwards.)
+> - Focus window:
+>   ```lua
+>   local expr = "hl.dsp.focus({ window = " .. string.format("%q", "address:" .. c.addr) .. " })"
+>   panel.exec_async("hyprctl dispatch " .. sh_quote(expr), function() dirty = true end)
+>   ```
+>   The `address:` prefix is mandatory — a bare `0x...` address logs
+>   `hl.focus: window not found`.
+> - Close focused window:
+>   ```lua
+>   panel.exec_async("hyprctl dispatch 'hl.dsp.window.close()'", function() dirty = true end)
+>   ```
+
 ---
 
 ## 3. Window Layout Switcher (`ipc_layout.lua`)
@@ -329,12 +385,23 @@ right click.
 
 - Starting in **Hyprland 0.54**, `scrolling` is a built-in layout (you can add
   it directly to `layouts = "dwindle,master,scrolling"`).
-- On **Hyprland 0.56+** (Lua config), use dot notation
-  (`hyprctl -j getoption general.layout`) and `hyprctl eval` in place of
-  `keyword`.
-- External `hyprctl keyword general:layout …` changes do not emit
-  `configreloaded>>` on `.socket2.sock`; the 5 s `M.tick_ms()` fallback picks
-  them up automatically.
+- On **Hyprland 0.56+ (Lua config)**, `hyprctl keyword general:layout <name>`
+  returns `unknown request`; replace `set_layout` with `hyprctl eval`:
+  ```lua
+  local function set_layout(name)
+      local expr = "hl.config({ general = { layout = " .. string.format("%q", name) .. " } })"
+      panel.exec_async("hyprctl eval " .. sh_quote(expr), function()
+          current = name
+          dirty = true
+      end)
+  end
+  ```
+  `hyprctl -j getoption general:layout` and `general.layout` both work on
+  0.57.2 (legacy 0.55.4 only accepts `general:layout`, and `hyprctl eval`
+  returns `eval is only supported with the lua config manager`).
+- External `hyprctl keyword general:layout …` (or `hyprctl eval` `hl.config`)
+  changes do not emit `configreloaded>>` on `.socket2.sock`; the 5 s
+  `M.tick_ms()` fallback picks them up automatically.
 
 Save as `~/.config/mbar/widgets/ipc_layout.lua`:
 
@@ -598,6 +665,11 @@ show_icon = true
 padding = 6
 ```
 
+`ipc_keyboard.lua` works verbatim on both Hyprland 0.55.4 (`.conf`) and 0.57.2
+(Lua config). Note that for names without parentheses (e.g. `"Russian"`),
+`format_short()` takes the first two characters in title case (`"Ru"` rather
+than `"RU"`).
+
 ---
 
 ## 5. Custom IPC Tray (`ipc_tray.lua`)
@@ -806,26 +878,104 @@ widgets can return `0` from `M.tick_ms()`.
 To adapt the five widgets to another compositor, swap the query, dispatch, and
 watch commands:
 
-| Feature | Hyprland | Sway | Niri | River |
+| Feature | Hyprland (`.conf` / 0.56+ Lua) | Sway | Niri | River (classic `0.3.x`) |
 |---|---|---|---|---|
-| **Workspaces / Tags** | `hyprctl -j workspaces` / `dispatch workspace <id>` | `swaymsg -t get_workspaces` / `swaymsg workspace <name>` | `niri msg -j workspaces` / `niri msg action focus-workspace <idx>` | `river-bedload -print tags` / `riverctl set-focused-tags <mask>` |
-| **Taskbar / Windows** | `hyprctl -j clients` / `dispatch focuswindow address:<addr>` | `swaymsg -t get_tree` / `swaymsg '[con_id=<id>] focus'` | `niri msg -j windows` / `niri msg action focus-window --id <id>` | `lswt -j` / `wlrctl toplevel focus app_id:<id>` (add `title:<title>` matchspec when multiple windows share an `app_id`) |
-| **Layout** | `hyprctl -j getoption general:layout` / `keyword general:layout <name>` (0.56+: `getoption general.layout` / `eval`) | `swaymsg -t get_tree` / `swaymsg layout toggle split tabbed stacking` | `niri msg action switch-preset-column-width` | `riverctl send-layout-cmd rivertile "main-location <side>"` |
-| **Keyboard layout** | `hyprctl -j devices` / `switchxkblayout <dev> next` | `swaymsg -t get_inputs` / `swaymsg input type:keyboard xkb_switch_layout next` | `niri msg -j keyboard-layouts` / `niri msg action switch-layout next` | No built-in query IPC (`riverctl keyboard-layout <layout>` sets the XKB keymap rather than querying it; use XKB `-options "grp:..."` or reload a single layout) |
-| **Live event stream (`panel.watch`)** | `socat -u UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock -` | `swaymsg -t subscribe -m '["workspace","window","input"]'` | `niri msg -j event-stream` | `river-bedload -watch focused` (or `ristate`) |
+| **Workspaces / Tags** | `hyprctl -j workspaces` / `dispatch workspace <id>` (0.56+: `dispatch 'hl.dsp.focus({ workspace = "<id>" })'`) | `swaymsg -rt get_workspaces` / `swaymsg workspace <name>` | `niri msg -j workspaces` / `niri msg action focus-workspace <idx>` | `river-bedload -print active -minified` / `riverctl set-focused-tags <mask>` |
+| **Taskbar / Windows** | `hyprctl -j clients` / `dispatch focuswindow address:<addr>` (0.56+: `dispatch 'hl.dsp.focus({ window = "address:<addr>" })'`) | `swaymsg -rt get_tree` / `swaymsg '[con_id=<id>] focus'` | `niri msg -j windows` / `niri msg action focus-window --id <id>` | `lswt -c iat` (unescape `\,`) or `wlrctl toplevel list` / `wlrctl toplevel focus app_id:<id> title:<title>` |
+| **Layout** | `hyprctl -j getoption general:layout` / `keyword general:layout <name>` (0.56+: `getoption general.layout` or `general:layout`, and `eval "hl.config({ general = { layout = '<name>' } })"`) | `swaymsg -rt get_tree` / `swaymsg layout toggle split tabbed stacking` | `niri msg action switch-preset-column-width` | `river-bedload -print layout -minified` / `riverctl send-layout-cmd rivertile "main-location <side>"` |
+| **Keyboard layout** | `hyprctl -j devices` / `switchxkblayout <dev> next` | `swaymsg -rt get_inputs` / `swaymsg input type:keyboard xkb_switch_layout next` | `niri msg -j keyboard-layouts` / `niri msg action switch-layout next` | No built-in query IPC (`riverctl keyboard-layout <layout>` sets the XKB keymap rather than querying it; use XKB `-options "grp:..."` or reload a single layout) |
+| **Live event stream (`panel.watch`)** | `socat -u UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock -` | `swaymsg -t subscribe -m '["workspace","window","input"]'` | `niri msg -j event-stream` | `river-bedload -watch focused -minified` (tags) / `stdbuf -oL lswt -w` (windows) |
 | **Tray** | Built-in `tray` (or `ipc_tray.lua` via `gdbus`) | Built-in `tray` (or `ipc_tray.lua`) | Built-in `tray` (or `ipc_tray.lua`) | Built-in `tray` (or `ipc_tray.lua`) |
+
+> **`panel.watch()` line buffer (`LUA_WATCH_MAX = 64 KiB`):** mbar uses a
+> heap-grown `ByteBuf` per watch (`src/lua_widget_internal.h`,
+> `src/lua_children.c`), capped at **64 KiB** (matching `LUA_EXEC_MAX`). Long
+> JSON event lines from Sway (up to 3904 bytes observed live), Niri
+> (`WindowsChanged` 744 bytes observed live), and River (`river-bedload -minified`)
+> arrive intact without truncation.
+>
+> - **River `river-bedload`:** still pass `-minified` (default output is
+>   multi-line indented JSON). For window events, use `stdbuf -oL lswt -w` so
+>   output is line-buffered when piped.
+
+**Bundled `modules/ipc_*.lua` parity features:**
+
+- All refreshes run asynchronously via `panel.exec_async` with in-flight
+  coalescing (falling back to sync `panel.exec` when `exec_async` is absent).
+- `ipc_workspaces`: supports `monitor = "<output>"` across all 4 compositors,
+  window counts `(N)` on Hyprland/Sway/Niri, `urgent` (`!`) on Sway/Niri/River,
+  `+ Next empty workspace` on Hyprland/Sway/Niri, `tags = "1,2,3"` fallback on
+  River without `river-bedload`, and optional `inline_controls = true`
+  (clickable per-workspace bar controls, up to 8 on horizontal bars).
+- `ipc_taskbar`: unified `clients`-list scroll cycling across all 4 compositors,
+  workspace `name`/`idx` mapping on Niri, `lswt -c iat` comma unescaping on
+  River, and optional `inline_controls = true` (clickable `‹` / `›` controls).
+- `ipc_layout`: normalizes Sway's `"stacked"` ↔ `"stacking"` (and fixes parent
+  container lookup), and tracks River's last `main-location` separately from
+  the `river-bedload` generator name (`"rivertile"`).
+- `ipc_keyboard`: parses Hyprland `activelayout>>` and Niri
+  `KeyboardLayoutSwitched` in-place with zero subprocess forks.
+
+**Sway, Niri & River notes from live testing:**
+
+- On **Sway**, use `-rt` (`--raw`) for JSON queries so output stays JSON
+  regardless of whether stdout is a TTY or pipe. Also,
+  `swaymsg layout toggle split tabbed stacking` acts on the focused
+  **container**: the workspace node itself can stay `"splith"` while a child
+  container node toggles between `"tabbed"` and `"stacked"`.
+- On **Niri**, `keyboard-layouts` returns `{"names":[...],"current_idx":0}`
+  (0-based). `niri msg action focus-workspace 2` works when windows exist on
+  dynamic workspaces; there is no global layout mode switcher (`switch-preset-column-width`
+  changes the focused column width preset).
+- On **River**, **`river 0.5.2`** (Arch `extra/river`) is the rewritten
+  non-monolithic compositor (`river-window-management-v1` only): it ships
+  **no** `riverctl`, **no** `rivertile`, and **no** `zriver_status_manager_v1` /
+  `zriver_control_v1`. Classic River (`riverctl`, `rivertile`,
+  `river-bedload`, `ristate`) is packaged as **`river-classic`** (`0.3.18`).
+  Both still link `zwlr_foreign_toplevel_manager_v1`, `ext_foreign_toplevel_list_v1`,
+  and `wlr_layer_shell_v1` (in `river 0.5.2`, layer-shell requires the chosen
+  window manager to bind `river_layer_shell_v1`).
+- On **River (classic)** with **`lswt 2.0.0`**:
+  - `lswt -j` emits **invalid JSON** (the hex `identifier` value is unquoted),
+    so `lswt -j | jq` fails with a parse error.
+  - `lswt -j -w` fails (`Alternative output formats are not supported in watch mode.`).
+  - Use `lswt -c iat` instead — note that `lswt`'s `write_custom()` escapes
+    commas as `\,` and prints `<NULL>` for missing fields (`modules/_ipc.lua`
+    handles both). `lswt` prefers `ext-foreign-toplevel-list-v1`, so
+    `activated`/`fullscreen`/`minimized`/`maximized` report `unsupported` on
+    `river-classic 0.3.18`; `wlrctl toplevel list`, `focus`, and `close` work,
+    and `riverctl focus-view next|previous` / `riverctl close` work.
+  - `river-bedload 0.2.0` was inspected from source (not run live because
+    Zig 0.15 was not installed).
+
+## Verified compatibility
+
+All five bundled widgets, the 64 KiB `ByteBuf` watch buffer, and core runtime
+paths were re-tested live in isolated environments (without modifying system
+packages) against real compositors:
+
+| Target | Version tested | Status | Key findings |
+|---|---|---|---|
+| **Hyprland (legacy `.conf`)** | `0.55.4` | Pass | Auto-detected as `hyprland`; workspaces, taskbar cycling, layout switching, and `.socket2.sock` work live. `general.layout` returns `no such option`; `hyprctl eval` is Lua-config-only. |
+| **Hyprland (Lua config)** | `0.57.2` | Pass | Auto-detected as `hyprland-lua`; workspaces, taskbar cycling/close, layout `eval`, keyboard switching, and `.socket2.sock` all work live using `hl.dsp.*` and `hl.config(...)`. |
+| **Sway** | `1.12` | Pass | Full `subscribe` JSON lines (687–3904 bytes) arrive intact via `ByteBuf` and fan out over StateBus. Counts, urgent, `+ Next empty`, `stacked`↔`stacking` wrap, and unified window cycling all verified live. |
+| **Niri** | `26.04` | Pass | Full `event-stream` lines (including 744-byte `WindowsChanged`) arrive intact via `ByteBuf`. Named workspaces, counts, `+ Next empty`, `[name]` labels in `ipc_taskbar`, and in-place `KeyboardLayoutSwitched` all verified live. |
+| **River (classic)** | `0.3.18` (`lswt 2.0.0`, `wlrctl 0.2.2`) | Pass (with tool limits) | Auto-detected as `river`; `opts.tags` fallback, `lswt -c iat` comma unescaping, `wlrctl toplevel focus`, `riverctl`, and `last_location` tracking all work live. `lswt -j` emits invalid JSON (unquoted `identifier`). `river-bedload 0.2.0` was source-inspected (needs Zig 0.15; pass `-minified`). |
+| **River (non-monolithic)** | `0.5.2` | No built-in IPC | `river-window-management-v1` only — no `riverctl`, `rivertile`, or `zriver_status_manager_v1` / `zriver_control_v1`. IPC depends on your chosen external WM. |
+| **Custom tray (`ipc_tray.lua`)** | Private D-Bus + custom `list_cmd` | Pass | Async D-Bus query parsed apostrophe-containing GVariant titles (`"My's Async App"`), called `Activate(0, 0)`, and ran custom `list_cmd`/`activate_cmd`. |
+| **mbar runtime** | `0.10.0` (`./mbar`) | Pass | Verified `ByteBuf` watch buffer (no 512-byte truncation), shared `panel.watch()` deduplication, StateBus fan-out, ASan/UBSan clean, and `lua tests/lua/test_modules.lua` (`415 passed, 0 failed`). |
 
 ---
 
 ## Putting it all together (`config.toml`)
 
+Using the bundled `modules/ipc_*.lua` modules (no `[lua] dir` copy needed;
+`backend` defaults to `"auto"`):
+
 ```toml
 [general]
 font = "JetBrainsMono Nerd Font 12"
 bg_opacity = 85
-
-[lua]
-dir = "~/.config/mbar/widgets"
 
 [bar-1]
 output = ""
@@ -836,17 +986,20 @@ center = ["lua:ipc_taskbar"]
 right = ["lua:ipc_keyboard", "clock", "lua:ipc_tray"]
 
 [widget.lua.ipc_workspaces]
+backend = "auto"    # "auto" | "hyprland" | "hyprland-lua" | "sway" | "niri" | "river"
 padding = 8
 
 [widget.lua.ipc_layout]
-layouts = "dwindle,master"
+backend = "auto"
 show_icon = true
 
 [widget.lua.ipc_taskbar]
+backend = "auto"
 max_chars = 36
 show_icon = true
 
 [widget.lua.ipc_keyboard]
+backend = "auto"
 format = "short"
 show_icon = true
 

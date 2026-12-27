@@ -5,6 +5,9 @@ tests/test_unit
 *.pkg.tar.zst
 .package/
 .pkgroot/
+# makepkg leftovers (extracted release tarball and staged package root)
+/pkg/
+/src/mbar-*/
 /.verify/
 /.ref/
 /.wiki/

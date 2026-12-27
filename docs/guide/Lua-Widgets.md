@@ -299,9 +299,10 @@ end
   multiple bars), mbar runs a single OS subprocess and fans out each stdout line
   to every attached callback, refreshing each notified widget once per batch.
 - There is no fixed per-widget watch limit: watch and `exec_async` storage
-  grows on demand, and the main loop sizes its polling fd array from active
-  children. It returns `true` when the helper was started (or attached to an
-  existing shared watch), `nil` on failure.
+  grows on demand, each watch buffers partial lines in a heap-grown `ByteBuf`
+  capped at **64 KiB** (`LUA_WATCH_MAX`), and the main loop sizes its polling
+  fd array from active children. It returns `true` when the helper was started
+  (or attached to an existing shared watch), `nil` on failure.
 - After the child exits, the watch is respawned lazily **2 seconds later** by
   the main loop (a failed respawn is retried 2 s later).
 - Callback errors are logged and do not stop the watch or fan-out to other
@@ -484,7 +485,7 @@ is listed in [Widget-Options](Widget-Options.md#bundled-lua-widgets).
 
 ### Bundled helper modules
 
-Two underscore-prefixed helper modules also ship in `modules/` (and install to
+Three underscore-prefixed helper modules also ship in `modules/` (and install to
 `/usr/share/mbar/modules/`) for reuse via `require()`:
 
 - `modules/_util.lua` — shared utilities: shell quoting (`shq`), whitespace
@@ -493,6 +494,10 @@ Two underscore-prefixed helper modules also ship in `modules/` (and install to
   `exec_async`, `exec_detached`).
 - `modules/_pactl.lua` — parameterized PulseAudio/PipeWire `pactl` widget
   factory shared by `audio.lua` and `audio_mic.lua`.
+- `modules/_ipc.lua` — compositor detection (`resolve_backend`), Lua quoting,
+  watch command definitions, CSV/tag-mask helpers shared by the bundled
+  multi-compositor custom-IPC widgets (`ipc_workspaces.lua`, `ipc_taskbar.lua`,
+  `ipc_layout.lua`, `ipc_keyboard.lua`; see [Custom IPC (Lua)](Custom-IPC-Lua.md)).
 
 Because modules loaded with `require()` execute in the global environment (`_G`)
 rather than a widget's per-module `_ENV`, pass the widget's bound `panel` (or

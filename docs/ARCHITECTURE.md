@@ -288,8 +288,8 @@ that a module might `require()`; they are bound with no widget context and
 `panel.watch`/`exec_async`/`mbar.subscribe` warn when called without one.
 
 `src/lua_children.c` keeps the child plumbing in dynamic arrays: `panel.exec`
-(blocking, 64 KiB cap), `panel.watch` (line-buffered, `LUA_WATCH_BUF` 512-byte
-line buffer, lazy 2 s respawn) and `panel.exec_async` (heap-grown `ByteBuf`
+(blocking, 64 KiB cap), `panel.watch` (line-buffered, heap-grown `ByteBuf`
+capped at `LUA_WATCH_MAX` 64 KiB, lazy 2 s respawn) and `panel.exec_async` (heap-grown `ByteBuf`
 output, still capped at `LUA_EXEC_MAX` 64 KiB). Identical `panel.watch` commands
 are shared across widgets; there is no fixed per-widget watch/job count and the
 main loop sizes its poll fd array from `lua_widget_watch_fd_count()`.

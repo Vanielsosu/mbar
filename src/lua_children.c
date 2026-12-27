@@ -84,7 +84,7 @@ static void lw_shared_watch_close_child(SharedWatch *sw) {
         kill(-sw->pid, SIGTERM);
         sw->pid = 0;
     }
-    sw->len = 0;
+    bytebuf_clear(&sw->buf);
 }
 
 static void lw_shared_watch_destroy(LuaHost *h, SharedWatch *sw) {
@@ -100,6 +100,7 @@ static void lw_shared_watch_destroy(LuaHost *h, SharedWatch *sw) {
         }
     }
     lw_shared_watch_close_child(sw);
+    bytebuf_free(&sw->buf);
     if (h && h->L) {
         for (int i = 0; i < sw->nsubs; i++) {
             if (sw->subs[i].cb_ref != LUA_NOREF)
@@ -192,7 +193,7 @@ static bool lw_spawn_pipe(const char *cmd, bool new_pgroup,
 static bool lw_watch_spawn(SharedWatch *sw) {
     if (!lw_spawn_pipe(sw->cmd, true, &sw->fd, &sw->pid, "watch"))
         return false;
-    sw->len = 0;
+    bytebuf_clear(&sw->buf);
     sw->respawn_at = 0;
     return true;
 }
@@ -248,6 +249,7 @@ int l_panel_watch(lua_State *ls) {
         return 1;
     }
     sw->fd = -1;
+    bytebuf_init(&sw->buf);
     sw->cmd = strdup(cmd);
     if (!sw->cmd) {
         free(sw);
@@ -434,34 +436,53 @@ static void lw_watch_refresh_owners(LuaHost *h, SharedWatch *sw) {
     if (owners != stack_owners) free(owners);
 }
 
-/* Drain one ready SharedWatch pipe: read up to 4096 bytes, split into lines,
- * fan each line out to every attached subscriber, then refresh each notified
- * widget once. */
+/* Drain one ready SharedWatch pipe: read up to 16 KiB, split into lines
+ * (heap-grown ByteBuf capped at LUA_WATCH_MAX), fan each line out to every
+ * attached subscriber, then refresh each notified widget once. */
 static void lw_watch_drain(SharedWatch *sw) {
     if (!sw || sw->in_drain || sw->dead_pending || sw->fd < 0) return;
     LuaHost *h = lua_host();
     sw->in_drain = true;
     bool dead = false;
     bool any = false;
-    char buf[1024];
+    char buf[4096];
     size_t total = 0;
-    while (total < 4096 && !sw->dead_pending && sw->fd >= 0) {
+    while (total < 16384 && !sw->dead_pending && sw->fd >= 0) {
         ssize_t n = read(sw->fd, buf, sizeof(buf));
         if (n > 0) {
             total += (size_t)n;
-            for (ssize_t i = 0; i < n && !sw->dead_pending; i++) {
-                char c = buf[i];
-                if (c == '\n') {
-                    char line[LUA_WATCH_BUF];
-                    size_t llen = sw->len;
-                    memcpy(line, sw->buf, llen);
-                    line[llen] = '\0';
-                    sw->len = 0;
-                    lw_watch_fanout_line(sw, line, llen);
-                    any = true;
-                } else if (sw->len < sizeof(sw->buf) - 1) {
-                    sw->buf[sw->len++] = c;
+            size_t pos = 0;
+            while (pos < (size_t)n && !sw->dead_pending) {
+                const char *nl = memchr(buf + pos, '\n', (size_t)n - pos);
+                if (!nl) {
+                    (void)bytebuf_append_capped(&sw->buf, buf + pos,
+                                                (size_t)n - pos, LUA_WATCH_MAX);
+                    break;
                 }
+                size_t chunk = (size_t)(nl - (buf + pos));
+                if (chunk > 0) {
+                    (void)bytebuf_append_capped(&sw->buf, buf + pos, chunk,
+                                                LUA_WATCH_MAX);
+                }
+                size_t llen = sw->buf.len;
+                char stack_line[512];
+                char *line = stack_line;
+                if (llen >= sizeof(stack_line)) {
+                    line = malloc(llen + 1);
+                    if (!line) {
+                        bytebuf_clear(&sw->buf);
+                        pos = (size_t)(nl - buf) + 1;
+                        continue;
+                    }
+                }
+                if (llen > 0 && sw->buf.data)
+                    memcpy(line, sw->buf.data, llen);
+                line[llen] = '\0';
+                bytebuf_clear(&sw->buf);
+                lw_watch_fanout_line(sw, line, llen);
+                if (line != stack_line) free(line);
+                any = true;
+                pos = (size_t)(nl - buf) + 1;
             }
             continue;
         }

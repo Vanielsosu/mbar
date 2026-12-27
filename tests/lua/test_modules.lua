@@ -195,6 +195,7 @@ local modules = {
     "hello", "clock_extra", "cpu_temp", "pomodoro",
     "quickmenu", "audio", "audio_mic", "network",
     "mpris", "launcher", "power", "layout",
+    "ipc_workspaces", "ipc_taskbar", "ipc_layout", "ipc_keyboard", "ipc_tray",
 }
 
 local loaded = {}
@@ -1758,6 +1759,377 @@ do
     check(sync_audio.text({}) == "vol 64%" and sync_count == 2,
           "regression/_pactl: immediate post-refresh M.text triggers 0 extra forks (count=%d)",
           sync_count)
+end
+
+-- --------------------------------------------------------------------
+-- Multi-compositor custom IPC modules (_ipc + ipc_*).
+-- --------------------------------------------------------------------
+do
+    local I = require("_ipc")
+    local S = I.SPLIT_MARK
+
+    -- _ipc helpers: CSV unescaping (lswt -c iat escapes ',' as '\,'), tag mask, lua_quote, split_output.
+    local id, app, title = I.parse_lswt_csv_line("abc123,app.one,First\\, With Comma")
+    check(id == "abc123" and app == "app.one" and title == "First, With Comma",
+          "_ipc: parse_lswt_csv_line unescapes comma in title")
+    local id2, app2, title2 = I.parse_lswt_csv_line("def456,<NULL>,Second\\, Two\\, Three")
+    check(id2 == "def456" and app2 == "" and title2 == "Second, Two, Three",
+          "_ipc: parse_lswt_csv_line handles <NULL> and multiple commas")
+    check(I.river_tag_mask(1) == 1 and I.river_tag_mask(2) == 2
+          and I.river_tag_mask(4) == 8 and I.river_tag_mask(0) == nil,
+          "_ipc: river_tag_mask computes 1-based bitmasks")
+    check(I.lua_quote("a'b\"c") == '"a\'b\\"c"',
+          "_ipc: lua_quote escapes quotes cleanly")
+    check(I.normalize_sway_layout("stacked") == "stacking"
+          and I.normalize_sway_layout("tabbed") == "tabbed",
+          "_ipc: normalize_sway_layout maps stacked -> stacking")
+    local sp1, sp2 = I.split_output("hello\n" .. S .. "\nworld")
+    local ep1, ep2 = I.split_output(S .. "\nonly2")
+    check(sp1 == "hello" and sp2 == "world" and ep1 == "" and ep2 == "only2",
+          "_ipc: split_output handles populated and empty segments")
+    check(I.next_free_num({ { id = 1 }, { id = 2 }, { id = 4 } }) == 3,
+          "_ipc: next_free_num finds lowest gap")
+
+    local function make_ipc_env(handlers)
+        local calls = {}
+        local watches = {}
+        local env = setmetatable({
+            panel = {
+                BTN_LEFT = 0x110, BTN_RIGHT = 0x111, BTN_MIDDLE = 0x112,
+                exec = function(cmd)
+                    calls[#calls + 1] = cmd
+                    return handlers(cmd) or ""
+                end,
+                exec_async = function(cmd, cb)
+                    calls[#calls + 1] = cmd
+                    local out = handlers(cmd) or ""
+                    if cb then cb(out) end
+                    return true
+                end,
+                watch = function(cmd, cb)
+                    watches[#watches + 1] = { cmd = cmd, cb = cb }
+                    return true
+                end,
+                log = function() end,
+                now = function() return 1000 end,
+            },
+        }, { __index = _G })
+        return env, calls, watches
+    end
+
+    local function has_call(calls, needle)
+        for _, c in ipairs(calls) do
+            if c:find(needle, 1, true) then return true end
+        end
+        return false
+    end
+
+    -- 1. Hyprland legacy (.conf) vs Hyprland 0.56+ (Lua config)
+    do
+        local env, calls, watches = make_ipc_env(function(cmd)
+            if cmd:find("activeworkspace", 1, true) then
+                return "2\n" .. S .. "\n1\t1\t1\tDP-1\n2\t2\t2\tDP-1\n3\t3\t1\tHDMI-A-1"
+            end
+            if cmd:find("activewindow", 1, true) then
+                return "0xabc\tTerm\n" .. S .. "\n0xabc\t2\tkitty\tTerm\n0xdef\t1\tapp\tEditor"
+            end
+            if cmd:find("getoption general:layout", 1, true) then return "dwindle" end
+            if cmd:find("getoption general.layout", 1, true) then return "dwindle" end
+            if cmd:find("hyprctl -j devices", 1, true) then return "wl_keyboard\tRussian\t1\tus,ru" end
+            return "ok"
+        end)
+
+        -- Legacy workspaces (with monitor filtering & inline_controls)
+        local ws_old = assert(loadfile(root .. "modules/ipc_workspaces.lua", "t", env))()
+        ws_old.init({ backend = "hyprland", monitor = "DP-1" })
+        check(ws_old.text({ backend = "hyprland", monitor = "DP-1" }) == "1 [2]",
+              "ipc_workspaces/hyprland: text() filters by monitor")
+        local ic = ws_old.text({ backend = "hyprland", monitor = "DP-1", inline_controls = "true" })
+        check(type(ic) == "table" and #ic.controls == 2 and ic.controls[1].label == "1",
+              "ipc_workspaces/hyprland: inline_controls returns clickable ws buttons")
+        ic.controls[1].callback()
+        check(has_call(calls, "hyprctl dispatch workspace '1'"),
+              "ipc_workspaces/hyprland: inline control switches workspace")
+        ws_old.click(0x110, 0, 0, { backend = "hyprland", monitor = "DP-1" })
+        check(has_call(calls, "hyprctl dispatch workspace 'e+1'"),
+              "ipc_workspaces/hyprland: legacy dispatch workspace")
+
+        local tb_old = assert(loadfile(root .. "modules/ipc_taskbar.lua", "t", env))()
+        tb_old.init({ backend = "hyprland" })
+        check(tb_old.text({ backend = "hyprland" }) == "Term (2)", "ipc_taskbar/hyprland: text()")
+        local tbic = tb_old.text({ backend = "hyprland", inline_controls = "true" })
+        check(type(tbic) == "table" and #tbic.controls == 2,
+              "ipc_taskbar/hyprland: inline_controls returns cycle buttons")
+        tb_old.scroll(-1, { backend = "hyprland" })
+        check(has_call(calls, "hyprctl dispatch focuswindow address:'0xdef'"),
+              "ipc_taskbar/hyprland: unified clients-list scroll focuses prev client")
+
+        local lo_old = assert(loadfile(root .. "modules/ipc_layout.lua", "t", env))()
+        lo_old.init({ backend = "hyprland" })
+        check(lo_old.text({ backend = "hyprland" }) == "dwindle", "ipc_layout/hyprland: text()")
+        lo_old.click(0x110, 0, 0, { backend = "hyprland" })
+        check(has_call(calls, "hyprctl keyword general:layout 'master'"),
+              "ipc_layout/hyprland: legacy keyword")
+
+        local kb_old = assert(loadfile(root .. "modules/ipc_keyboard.lua", "t", env))()
+        kb_old.init({ backend = "hyprland" })
+        check(kb_old.text({ backend = "hyprland" }) == "RU", "ipc_keyboard/hyprland: uppercases RU")
+        check(#watches == 4 and watches[1].cmd == watches[2].cmd
+              and watches[2].cmd == watches[3].cmd and watches[3].cmd == watches[4].cmd,
+              "ipc_*/hyprland: all 4 widgets share identical socket2 watch cmd for dedup")
+
+        -- Hyprland 0.56+ Lua config
+        for i = #calls, 1, -1 do calls[i] = nil end
+        local ws_lua = assert(loadfile(root .. "modules/ipc_workspaces.lua", "t", env))()
+        ws_lua.init({ backend = "hyprland-lua" })
+        ws_lua.click(0x110, 0, 0, { backend = "hyprland-lua" })
+        check(has_call(calls, [[hyprctl dispatch 'hl.dsp.focus({ workspace = "e+1" })']]),
+              "ipc_workspaces/hyprland-lua: uses hl.dsp.focus workspace")
+
+        local tb_lua = assert(loadfile(root .. "modules/ipc_taskbar.lua", "t", env))()
+        tb_lua.init({ backend = "hyprland-lua" })
+        tb_lua.scroll(-1, { backend = "hyprland-lua" })
+        local dd_lua = tb_lua.dropdown({ backend = "hyprland-lua" })
+        dd_lua.items[1].callback()
+        dd_lua.items[#dd_lua.items].callback()
+        check(has_call(calls, 'hl.dsp.focus({ window = "address:0xdef" })')
+              and has_call(calls, 'hl.dsp.focus({ window = "address:0xabc" })')
+              and has_call(calls, "hl.dsp.window.close()"),
+              "ipc_taskbar/hyprland-lua: unified cycling + hl.dsp.window/focus APIs")
+
+        local lo_lua = assert(loadfile(root .. "modules/ipc_layout.lua", "t", env))()
+        lo_lua.init({ backend = "hyprland-lua" })
+        lo_lua.click(0x110, 0, 0, { backend = "hyprland-lua" })
+        check(has_call(calls, "getoption general.layout")
+              and has_call(calls, [[hyprctl eval 'hl.config({ general = { layout = "master" } })']]),
+              "ipc_layout/hyprland-lua: uses general.layout and hyprctl eval")
+    end
+
+    -- 2. Sway (counts, urgent, next empty, monitor filter, stacked->stacking, unified cycle)
+    do
+        local env, calls = make_ipc_env(function(cmd)
+            if cmd:find("get_workspaces", 1, true) then
+                return "1\t1\tfalse\ttrue\tDP-1\n2\t2\ttrue\tfalse\tDP-1\n4\t4\tfalse\tfalse\tHDMI-A-1\n"
+                    .. S .. "\n1\t1\n2\t3"
+            end
+            if cmd:find("ws_leaves", 1, true) then
+                return "5\t1\tfalse\tapp.one\tOne\n7\t2\ttrue\tapp.two\tTwo"
+            end
+            if cmd:find("swaymsg -rt get_tree", 1, true) then return "stacked" end
+            if cmd:find("get_inputs", 1, true) then return "1:kb\tEnglish (US)\t0\tEnglish (US),Russian" end
+            return ""
+        end)
+        local ws = assert(loadfile(root .. "modules/ipc_workspaces.lua", "t", env))()
+        ws.init({ backend = "sway", monitor = "DP-1" })
+        check(ws.text({ backend = "sway", monitor = "DP-1" }) == "1! [2]",
+              "ipc_workspaces/sway: urgent + monitor filter")
+        local wdd = ws.dropdown({ backend = "sway", monitor = "DP-1" })
+        check(wdd.items[1].label:find("(1) !", 1, true) ~= nil
+              and wdd.items[2].label:find("(3)", 1, true) ~= nil
+              and wdd.items[#wdd.items].label == "+ Next empty workspace",
+              "ipc_workspaces/sway: dropdown has window counts, urgent, and + Next empty")
+        wdd.items[#wdd.items].callback()
+        check(has_call(calls, "swaymsg workspace '3'"),
+              "ipc_workspaces/sway: + Next empty picks lowest free integer")
+        ws.click(0x110, 0, 0, { backend = "sway", monitor = "DP-1" })
+        check(has_call(calls, "swaymsg workspace '1'"), "ipc_workspaces/sway: wraps to workspace 1")
+
+        local tb = assert(loadfile(root .. "modules/ipc_taskbar.lua", "t", env))()
+        tb.init({ backend = "sway" })
+        check(tb.text({ backend = "sway" }) == "Two (2)", "ipc_taskbar/sway: text()")
+        tb.scroll(1, { backend = "sway" })
+        check(has_call(calls, "swaymsg '[con_id=5] focus'"),
+              "ipc_taskbar/sway: unified clients-list scroll focuses next window")
+
+        local lo = assert(loadfile(root .. "modules/ipc_layout.lua", "t", env))()
+        lo.init({ backend = "sway" })
+        check(lo.text({ backend = "sway" }) == "stacking",
+              "ipc_layout/sway: normalizes stacked -> stacking")
+        local ldd = lo.dropdown({ backend = "sway" })
+        check(ldd.items[4].label == "● stacking",
+              "ipc_layout/sway: marks stacking active in dropdown")
+        lo.click(0x110, 0, 0, { backend = "sway" })
+        check(has_call(calls, "swaymsg layout 'splith'"),
+              "ipc_layout/sway: wraps cleanly from stacking -> splith")
+
+        local kb = assert(loadfile(root .. "modules/ipc_keyboard.lua", "t", env))()
+        kb.init({ backend = "sway" })
+        check(kb.text({ backend = "sway" }) == "US", "ipc_keyboard/sway: text()")
+        kb.click(0x110, 0, 0, { backend = "sway" })
+        check(has_call(calls, "swaymsg input 'type:keyboard' xkb_switch_layout 'next'"),
+              "ipc_keyboard/sway: switches layout")
+    end
+
+    -- 3. Niri (counts, urgent, next empty, ws label map, in-place KeyboardLayoutSwitched)
+    do
+        local env, calls, watches = make_ipc_env(function(cmd)
+            if cmd:find("is_urgent", 1, true) then
+                return "10\t1\t1\ttrue\tfalse\teDP-1\n20\t2\tweb\tfalse\ttrue\teDP-1\n"
+                    .. S .. "\n10\n20\n20"
+            end
+            if cmd:find("niri msg -j windows", 1, true) then
+                return "10\t1\n20\tweb\n" .. S .. "\n2\t10\ttrue\tapp.one\tFirst\n3\t20\tfalse\tapp.two\tSecond"
+            end
+            if cmd:find("niri msg -j keyboard-layouts", 1, true) then return "0\tEnglish (US)\31Russian" end
+            return ""
+        end)
+        local ws = assert(loadfile(root .. "modules/ipc_workspaces.lua", "t", env))()
+        ws.init({ backend = "niri", monitor = "eDP-1" })
+        check(ws.text({ backend = "niri", monitor = "eDP-1" }) == "[1] web!",
+              "ipc_workspaces/niri: text() includes urgent")
+        local wdd = ws.dropdown({ backend = "niri", monitor = "eDP-1" })
+        check(wdd.items[1].label:find("(1)", 1, true) ~= nil
+              and wdd.items[2].label:find("(2) !", 1, true) ~= nil
+              and wdd.items[#wdd.items].label == "+ Next empty workspace",
+              "ipc_workspaces/niri: dropdown has counts, urgent, and + Next empty")
+        wdd.items[#wdd.items].callback()
+        check(has_call(calls, "niri msg action focus-workspace '3'"),
+              "ipc_workspaces/niri: + Next empty targets trailing workspace")
+
+        local tb = assert(loadfile(root .. "modules/ipc_taskbar.lua", "t", env))()
+        tb.init({ backend = "niri" })
+        check(tb.text({ backend = "niri" }) == "First (2)", "ipc_taskbar/niri: text()")
+        local tdd = tb.dropdown({ backend = "niri" })
+        check(tdd.items[2].label:find("[web]", 1, true) ~= nil,
+              "ipc_taskbar/niri: maps workspace_id to workspace name")
+        tdd.items[2].callback()
+        check(has_call(calls, "niri msg action focus-window --id '3'"), "ipc_taskbar/niri: focuses id")
+        tb.scroll(1, { backend = "niri" })
+        check(has_call(calls, "niri msg action focus-window --id '3'"),
+              "ipc_taskbar/niri: unified clients-list scroll")
+
+        local lo = assert(loadfile(root .. "modules/ipc_layout.lua", "t", env))()
+        lo.init({ backend = "niri" })
+        check(lo.text({ backend = "niri" }) == "scroll", "ipc_layout/niri: default label")
+        lo.click(0x110, 0, 0, { backend = "niri" })
+        check(has_call(calls, "niri msg action switch-preset-column-width"),
+              "ipc_layout/niri: cycles column width")
+
+        local kb = assert(loadfile(root .. "modules/ipc_keyboard.lua", "t", env))()
+        kb.init({ backend = "niri" })
+        local calls_before = #calls
+        local niri_kb_watch = watches[#watches]
+        niri_kb_watch.cb('{"KeyboardLayoutSwitched":{"idx":1}}')
+        check(kb.text({ backend = "niri" }) == "RU" and #calls == calls_before,
+              "ipc_keyboard/niri: updates KeyboardLayoutSwitched in-place with 0 forks")
+    end
+
+    -- 4. River (classic): bedload + tags fallback + last_location tracking + comma unescape
+    do
+        local env, calls = make_ipc_env(function(cmd)
+            if cmd:find("river-bedload -print active", 1, true) then
+                return "1\ttrue\ttrue\tfalse\tDP-1\n3\tfalse\ttrue\ttrue\tDP-1"
+            end
+            if cmd:find("lswt -c iat", 1, true) then
+                return "id1,app.one,First\\, With Comma\nid2,app.two,Second\n" .. S .. "\n" .. S .. "\nSecond"
+            end
+            if cmd:find("river-bedload -print layout", 1, true) then return "rivertile" end
+            return ""
+        end)
+        local ws = assert(loadfile(root .. "modules/ipc_workspaces.lua", "t", env))()
+        ws.init({ backend = "river", monitor = "DP-1" })
+        check(ws.text({ backend = "river", monitor = "DP-1" }) == "[1] 3!",
+              "ipc_workspaces/river: text() with monitor filter + urgent")
+        ws.click(0x110, 0, 0, { backend = "river", monitor = "DP-1" })
+        check(has_call(calls, "riverctl set-focused-tags 4"), "ipc_workspaces/river: tag 3 bitmask = 4")
+
+        local tb = assert(loadfile(root .. "modules/ipc_taskbar.lua", "t", env))()
+        tb.init({ backend = "river" })
+        check(tb.text({ backend = "river" }) == "Second (2)", "ipc_taskbar/river: highlights bedload title")
+        local dd = tb.dropdown({ backend = "river" })
+        dd.items[1].callback()
+        check(has_call(calls, "wlrctl toplevel focus 'app_id:app.one' 'title:First, With Comma'"),
+              "ipc_taskbar/river: unescapes comma for wlrctl focus")
+
+        local lo = assert(loadfile(root .. "modules/ipc_layout.lua", "t", env))()
+        lo.init({ backend = "river" })
+        check(lo.text({ backend = "river" }) == "rivertile", "ipc_layout/river: displays generator name")
+        lo.click(0x110, 0, 0, { backend = "river" })
+        lo.text({ backend = "river" }) -- refresh re-reads "rivertile", must NOT erase river_location!
+        local ldd = lo.dropdown({ backend = "river" })
+        check(has_call(calls, "riverctl send-layout-cmd rivertile 'main-location left'")
+              and ldd.items[1].label == "● left" and lo.text({ backend = "river" }) == "rivertile",
+              "ipc_layout/river: preserves last_location separately from layout_name")
+        lo.click(0x110, 0, 0, { backend = "river" })
+        check(has_call(calls, "riverctl send-layout-cmd rivertile 'main-location right'"),
+              "ipc_layout/river: cycles left -> right cleanly")
+
+        local kb = assert(loadfile(root .. "modules/ipc_keyboard.lua", "t", env))()
+        kb.init({ backend = "river", layouts = "us,ru" })
+        check(kb.text({ backend = "river", layouts = "us,ru" }) == "--",
+              "ipc_keyboard/river: reports unknown without query IPC")
+        check(kb.click(0x110, 0, 0, { backend = "river", layouts = "us,ru" }) == false,
+              "ipc_keyboard/river: left click is safe no-op")
+        local kdd = kb.dropdown({ backend = "river", layouts = "us,ru" })
+        kdd.items[2].callback()
+        check(has_call(calls, "riverctl keyboard-layout 'ru'"),
+              "ipc_keyboard/river: dropdown sets layout")
+    end
+
+    -- 4b. River fallback tags without river-bedload
+    do
+        local env, calls = make_ipc_env(function() return "" end)
+        local ws = assert(loadfile(root .. "modules/ipc_workspaces.lua", "t", env))()
+        ws.init({ backend = "river", tags = "1,2,4" })
+        check(ws.text({ backend = "river", tags = "1,2,4" }) == "1 2 4",
+              "ipc_workspaces/river: falls back to opts.tags without river-bedload")
+        ws.click(0x110, 0, 0, { backend = "river", tags = "1,2,4" })
+        check(has_call(calls, "riverctl set-focused-tags 1"),
+              "ipc_workspaces/river: fallback tag click calls set-focused-tags")
+    end
+
+    -- 4c. Deferred exec_async coalescing
+    do
+        local q = {}
+        local env = setmetatable({
+            panel = {
+                BTN_LEFT = 0x110,
+                exec = function() return "" end,
+                exec_async = function(cmd, cb) q[#q + 1] = { cmd = cmd, cb = cb }; return true end,
+                watch = function(_cmd, cb) q.watch = cb; return true end,
+            },
+        }, { __index = _G })
+        local ws = assert(loadfile(root .. "modules/ipc_workspaces.lua", "t", env))()
+        ws.init({ backend = "sway" })
+        q.watch('{"change":"focus"}')
+        ws.text({ backend = "sway" })
+        ws.text({ backend = "sway" })
+        check(#q == 1, "ipc_workspaces: coalesces overlapping exec_async refreshes (count=%d)", #q)
+        q[1].cb("1\t1\ttrue\tfalse\tDP-1\n" .. S .. "\n1\t0")
+        check(ws.text({ backend = "sway" }) == "[1]" and #q == 2,
+              "ipc_workspaces: trailing pending refresh runs after inflight finishes")
+    end
+
+    -- 5. ipc_tray (async D-Bus apostrophe GVariant + custom list_cmd)
+    do
+        local env, calls = make_ipc_env(function(cmd)
+            if cmd:find("RegisteredStatusNotifierItems", 1, true) then
+                return "([':1.42/StatusNotifierItem'],)"
+            end
+            if cmd:find("StatusNotifierItem Title", 1, true) then
+                return "(<\"My's App\">,)"
+            end
+            if cmd:find("my-list", 1, true) then
+                return "a\tAlpha\nb\tBeta"
+            end
+            return ""
+        end)
+        local tr = assert(loadfile(root .. "modules/ipc_tray.lua", "t", env))()
+        tr.init({})
+        check(tr.text({}) == "tray 1", "ipc_tray/dbus: counts SNI items")
+        local dd = tr.dropdown({})
+        check(dd.items[1].label == "My's App", "ipc_tray/dbus: parses double-quoted GVariant")
+        dd.items[1].callback()
+        check(has_call(calls, "org.kde.StatusNotifierItem.Activate 0 0"),
+              "ipc_tray/dbus: calls Activate")
+
+        tr.init({ list_cmd = "my-list", activate_cmd = "my-act" })
+        check(tr.text({ list_cmd = "my-list", activate_cmd = "my-act" }) == "tray 2",
+              "ipc_tray/custom: list_cmd counts items")
+        local cdd = tr.dropdown({ list_cmd = "my-list", activate_cmd = "my-act" })
+        cdd.items[2].callback()
+        check(has_call(calls, "my-act 'b'"), "ipc_tray/custom: activate_cmd called")
+    end
 end
 
 -- --------------------------------------------------------------------

@@ -39,7 +39,7 @@ struct Widget;
 #define LUA_DD_ACTION_H     32   /* action_row button strip height */
 #define LUA_DD_BTN_MAX      8    /* max buttons in one action_row */
 #define LUA_EXEC_MAX        (64 * 1024) /* panel.exec stdout cap */
-#define LUA_WATCH_BUF       512  /* partial-line buffer per watch */
+#define LUA_WATCH_MAX       (64 * 1024) /* max partial-line buffer per watch */
 #define LUA_WATCH_RESPAWN_MS 2000 /* respawn delay after the child exits */
 
 typedef enum {
@@ -122,8 +122,7 @@ typedef struct {
     char *cmd;             /* strdup of the command string (pool key) */
     int fd;                /* read end of the stdout pipe, -1 when dead */
     pid_t pid;             /* child pid (SIGCHLD is SIG_IGN: auto-reaped) */
-    char buf[LUA_WATCH_BUF]; /* partial line not yet terminated by '\n' */
-    size_t len;            /* bytes in buf */
+    ByteBuf buf;           /* partial line not yet terminated by '\n' */
     long long respawn_at;  /* render_now_ms() when a dead watch respawns */
     SharedWatchSub *subs;  /* attached widget subscribers (dynamic array) */
     int nsubs;

@@ -54,7 +54,7 @@ Other distributions, building and autostart: [Installation](Installation.md).
 | [Widgets](Widgets.md) | behaviour and interactions of every built-in widget |
 | [Widgets and options](Widget-Options.md) | every option of the built-in and bundled Lua widgets: defaults and ranges |
 | [Lua Widgets](Lua-Widgets.md) | module contract, `panel`/`mbar` API, drop-downs, state bus |
-| [Custom IPC (Lua)](Custom-IPC-Lua.md) | custom-IPC Lua widget examples (workspaces, taskbar, layout, keyboard, tray) |
+| [Custom IPC (Lua)](Custom-IPC-Lua.md) | bundled `ipc_*` Lua widgets for Hyprland (`.conf` & 0.56+ Lua), Sway, Niri, River (classic), and custom tray IPC |
 | [Notifications](Notifications.md) | notification server, history, centre |
 | [Toasts](Toasts.md) | notification popups: position, monitor, size, expiry |
 | [Tray](Tray.md) | StatusNotifierItem support and troubleshooting |

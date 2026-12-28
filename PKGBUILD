@@ -14,7 +14,7 @@ options=(!debug)
 # Run `make dist`, update sha256sums from `sha256sum mbar-<version>.tar.gz`,
 # then `make pkg` (reproducible tarball; the pin tracks the release tag).
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Vanielsosu/mbar/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('39c3b301b9db7ed96c8f86bd5d8ae26bff83aa9119bcd279d6a4eb213f455897')
+sha256sums=('d92e7997eeb5078c4e54d1f21c7f818842d9f6ea7589a0c6a86772dbf5d2f089')
 
 build() {
     cd "$pkgname-$pkgver"

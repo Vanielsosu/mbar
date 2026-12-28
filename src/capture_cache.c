@@ -440,3 +440,152 @@ cairo_surface_t *capture_shm_to_cairo(const uint8_t *src, int src_w, int src_h,
     cairo_surface_mark_dirty(surf);
     return surf;
 }
+
+static inline bool shm_pixel_is_empty(uint32_t px, uint32_t wl_format) {
+    uint32_t argb = shm_pixel_to_argb32(px, wl_format);
+    return (argb & 0xFF000000u) == 0u || (argb & 0x00FFFFFFu) == 0u;
+}
+
+static bool shm_row_is_empty(const uint8_t *src, size_t sstride,
+                             int uw, int uh, uint32_t wl_format,
+                             uint32_t transform, int uy) {
+    if (transform == CAPTURE_TRANSFORM_NORMAL) {
+        const uint8_t *row = src + (size_t)uy * sstride;
+        for (int x = 0; x < uw; x++) {
+            if (!shm_pixel_is_empty(load_u32(row + (size_t)x * 4u), wl_format))
+                return false;
+        }
+        return true;
+    }
+    for (int x = 0; x < uw; x++) {
+        int bx = 0, by = 0;
+        map_upright_to_buf(x, uy, uw, uh, transform, &bx, &by);
+        const uint8_t *p = src + (size_t)by * sstride + (size_t)bx * 4u;
+        if (!shm_pixel_is_empty(load_u32(p), wl_format)) return false;
+    }
+    return true;
+}
+
+bool capture_shm_trim_padding(const uint8_t *src, int src_w, int src_h,
+                              int stride, uint32_t wl_format,
+                              uint32_t transform,
+                              int expected_w, int expected_h,
+                              int *out_x, int *out_y,
+                              int *out_w, int *out_h) {
+    if (!src || src_w <= 0 || src_h <= 0 ||
+        src_w > CAPTURE_DECODE_MAX_DIM || src_h > CAPTURE_DECODE_MAX_DIM) {
+        return false;
+    }
+    if (stride < src_w * 4 || !shm_format_supported(wl_format)) {
+        return false;
+    }
+    if (!out_x || !out_y || !out_w || !out_h) return false;
+    if (transform > CAPTURE_TRANSFORM_FLIPPED_270) {
+        transform = CAPTURE_TRANSFORM_NORMAL;
+    }
+
+    bool swapped = (transform == CAPTURE_TRANSFORM_90 ||
+                    transform == CAPTURE_TRANSFORM_270 ||
+                    transform == CAPTURE_TRANSFORM_FLIPPED_90 ||
+                    transform == CAPTURE_TRANSFORM_FLIPPED_270);
+    int uw = swapped ? src_h : src_w;
+    int uh = swapped ? src_w : src_h;
+
+    int max_trim_x = (expected_w > 0 && uw > expected_w) ? (uw - expected_w) : 0;
+    int max_trim_y = (expected_h > 0 && uh > expected_h) ? (uh - expected_h) : 0;
+    if (max_trim_x == 0 && max_trim_y == 0) return false;
+
+    size_t sstride = (size_t)stride;
+    int pad_top = 0, pad_bottom = 0;
+    if (max_trim_y > 0) {
+        while (pad_top < max_trim_y &&
+               shm_row_is_empty(src, sstride, uw, uh, wl_format, transform,
+                                pad_top)) {
+            pad_top++;
+        }
+        while (pad_bottom < max_trim_y &&
+               uh - 1 - pad_bottom > pad_top &&
+               shm_row_is_empty(src, sstride, uw, uh, wl_format, transform,
+                                uh - 1 - pad_bottom)) {
+            pad_bottom++;
+        }
+        if (pad_top + pad_bottom > max_trim_y) {
+            if (pad_bottom > pad_top) {
+                pad_top = max_trim_y - pad_bottom;
+                if (pad_top < 0) pad_top = 0;
+            } else {
+                pad_bottom = max_trim_y - pad_top;
+                if (pad_bottom < 0) pad_bottom = 0;
+            }
+        }
+    }
+
+    int pad_left = 0, pad_right = 0;
+    if (max_trim_x > 0) {
+        pad_left = max_trim_x;
+        pad_right = max_trim_x;
+        int y0 = pad_top;
+        int y1 = uh - pad_bottom;
+        for (int y = y0; y < y1 && (pad_left > 0 || pad_right > 0); y++) {
+            if (transform == CAPTURE_TRANSFORM_NORMAL) {
+                const uint8_t *row = src + (size_t)y * sstride;
+                for (int x = 0; x < pad_left; x++) {
+                    if (!shm_pixel_is_empty(load_u32(row + (size_t)x * 4u),
+                                            wl_format)) {
+                        pad_left = x;
+                        break;
+                    }
+                }
+                for (int k = 0; k < pad_right; k++) {
+                    int x = uw - 1 - k;
+                    if (!shm_pixel_is_empty(load_u32(row + (size_t)x * 4u),
+                                            wl_format)) {
+                        pad_right = k;
+                        break;
+                    }
+                }
+            } else {
+                for (int x = 0; x < pad_left; x++) {
+                    int bx = 0, by = 0;
+                    map_upright_to_buf(x, y, uw, uh, transform, &bx, &by);
+                    const uint8_t *p = src + (size_t)by * sstride + (size_t)bx * 4u;
+                    if (!shm_pixel_is_empty(load_u32(p), wl_format)) {
+                        pad_left = x;
+                        break;
+                    }
+                }
+                for (int k = 0; k < pad_right; k++) {
+                    int x = uw - 1 - k;
+                    int bx = 0, by = 0;
+                    map_upright_to_buf(x, y, uw, uh, transform, &bx, &by);
+                    const uint8_t *p = src + (size_t)by * sstride + (size_t)bx * 4u;
+                    if (!shm_pixel_is_empty(load_u32(p), wl_format)) {
+                        pad_right = k;
+                        break;
+                    }
+                }
+            }
+        }
+        if (pad_left + pad_right > max_trim_x) {
+            if (pad_right > pad_left) {
+                pad_left = max_trim_x - pad_right;
+                if (pad_left < 0) pad_left = 0;
+            } else {
+                pad_right = max_trim_x - pad_left;
+                if (pad_right < 0) pad_right = 0;
+            }
+        }
+    }
+
+    if (pad_left == 0 && pad_top == 0 && pad_right == 0 && pad_bottom == 0)
+        return false;
+    int rw = uw - pad_left - pad_right;
+    int rh = uh - pad_top - pad_bottom;
+    if (rw <= 0 || rh <= 0) return false;
+
+    *out_x = pad_left;
+    *out_y = pad_top;
+    *out_w = rw;
+    *out_h = rh;
+    return true;
+}

@@ -4118,6 +4118,86 @@ static void test_capture_cache_and_shm(void) {
           capture_shm_to_cairo((const uint8_t *)grid, 3, 2, 8, CAPTURE_SHM_FORMAT_ARGB8888, 0, 0, 0, 0, 0, 0, 0) == NULL &&
           capture_shm_to_cairo((const uint8_t *)grid, 3, 2, 12, 0xDEADBEEFu, 0, 0, 0, 0, 0, 0, 0) == NULL,
           "capture_shm: rejects NULL/zero-dim/short-stride/unsupported-format");
+
+    /* 7. capture_shm_trim_padding(): top-left black bars on oversized toplevel. */
+    uint32_t padded[6 * 5]; /* 6x5 buffer with 2px left + 2px top opaque black bars around 4x3 content */
+    for (int y = 0; y < 5; y++) {
+        for (int x = 0; x < 6; x++) {
+            padded[y * 6 + x] = (x >= 2 && y >= 2) ? 0xFF336699u : 0xFF000000u;
+        }
+    }
+    int tx = -1, ty = -1, tw = -1, th = -1;
+    CHECK(capture_shm_trim_padding((const uint8_t *)padded, 6, 5, 24,
+                                   CAPTURE_SHM_FORMAT_ARGB8888,
+                                   CAPTURE_TRANSFORM_NORMAL,
+                                   4, 3, &tx, &ty, &tw, &th) &&
+          tx == 2 && ty == 2 && tw == 4 && th == 3,
+          "capture_shm_trim: strips top-left opaque black bars to expected 4x3");
+
+    /* Exact-size dark window must never be trimmed (excess == 0). */
+    uint32_t dark[4 * 3];
+    for (int i = 0; i < 12; i++) dark[i] = 0xFF000000u;
+    CHECK(!capture_shm_trim_padding((const uint8_t *)dark, 4, 3, 16,
+                                    CAPTURE_SHM_FORMAT_ARGB8888,
+                                    CAPTURE_TRANSFORM_NORMAL,
+                                    4, 3, &tx, &ty, &tw, &th),
+          "capture_shm_trim: does not crop normal-sized all-black window");
+
+    /* Symmetric transparent CSD margins on all 4 sides (1px each around 4x3 -> 6x5). */
+    uint32_t csd[6 * 5];
+    for (int y = 0; y < 5; y++) {
+        for (int x = 0; x < 6; x++) {
+            bool inside = (x >= 1 && x <= 4 && y >= 1 && y <= 3);
+            csd[y * 6 + x] = inside ? 0xFF224466u : 0x00123456u;
+        }
+    }
+    CHECK(capture_shm_trim_padding((const uint8_t *)csd, 6, 5, 24,
+                                   CAPTURE_SHM_FORMAT_ARGB8888,
+                                   CAPTURE_TRANSFORM_NORMAL,
+                                   4, 3, &tx, &ty, &tw, &th) &&
+          tx == 1 && ty == 1 && tw == 4 && th == 3,
+          "capture_shm_trim: trims symmetric transparent CSD margins on all 4 sides");
+
+    /* Trim is strictly capped to excess even if content also has a black border. */
+    uint32_t dark_edge[6 * 5];
+    for (int y = 0; y < 5; y++) {
+        for (int x = 0; x < 6; x++) {
+            /* 3px black on left (2px compositor bar + 1px real black border), 2px on top. */
+            dark_edge[y * 6 + x] = (x >= 3 && y >= 2) ? 0xFF8899AAu : 0xFF000000u;
+        }
+    }
+    CHECK(capture_shm_trim_padding((const uint8_t *)dark_edge, 6, 5, 24,
+                                   CAPTURE_SHM_FORMAT_ARGB8888,
+                                   CAPTURE_TRANSFORM_NORMAL,
+                                   4, 3, &tx, &ty, &tw, &th) &&
+          tx == 2 && ty == 2 && tw == 4 && th == 3,
+          "capture_shm_trim: caps trim to (buf - expected) to protect real dark borders");
+
+    /* Oversized buffer with no empty edge pixels returns false. */
+    uint32_t full_lit[6 * 5];
+    for (int i = 0; i < 30; i++) full_lit[i] = 0xFF102030u;
+    CHECK(!capture_shm_trim_padding((const uint8_t *)full_lit, 6, 5, 24,
+                                    CAPTURE_SHM_FORMAT_XRGB8888,
+                                    CAPTURE_TRANSFORM_NORMAL,
+                                    4, 3, &tx, &ty, &tw, &th),
+          "capture_shm_trim: leaves oversized buffer untouched when edges have content");
+
+    /* Rotated (90 deg): raw 5x6 buffer -> upright 6x5 with top-left black bars. */
+    uint32_t rot[5 * 6];
+    for (int uy = 0; uy < 5; uy++) {
+        for (int ux = 0; ux < 6; ux++) {
+            /* map_upright_to_buf(90): bx = uy, by = uw - 1 - ux */
+            int bx = uy;
+            int by = 6 - 1 - ux;
+            rot[by * 5 + bx] = (ux >= 2 && uy >= 1) ? 0xFF445566u : 0xFF000000u;
+        }
+    }
+    CHECK(capture_shm_trim_padding((const uint8_t *)rot, 5, 6, 20,
+                                   CAPTURE_SHM_FORMAT_XRGB8888,
+                                   CAPTURE_TRANSFORM_90,
+                                   4, 4, &tx, &ty, &tw, &th) &&
+          tx == 2 && ty == 1 && tw == 4 && th == 4,
+          "capture_shm_trim: handles 90-degree transform in upright coordinates");
 }
 
 static void test_default_layout_and_sound(void) {

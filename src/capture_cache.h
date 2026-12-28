@@ -88,4 +88,24 @@ cairo_surface_t *capture_shm_to_cairo(const uint8_t *src, int src_w, int src_h,
                                       uint32_t transform,
                                       int max_w, int max_h);
 
+/* Detect solid-black or fully-transparent padding strips along the edges of a
+ * raw wl_shm toplevel capture buffer when the compositor returns a buffer
+ * larger than the window's expected pixel dimensions (e.g. a scene-node
+ * bounding box shifted by a stale surface offset or CSD/subsurface margin).
+ *
+ * Scans inward from top, bottom, left, and right in upright pixel coordinates,
+ * trimming only rows/columns where every pixel is empty (RGB == 0, or alpha
+ * == 0 for ARGB8888/ABGR8888), and capping horizontal/vertical trim strictly
+ * to (uw - expected_w) and (uh - expected_h).
+ *
+ * Returns true and writes the trimmed upright crop rectangle when any edge
+ * was trimmed; returns false (leaving outputs unchanged) if the buffer is not
+ * oversized, inputs are invalid, or no empty edge strips are present. */
+bool capture_shm_trim_padding(const uint8_t *src, int src_w, int src_h,
+                              int stride, uint32_t wl_format,
+                              uint32_t transform,
+                              int expected_w, int expected_h,
+                              int *out_x, int *out_y,
+                              int *out_w, int *out_h);
+
 #endif

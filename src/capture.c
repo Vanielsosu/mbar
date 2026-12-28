@@ -635,6 +635,27 @@ static void frame_ready(void *data,
         crop_y = (req->y - req->out_y) * scale;
         crop_w = req->width * scale;
         crop_h = req->height * scale;
+    } else if (req->mode == CAP_MODE_WL_TOPLEVEL &&
+               req->shm_data && req->buf_w > 0 && req->buf_h > 0 &&
+               req->buf_stride >= req->buf_w * 4u &&
+               req->width > 0 && req->height > 0) {
+        int scale = req->out_scale > 0 ? req->out_scale : 1;
+        if (scale > 16) scale = 16;
+        int64_t exp_w = (int64_t)req->width * scale;
+        int64_t exp_h = (int64_t)req->height * scale;
+        if (exp_w > 0 && exp_w <= CAPTURE_MAX_DIM &&
+            exp_h > 0 && exp_h <= CAPTURE_MAX_DIM) {
+            if (capture_shm_trim_padding(
+                    (const uint8_t *)req->shm_data,
+                    (int)req->buf_w, (int)req->buf_h, (int)req->buf_stride,
+                    req->shm_format, req->frame_transform,
+                    (int)exp_w, (int)exp_h,
+                    &crop_x, &crop_y, &crop_w, &crop_h)) {
+                CAP_DBG("wl toplevel trimmed padding: %ux%u -> crop %d,%d %dx%d (win %dx%d@%dx)",
+                        req->buf_w, req->buf_h, crop_x, crop_y, crop_w, crop_h,
+                        req->width, req->height, scale);
+            }
+        }
     }
 
     cairo_surface_t *surf = NULL;
@@ -840,6 +861,17 @@ static bool capture_try_fallback(CaptureReq *req) {
             struct ext_foreign_toplevel_handle_v1 *tl = wayland_find_toplevel(
                 g_wl, req->foreign_id, req->app_id, req->title, &ambiguous);
             if (tl) {
+                int oscale = 1;
+                if (req->width > 0 && req->height > 0) {
+                    if (!wayland_find_output_for_rect(
+                            g_wl, req->x, req->y, req->width, req->height,
+                            NULL, NULL, &oscale) &&
+                        wayland_output_count(g_wl) == 1) {
+                        const WlOutputInfo *oi = wayland_output(g_wl, 0);
+                        if (oi && oi->scale > 0) oscale = oi->scale;
+                    }
+                }
+                req->out_scale = oscale > 0 ? oscale : 1;
                 struct ext_image_capture_source_v1 *src =
                     ext_foreign_toplevel_image_capture_source_manager_v1_create_source(
                         wayland_toplevel_source_mgr(g_wl), tl);

@@ -209,6 +209,7 @@ The widget hides itself while no data is available and needs `curl`.
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `show` | string | `cpu,ram,gpu,vram,temp` | items to display; each token is substring-matched against `cpu`, `ram`, `gpu`, `vram`, `temp` and drawn in that fixed order (a token containing `vram` also contains `ram`) |
+| `style` | string | `"text"` | bar display style: `"text"` (numeric labels), `"bars"` (inline mini bar meters) or `"sparkline"` (rolling history sparklines); unknown values fall back to `"text"` |
 | `dd_columns` | int | `0` | Overview CPU-core columns: `0` = auto (1 column for ≤ 8 CPUs, 2 for 9–32, 3 for 33–64, 4 for 65–256; `MAX_CPU = 256`), or `1`..`4` fixed (clamped) |
 | `padding` | int | `10` | horizontal padding, px |
 | `radius` | int | `4` | background corner radius, px |
@@ -266,6 +267,7 @@ options for every Lua widget:
 | `bg_margin_x` | int | `0` | horizontal inset of the background pill (0..32) |
 | `bg_margin_y` | int | `0` | vertical inset of the background pill (0..32) |
 | `hover_bg` | colour | `#ffffff1a` | fill of a clickable drop-down row under the pointer |
+| `markup` | bool | `false` | enable opt-in Pango markup for this widget's bar text and tooltips (validated via `pango_parse_markup()`, safe plain-text fallback on invalid XML) |
 | `opacity` | int | `100` | whole-widget opacity (`0`..`100`) |
 | `bg_opacity` | int | inherits `[general] bg_opacity` | background pill opacity (`0`..`100`) |
 | `dropdown_opacity` | int | inherits bar/general `dropdown_opacity` | whole drop-down opacity (`0`..`100`) |
@@ -273,86 +275,64 @@ options for every Lua widget:
 
 A module may ignore some of the shared options (noted below); the full module
 contract, `M.icon()`, dynamic `M.text()` tables and drop-down rows are on
-[Lua Widgets](Lua-Widgets.md), and each module has its own page.
+[Lua Widgets](Lua-Widgets.md), and widget behaviour/interactions live in
+[Bundled Lua Widgets](Bundled-Lua-Widgets.md).
 
 ### audio
 
 `lua:audio` — default output sink volume, mute and sink picker (`pactl`). See
-[Lua audio](Lua-audio.md).
+[Bundled Lua Widgets#audio](Bundled-Lua-Widgets.md#audio).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `show_icon` | bool | `false` | draw the volume/mute icon before the text |
-| `icon` | string | `volume` | unmuted icon name; while muted, `icon_mute` is used if set, else `icon` if it was set, else `mute` |
-| `icon_mute` | string | `mute` | muted icon name (fallback order: `icon_mute` → `icon` → `mute`) |
+| `icon` | string | `volume` | unmuted icon name; while muted, `icon_mute` → `icon` → `mute` |
+| `icon_mute` | string | `mute` | muted icon name |
 | `label` | string | `no pactl` | text when `pactl` is unavailable or reports no volume |
-| `step` | int | `5` | percentage step for mouse-wheel volume changes; drop-down sliders are continuous 0–150 % |
-
-The bar keeps scroll-to-adjust and click-to-mute; the drop-down is a
-**Master** card with a 0–150 % slider (mark at 100 %, `@warn` above it, value
-text, mute button), an **Output Devices** card and an **Applications** card
-with one slider per playing stream plus per-stream mute and, when several
-output devices exist, a `⇄` button that expands the device list for routing.
-Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`.
+| `step` | int | `5` | percentage step for mouse-wheel volume changes |
 
 ### audio_mic
 
 `lua:audio_mic` — default input source volume, mute and source picker
-(`pactl`). See [Lua audio_mic](Lua-audio_mic.md).
+(`pactl`). See [Bundled Lua Widgets#audio_mic](Bundled-Lua-Widgets.md#audio_mic).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `show_icon` | bool | `false` | draw the microphone/mute icon before the text |
-| `icon` | string | `mic` | unmuted icon name; while muted, `icon_mute` is used if set, else `icon` if it was set, else `mic_mute` |
-| `icon_mute` | string | `mic_mute` | muted icon name (fallback order: `icon_mute` → `icon` → `mic_mute`) |
+| `icon` | string | `mic` | unmuted icon name; while muted, `icon_mute` → `icon` → `mic_mute` |
+| `icon_mute` | string | `mic_mute` | muted icon name |
 | `label` | string | `no pactl` | text when `pactl` is unavailable or reports no volume |
-| `step` | int | `5` | percentage step for mouse-wheel volume changes; drop-down sliders are continuous 0–150 % |
-
-The bar keeps scroll-to-adjust and click-to-mute; the drop-down is a
-**Master** card with a 0–150 % slider (mark at 100 %, `@warn` above it, value
-text, mute button), an **Input Devices** card and a **Recording** card with
-one slider per recording stream plus per-stream mute and, when several input
-devices exist, a `⇄` button that expands the device list for routing. Uses the
-shared options `padding`, `fg`, `icon_size`, `spacing` and `hover_bg`.
+| `step` | int | `5` | percentage step for mouse-wheel volume changes |
 
 ### clock_extra
 
 `lua:clock_extra` — date and time with seconds; left click toggles 12 h/24 h.
-See [Lua clock_extra](Lua-clock_extra.md).
+See [Bundled Lua Widgets#clock_extra](Bundled-Lua-Widgets.md#clock_extra).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `format` | string | `%a %d %b %H:%M:%S` (24 h) / `%a %d %b %I:%M:%S %p` (12 h) | custom `os.date`/`strftime` format; overrides the 12 h/24 h toggle |
 
-Uses `padding` and `fg`; accepts `icon_size`, `spacing`, `show_icon` and
-`hover_bg` but has no visible effect on this text-only widget.
-
 ### cpu_temp
 
-`lua:cpu_temp` — hottest hwmon `temp*_input` sensor, no external tools. See
-[Lua cpu_temp](Lua-cpu_temp.md).
+`lua:cpu_temp` — hottest hwmon `temp*_input` sensor, cached in `M.init()`, no
+external tools. See [Bundled Lua Widgets#cpu_temp](Bundled-Lua-Widgets.md#cpu_temp).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `label` | string | `T` | prefix before the temperature |
 | `path` | string | (auto) | explicit sysfs file to read instead of scanning hwmon |
 
-Uses `padding` and `fg`; `icon_size`, `spacing`, `show_icon` and `hover_bg`
-are unused.
-
 ### hello
 
-`lua:hello` — minimal example that cycles greetings on left click. See
-[Lua hello](Lua-hello.md).
-
-The module reads no options of its own. Uses `padding` and `fg`; `icon_size`,
-`spacing` and `hover_bg` have no effect (the drop-down uses informational
-lines only).
+`lua:hello` — minimal example that cycles greetings on left click. No module
+options; uses shared `padding` and `fg`. See
+[Bundled Lua Widgets#hello](Bundled-Lua-Widgets.md#hello).
 
 ### launcher
 
 `lua:launcher` — application launcher with favorites. See
-[Lua launcher](Lua-launcher.md).
+[Bundled Lua Widgets#launcher](Bundled-Lua-Widgets.md#launcher).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
@@ -366,14 +346,10 @@ lines only).
 | `favorites` | string | `""` | comma-separated favorites; entries with a space or `/` run as raw commands, bare names use `gtk-launch` |
 | `title` | string | `Launcher` | drop-down title |
 
-Command precedence: `cmd` > `launcher` (+ `launcher_args`) > default
-`rofi -show drun`. Uses the shared options `padding`, `fg`, `icon_size`,
-`spacing` and `hover_bg`.
-
 ### layout
 
 `lua:layout` — per-tag MangoWM layout switcher. See
-[Lua layout](Lua-layout.md).
+[Bundled Lua Widgets#layout](Bundled-Lua-Widgets.md#layout).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
@@ -383,40 +359,29 @@ Command precedence: `cmd` > `launcher` (+ `launcher_args`) > default
 | `icon` | string | per-layout | pin a fixed icon name when `show_icon = true` |
 | `icon_only` | bool | `false` | show only the per-layout icon (drawn even without `show_icon = true`) |
 
-Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and
-`hover_bg`; it reads no `label` option.
-
 ### mpris
 
-`lua:mpris` — MPRIS media player widget (`playerctl`, with a `gdbus`
-fallback). See [Lua mpris](Lua-mpris.md).
+`lua:mpris` — MPRIS media player widget (`playerctl`, with single-fork `gdbus`
+`Properties.GetAll` fallback). See
+[Bundled Lua Widgets#mpris](Bundled-Lua-Widgets.md#mpris).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `show_icon` | bool | `false` | draw the play/pause icon |
 | `icon` | string | — | single icon override for both states |
-| `icon_play` | string | `play` | icon while Playing (precedence: `icon_play` → `icon` → `play`) |
-| `icon_pause` | string | `pause` | icon while Paused (precedence: `icon_pause` → `icon` → `pause`) |
-| `player` | string | auto | preferred player name or bus name; when set, overrides drop-down selection on the next refresh while that player is Playing/Paused, otherwise the first Playing (then Paused) player is shown |
+| `icon_play` | string | `play` | icon while Playing (`icon_play` → `icon` → `play`) |
+| `icon_pause` | string | `pause` | icon while Paused (`icon_pause` → `icon` → `pause`) |
+| `player` | string | auto | preferred player name or bus name |
 | `label` | string | `Nothing playing` | text when nothing is playing |
+| `hide_empty` | bool | `false` | return `""` instead of `label` when idle/stopped |
 | `max_chars` | int | `28` | maximum text length; a cut title gets a trailing `…` |
-
-When a track is Playing or Paused, the bar label is flanked by inline `‹`
-(previous) and `›` (next) controls; between them it shows `Title — Artist`
-(or title, artist or player name if fields are missing). The grouped-card
-drop-down is 320 px wide and has a **Now Playing** card (artwork or fallback
-icon, title, artist), a **Playback** card (seek slider disabled unless
-`CanSeek`, with elapsed/total time; **Prev**, **Play**/**Pause**, **Next** and
-danger-styled **Stop** buttons) and a **Players** card listing every player
-with the active one marked. While open on a Playing player the seek position
-refreshes once a second; dragging the slider pauses position updates until
-release. Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and
-`hover_bg`.
+| `show_controls` | bool | `false` | show inline `‹` / `›` prev/next bar controls while active |
+| `menu_on` | string | `right` | button that opens the drop-down (`right` = LMB play/pause, RMB dropdown; `left` = LMB dropdown, RMB play/pause; MMB always skips next) |
 
 ### network
 
-`lua:network` — NetworkManager status and connection picker (`nmcli`). See
-[Lua network](Lua-network.md).
+`lua:network` — NetworkManager status and async connection picker (`nmcli`).
+See [Bundled Lua Widgets#network](Bundled-Lua-Widgets.md#network).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
@@ -430,26 +395,22 @@ release. Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and
 | `max_profiles` | int | `6` | maximum inactive saved connections in the drop-down |
 | `max_wifi` | int | `8` | maximum nearby wifi networks in the drop-down |
 
-Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and
-`hover_bg`.
-
 ### pomodoro
 
-`lua:pomodoro` — pure-Lua 25/5 pomodoro timer, left click starts/pauses. See
-[Lua pomodoro](Lua-pomodoro.md).
-
-The module reads no options of its own. Uses `padding` and `fg`; `label`,
-`icon`, `show_icon`, `icon_size`, `spacing` and `hover_bg` have no effect.
+`lua:pomodoro` — pure-Lua 25/5 pomodoro timer. No module options; uses shared
+`padding` and `fg`. See
+[Bundled Lua Widgets#pomodoro](Bundled-Lua-Widgets.md#pomodoro).
 
 ### power
 
-`lua:power` — power/session menu, optionally showing battery percentage. See
-[Lua power](Lua-power.md).
+`lua:power` — power/session menu with zero-fork sysfs battery readout. See
+[Bundled Lua Widgets#power](Bundled-Lua-Widgets.md#power).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `show_battery` | bool | `false` | show the battery percentage when readable |
-| `label` | string | `power` | bar text; with `show_battery = true` and a readable battery, the text becomes `label` + space + `<n>%` when `label` is set, otherwise just `<n>%` |
+| `battery_path` | string | (auto `BAT0..BAT3`) | explicit sysfs capacity file to read instead of probing `BAT0..BAT3` |
+| `label` | string | `power` | bar text (prefixed before `<n>%` when `show_battery = true` and `label` is set) |
 | `max_chars` | int | `16` | truncate the bar text (UTF-8 safe) |
 | `show_icon` | bool | `false` | draw the power icon |
 | `icon` | string | `power` | icon file name from `icons-path` |
@@ -460,20 +421,14 @@ The module reads no options of its own. Uses `padding` and `fg`; `label`,
 | `cmd_reboot` | string | `systemctl reboot` | Reboot command |
 | `cmd_shutdown` | string | `systemctl poweroff` | Shutdown command |
 
-Uses the shared options `padding`, `fg`, `icon_size`, `spacing` and
-`hover_bg`.
-
 ### quickmenu
 
 `lua:quickmenu` — drop-down-only keybinding cheatsheet. See
-[Lua quickmenu](Lua-quickmenu.md).
+[Bundled Lua Widgets#quickmenu](Bundled-Lua-Widgets.md#quickmenu).
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `label` | string | `menu` | bar text |
-
-Uses `padding` and `fg`; there is no icon, click or scroll handler, and
-`icon_size`, `spacing`, `show_icon` and `hover_bg` are accepted but unused.
 
 ## Example
 

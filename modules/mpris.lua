@@ -1,5 +1,5 @@
 -- mpris.lua — MPRIS media player widget (playerctl preferred, gdbus fallback).
--- Events: `playerctl -F status` drives coalesced async refreshes via
+-- Events: `playerctl -F metadata` drives coalesced async refreshes via
 -- `panel.exec_async`, so M.text(), M.icon(), and M.dropdown() read cached state
 -- with zero blocking forks. Active player selection prefers Playing > Paused
 -- and honours opts.player / dropdown-selected player.
@@ -29,6 +29,11 @@ local function lc(cmd)
     return U.lc_c and U.lc_c(cmd) or ("LC_ALL=C " .. cmd)
 end
 
+local async = U.make_async_state({
+    stale_ms  = STALE_MS,
+    get_panel = function() return panel end,
+})
+
 local state = {
     player          = nil,
     players         = {},
@@ -41,26 +46,12 @@ local state = {
     pos_sec         = 0,
     can_seek        = false,
     is_dragging     = false,
-    initialized     = false,
-    inflight        = false,
-    pending_refresh = false,
     pending_opts    = nil,
     pos_inflight    = false,
     last_opts       = nil,
     last_opt_player = nil,
-    last_refresh_ms = nil,
     waiters         = {},
 }
-
-local function now_ms()
-    return (panel and panel.now) and panel.now() or 0
-end
-
-local function is_stale()
-    if not state.last_refresh_ms then return true end
-    local elapsed = now_ms() - state.last_refresh_ms
-    return elapsed < 0 or elapsed >= STALE_MS
-end
 
 local function strip_bus(p)
     if not p then return nil end
@@ -113,6 +104,13 @@ local function gdbus_get_cmd(busname, prop)
         prop .. " 2>/dev/null")
 end
 
+local function gdbus_get_all_cmd(busname)
+    return lc("gdbus call --session --dest " .. U.shq(busname) ..
+        " --object-path " .. OBJ ..
+        " --method org.freedesktop.DBus.Properties.GetAll " .. IFACE ..
+        " 2>/dev/null")
+end
+
 local GDBUS_LIST_CMD = lc(
     "gdbus call --session --dest org.freedesktop.DBus " ..
     "--object-path /org/freedesktop/DBus " ..
@@ -146,6 +144,20 @@ end
 local function parse_gdbus_length_us(out)
     if not out then return nil end
     return parse_gdbus_num(out:match("['\"]mpris:length['\"]:%s*<([^>]+)>"))
+end
+
+local function parse_gdbus_all_pos_us(out)
+    if not out then return nil end
+    return parse_gdbus_num(out:match("['\"]Position['\"]:%s*<([^>]+)>"))
+end
+
+local function parse_gdbus_all_can_seek(out)
+    if not out then return nil end
+    local inner = out:match("['\"]CanSeek['\"]:%s*<([^>]+)>")
+    if not inner then return nil end
+    if inner:match("true%s*$") then return true end
+    if inner:match("false%s*$") then return false end
+    return nil
 end
 
 -- Parse a GVariant single- or double-quoted string starting at `pos`, handling
@@ -191,6 +203,30 @@ end
 
 local function parse_gdbus_art_url(out)
     return parse_gdbus_string_field(out, "mpris:artUrl")
+end
+
+local function parse_gdbus_url(out)
+    return parse_gdbus_string_field(out, "xesam:url")
+end
+
+-- Fallback artwork derivation when a browser/player publishes xesam:url
+-- without mpris:artUrl (e.g. Firefox when MediaSession artwork is absent).
+local function derive_art_url(art_url, media_url)
+    if art_url and art_url ~= "" then return art_url end
+    if not media_url or media_url == "" then return nil end
+    local id = nil
+    if media_url:find("youtube%.com/") or media_url:find("youtube%-nocookie%.com/") then
+        id = media_url:match("[?&]v=([%w_%-]+)")
+            or media_url:match("/shorts/([%w_%-]+)")
+            or media_url:match("/live/([%w_%-]+)")
+            or media_url:match("/embed/([%w_%-]+)")
+    elseif media_url:find("youtu%.be/") then
+        id = media_url:match("youtu%.be/([%w_%-]+)")
+    end
+    if id and #id == 11 then
+        return "https://i.ytimg.com/vi/" .. id .. "/hqdefault.jpg"
+    end
+    return nil
 end
 
 local function parse_gdbus_track_id(out)
@@ -297,18 +333,19 @@ local function finish_refresh(info)
         state.pos_sec = info.pos_sec or 0
     end
 
-    state.initialized = true
-    state.last_refresh_ms = now_ms()
-    state.inflight = false
-
     local waiters = state.waiters
     state.waiters = {}
+    local has_pending = async.pending
+    local next_opts = state.pending_opts
+    if has_pending then state.pending_opts = nil end
+
+    async.finish(function()
+        -- Waiters run below before the trailing refresh starts.
+    end)
+
     for _, fn in ipairs(waiters) do fn() end
 
-    if state.pending_refresh then
-        local next_opts = state.pending_opts
-        state.pending_refresh = false
-        state.pending_opts = nil
+    if has_pending then
         refresh_async(next_opts)
     end
 end
@@ -325,7 +362,8 @@ local function refresh_gdbus_async(preferred, explicit_player)
             U.exec_async(panel, gdbus_get_cmd(busname, "Metadata"), function(meta)
                 local title = parse_gdbus_title(meta)
                 local artist = parse_gdbus_artist(meta)
-                local art_url = parse_gdbus_art_url(meta)
+                local art_url = derive_art_url(parse_gdbus_art_url(meta),
+                                               parse_gdbus_url(meta))
                 local track_id = parse_gdbus_track_id(meta)
                 local len_us = parse_gdbus_length_us(meta)
                 local length_sec = (len_us and len_us > 0) and (len_us / 1e6) or 0
@@ -352,9 +390,37 @@ local function refresh_gdbus_async(preferred, explicit_player)
             end)
         end
 
+        local paused_all_info = nil
+
+        local function parse_all_snapshot(busname, all_out)
+            local st = parse_gdbus_string_field(all_out, "PlaybackStatus")
+            if not st then return nil end
+            local len_us = parse_gdbus_length_us(all_out)
+            local length_sec = (len_us and len_us > 0) and (len_us / 1e6) or 0
+            local pos_us = parse_gdbus_all_pos_us(all_out)
+            local pos_sec = (pos_us and pos_us >= 0) and (pos_us / 1e6) or 0
+            local can_seek = parse_gdbus_all_can_seek(all_out)
+            if can_seek == nil then can_seek = (length_sec > 0) end
+            return {
+                player = busname,
+                players = bus_list,
+                status = st,
+                title = parse_gdbus_title(all_out),
+                artist = parse_gdbus_artist(all_out),
+                art_url = derive_art_url(parse_gdbus_art_url(all_out),
+                                         parse_gdbus_url(all_out)),
+                track_id = parse_gdbus_track_id(all_out),
+                length_sec = length_sec,
+                pos_sec = pos_sec,
+                can_seek = can_seek,
+            }
+        end
+
         local function scan(i)
             if i > #candidates then
-                if paused_fallback then
+                if paused_all_info then
+                    finish_refresh(paused_all_info)
+                elseif paused_fallback then
                     fetch_meta_gdbus(paused_fallback, "Paused")
                 elseif #bus_list > 0 then
                     finish_refresh({
@@ -378,16 +444,32 @@ local function refresh_gdbus_async(preferred, explicit_player)
                 return
             end
             local busname = candidates[i]
-            U.exec_async(panel, gdbus_get_cmd(busname, "PlaybackStatus"), function(st_out)
-                local st = parse_gdbus_status(st_out)
-                if st == "Playing" then
-                    fetch_meta_gdbus(busname, "Playing")
-                else
-                    if st == "Paused" and not paused_fallback then
-                        paused_fallback = busname
+            -- Prefer a single Properties.GetAll call (1 fork instead of 4).
+            U.exec_async(panel, gdbus_get_all_cmd(busname), function(all_out)
+                local snap = parse_all_snapshot(busname, all_out)
+                if snap then
+                    if snap.status == "Playing" then
+                        finish_refresh(snap)
+                    else
+                        if snap.status == "Paused" and not paused_all_info and not paused_fallback then
+                            paused_all_info = snap
+                        end
+                        scan(i + 1)
                     end
-                    scan(i + 1)
+                    return
                 end
+                -- Fallback for players/mocks that only answer Properties.Get.
+                U.exec_async(panel, gdbus_get_cmd(busname, "PlaybackStatus"), function(st_out)
+                    local st = parse_gdbus_status(st_out)
+                    if st == "Playing" then
+                        fetch_meta_gdbus(busname, "Playing")
+                    else
+                        if st == "Paused" and not paused_fallback then
+                            paused_fallback = busname
+                        end
+                        scan(i + 1)
+                    end
+                end)
             end)
         end
 
@@ -402,12 +484,10 @@ refresh_async = function(opts, on_done)
     if on_done then
         state.waiters[#state.waiters + 1] = on_done
     end
-    if state.inflight then
-        state.pending_refresh = true
+    if not async.try_begin() then
         state.pending_opts = opts
         return
     end
-    state.inflight = true
     local explicit_player = opts.player
     local preferred = state.player or explicit_player
 
@@ -429,6 +509,7 @@ refresh_async = function(opts, on_done)
                 "{{mpris:length}}",
                 "{{position}}",
                 "{{mpris:trackid}}",
+                "{{xesam:url}}",
             }, SEP)
             U.exec_async(panel,
                 lc("playerctl -p " .. U.shq(chosen) .. " metadata --format " ..
@@ -437,10 +518,12 @@ refresh_async = function(opts, on_done)
                     local parts = split_sep(meta or "", SEP)
                     local title = (parts[1] and parts[1] ~= "") and parts[1] or nil
                     local artist = (parts[2] and parts[2] ~= "") and parts[2] or nil
-                    local art_url = (parts[3] and parts[3] ~= "") and parts[3] or nil
+                    local raw_art = (parts[3] and parts[3] ~= "") and parts[3] or nil
                     local len_us = tonumber(parts[4] or "")
                     local pos_us = tonumber(parts[5] or "")
                     local track_id = (parts[6] and parts[6] ~= "") and parts[6] or nil
+                    local media_url = (parts[7] and parts[7] ~= "") and U.trim(parts[7]) or nil
+                    local art_url = derive_art_url(raw_art, media_url)
                     local length_sec = (len_us and len_us > 0) and (len_us / 1e6) or 0
                     local pos_sec = (pos_us and pos_us >= 0) and (pos_us / 1e6) or 0
                     local busname = ensure_bus(chosen)
@@ -592,11 +675,15 @@ function M.text(opts)
     if player_changed then
         state.last_opt_player = opt_player
         state.player = opt_player
+        async.mark_dirty()
     end
-    if not state.inflight and (not state.initialized or player_changed or is_stale()) then
+    if async.needs_refresh() then
         refresh_async(opts)
     end
     if state.status ~= "Playing" and state.status ~= "Paused" then
+        if U.opt_bool(opts.hide_empty, false) then
+            return ""
+        end
         return opts.label or "Nothing playing"
     end
     local s
@@ -608,8 +695,12 @@ function M.text(opts)
     else
         s = display_name(state.player)
     end
+    local truncated = U.truncate_utf8(s, U.opt_num(opts.max_chars, 28), true)
+    if not U.opt_bool(opts.show_controls, false) then
+        return truncated
+    end
     return {
-        text = U.truncate_utf8(s, opts.max_chars or 28, true),
+        text = truncated,
         controls = {
             {
                 label = "‹",
@@ -664,16 +755,39 @@ function M.init(opts)
         state.player = opts.player
     end
     if panel and panel.watch then
-        panel.watch(lc("playerctl -F status"), function(line) M.on_event(line) end)
+        panel.watch(
+            lc("playerctl -F metadata --format '{{status}}|{{title}}|{{mpris:artUrl}}|{{xesam:url}}'"),
+            function(line) M.on_event(line) end
+        )
     end
     refresh_async(state.last_opts)
 end
 
 function M.click(button, _x, _y, opts)
     opts = opts or {}
-    if button == 0x111 or button == 2 then
+    local btn_left   = (panel and panel.BTN_LEFT)   or 0x110
+    local btn_right  = (panel and panel.BTN_RIGHT)  or 0x111
+    local btn_middle = (panel and panel.BTN_MIDDLE) or 0x112
+    local menu_on = (opts.menu_on == "left") and "left" or "right"
+
+    if button == btn_middle then
+        control_async("next", opts)
+        return true
+    end
+    if menu_on == "left" then
+        if button == btn_right or button == 2 then
+            control_async("play-pause", opts)
+            return true
+        end
+        return false
+    end
+    -- Default (menu_on == "right"): LMB toggles playback, RMB opens dropdown.
+    if button == btn_left then
         control_async("play-pause", opts)
         return true
+    end
+    if button == btn_right or button == 2 then
+        return false
     end
     return false
 end
@@ -691,7 +805,7 @@ end
 function M.dropdown(opts)
     opts = opts or {}
     state.last_opts = opts
-    if not state.inflight and (not state.initialized or is_stale()) then
+    if async.needs_refresh() then
         refresh_async(opts)
     end
 
@@ -702,22 +816,17 @@ function M.dropdown(opts)
         (state.status and display_name(state.player) or "Nothing playing")
     local np_subtitle = state.artist or state.status or "No media player running"
 
-    local now_playing_card = {
-        type = "card",
-        title = "Now Playing",
-        items = {
-            {
-                type = "image",
-                path = state.art_url,
-                fallback_icon = (state.status == "Paused") and "pause" or "play",
-                title = np_title,
-                subtitle = np_subtitle,
-                size = 60,
-            },
+    local now_playing_items = {
+        {
+            type = "image",
+            path = state.art_url,
+            fallback_icon = (state.status == "Paused") and "pause" or "play",
+            title = np_title,
+            subtitle = np_subtitle,
+            size = 60,
         },
     }
 
-    local playback_items = {}
     local pos = state.pos_sec or 0
     local len = state.length_sec or 0
     if has_active then
@@ -725,7 +834,7 @@ function M.dropdown(opts)
             local clamped_pos = pos
             if clamped_pos < 0 then clamped_pos = 0 end
             if clamped_pos > len then clamped_pos = len end
-            playback_items[#playback_items + 1] = {
+            now_playing_items[#now_playing_items + 1] = {
                 type = "slider",
                 label = "Seek",
                 value = clamped_pos,
@@ -745,7 +854,7 @@ function M.dropdown(opts)
                 end,
             }
         elseif pos > 0 then
-            playback_items[#playback_items + 1] = {
+            now_playing_items[#now_playing_items + 1] = {
                 type = "slider",
                 label = "Seek",
                 value = pos,
@@ -758,7 +867,7 @@ function M.dropdown(opts)
     end
 
     local no_player = (state.player == nil)
-    playback_items[#playback_items + 1] = {
+    now_playing_items[#now_playing_items + 1] = {
         type = "action_row",
         buttons = {
             {
@@ -786,19 +895,16 @@ function M.dropdown(opts)
         },
     }
 
-    local playback_card = {
-        type = "card",
-        title = "Playback",
-        items = playback_items,
+    local cards = {
+        {
+            type = "card",
+            title = "Now Playing",
+            items = now_playing_items,
+        },
     }
 
-    local player_items = {}
-    if #state.players == 0 then
-        player_items[#player_items + 1] = {
-            label = "No media player running",
-            muted = true,
-        }
-    else
+    if #state.players > 1 then
+        local player_items = {}
         for _, name in ipairs(state.players) do
             player_items[#player_items + 1] = {
                 label = display_name(name),
@@ -809,22 +915,17 @@ function M.dropdown(opts)
                 end,
             }
         end
+        cards[#cards + 1] = {
+            type = "card",
+            title = "Players",
+            items = player_items,
+        }
     end
-
-    local players_card = {
-        type = "card",
-        title = "Players",
-        items = player_items,
-    }
 
     return {
         width = 320,
         title = "Media — " .. display_name(state.player),
-        items = {
-            now_playing_card,
-            playback_card,
-            players_card,
-        },
+        items = cards,
     }
 end
 

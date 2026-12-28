@@ -6,10 +6,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <wayland-client-protocol.h>
+
 #include "core/statebus.h"
 #include "icon.h"
 #include "notify.h"
 #include "render.h"
+#include "wayland.h"
 #include "widget_int.h"
 
 #define NW_DD_W          380
@@ -394,6 +397,104 @@ static void nw_dd_motion(Widget *w, int x, int y) {
     d->hover_idx = nw_dd_hit(w, x, y);
 }
 
+static int nw_dd_target_at(int pos, int count) {
+    if (pos == 0) return NW_HOVER_DND;
+    if (pos == 1) return NW_HOVER_CLEAR;
+    int row = pos - 2;
+    if (row >= 0 && row < count) return row;
+    return NW_HOVER_NONE;
+}
+
+static int nw_dd_pos_of(int hover_idx, int count) {
+    if (hover_idx == NW_HOVER_DND) return 0;
+    if (hover_idx == NW_HOVER_CLEAR) return 1;
+    if (hover_idx >= 0 && hover_idx < count) return 2 + hover_idx;
+    return -1;
+}
+
+static bool nw_dd_key(Widget *w, uint32_t key, uint32_t state,
+                      const char *utf8, uint32_t sym, uint32_t mods) {
+    (void)utf8; (void)sym;
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return false;
+    if (key == KEY_ESC) return false;
+    if (mods & (WL_MOD_CTRL | WL_MOD_ALT | WL_MOD_SUPER)) return false;
+    NotifWidgetData *d = w->data;
+    Notify *n = notify_global();
+    if (!d || !n) return false;
+
+    if (key == KEY_D) {
+        notify_toggle_dnd(n);
+        bar_redraw(w->bar);
+        return true;
+    }
+
+    int total = notify_count(n);
+    int count = nw_max_rows(n, total);
+    int ntargets = 2 + count;
+
+    int step = 0;
+    if (key == KEY_DOWN || key == KEY_J) {
+        step = 1;
+    } else if (key == KEY_UP || key == KEY_K) {
+        step = -1;
+    } else if (key == KEY_TAB) {
+        step = (mods & WL_MOD_SHIFT) ? -1 : 1;
+    }
+
+    if (step != 0) {
+        int pos = nw_dd_pos_of(d->hover_idx, count);
+        if (pos < 0)
+            pos = (step > 0) ? 0 : (ntargets - 1);
+        else
+            pos = (pos + step + ntargets) % ntargets;
+        d->hover_idx = nw_dd_target_at(pos, count);
+        return true;
+    }
+
+    if (key == KEY_ENTER || key == KEY_KPENTER || key == KEY_SPACE) {
+        if (d->hover_idx == NW_HOVER_DND) {
+            notify_toggle_dnd(n);
+            bar_redraw(w->bar);
+            return true;
+        }
+        if (d->hover_idx == NW_HOVER_CLEAR) {
+            notify_clear(n);
+            d->hover_idx = NW_HOVER_NONE;
+            bar_redraw(w->bar);
+            bar_dropdown_refresh_size(w->bar);
+            return true;
+        }
+        if (d->hover_idx >= 0 && d->hover_idx < count) {
+            const Notification *nt = notify_get(n, total - 1 - d->hover_idx);
+            if (nt) notify_dismiss(n, nt->id);
+            int new_total = notify_count(n);
+            int new_count = nw_max_rows(n, new_total);
+            if (new_count <= 0)
+                d->hover_idx = NW_HOVER_NONE;
+            else if (d->hover_idx >= new_count)
+                d->hover_idx = new_count - 1;
+            bar_redraw(w->bar);
+            bar_dropdown_refresh_size(w->bar);
+            return true;
+        }
+        return false;
+    }
+
+    return false;
+}
+
+static bool nw_tooltip(Widget *w, int x, int y, char *buf, size_t cap,
+                       bool *is_markup) {
+    (void)w; (void)x; (void)y;
+    if (!buf || cap == 0) return false;
+    if (is_markup) *is_markup = false;
+    int count = nw_unread();
+    bool dnd = nw_dnd();
+    snprintf(buf, cap, "Notifications: %d\nDo Not Disturb: %s",
+             count, dnd ? "On" : "Off");
+    return buf[0] != '\0';
+}
+
 static void nw_dd_close(Widget *w) {
     NotifWidgetData *d = w->data;
     if (d) d->hover_idx = NW_HOVER_NONE;
@@ -437,9 +538,12 @@ Widget *notifications_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_draw = dd_draw,
         .dropdown_click = dd_click,
         .dropdown_motion = nw_dd_motion,
+        .dropdown_key = nw_dd_key,
         .dropdown_hover_id = nw_dd_hover_id,
         .dropdown_close = nw_dd_close,
+        .tooltip = nw_tooltip,
         .destroy = nw_destroy,
+        .dynamic_dropdown_height = true,
         .topics = STATEBUS_TOPIC_NOTIFY,
     };
     w->ops = &ops;

@@ -117,6 +117,11 @@ function P.make(get_panel, cfg)
 
     local M = {}
 
+    local async = U.make_async_state({
+        stale_ms  = stale_ms,
+        get_panel = get_panel,
+    })
+
     local state = {
         vol             = nil,
         vol_num         = nil,
@@ -125,22 +130,7 @@ function P.make(get_panel, cfg)
         devices         = {},
         streams         = {},
         expanded_stream = nil,
-        initialized     = false,
-        inflight        = false,
-        pending_refresh = false,
-        last_refresh_ms = nil,
     }
-
-    local function now_ms()
-        local p = get_panel()
-        return (p and p.now) and p.now() or 0
-    end
-
-    local function is_stale()
-        if not state.last_refresh_ms then return true end
-        local elapsed = now_ms() - state.last_refresh_ms
-        return elapsed < 0 or elapsed >= stale_ms
-    end
 
     local function parse_devices(out)
         local list = {}
@@ -290,11 +280,7 @@ function P.make(get_panel, cfg)
     end
 
     local function refresh_async()
-        if state.inflight then
-            state.pending_refresh = true
-            return
-        end
-        state.inflight = true
+        if not async.try_begin() then return end
         U.exec_async(get_panel(), refresh_cmd, function(out)
             local vol_num, vol, muted, def, devices, streams = parse_state(out)
             state.vol_num = vol_num
@@ -315,13 +301,7 @@ function P.make(get_panel, cfg)
                     state.expanded_stream = nil
                 end
             end
-            state.initialized = true
-            state.last_refresh_ms = now_ms()
-            state.inflight = false
-            if state.pending_refresh then
-                state.pending_refresh = false
-                refresh_async()
-            end
+            async.finish(refresh_async)
         end)
     end
 
@@ -341,7 +321,7 @@ function P.make(get_panel, cfg)
 
     function M.text(opts)
         opts = opts or {}
-        if not state.inflight and (not state.initialized or is_stale()) then
+        if async.needs_refresh() then
             refresh_async()
         end
         if state.vol == nil then
@@ -399,7 +379,7 @@ function P.make(get_panel, cfg)
     end
 
     function M.dropdown(_opts)
-        if not state.inflight and (not state.initialized or is_stale()) then
+        if async.needs_refresh() then
             refresh_async()
         end
 

@@ -443,6 +443,15 @@ static WidgetCursor pill_cursor(Widget *w, int wx, int wy) {
     return WIDGET_CURSOR_DEFAULT;
 }
 
+static bool pill_tooltip(Widget *w, int wx, int wy, char *buf, size_t cap,
+                         bool *is_markup) {
+    if (is_markup) *is_markup = false;
+    int cx = 0, cy = 0;
+    Widget *c = pill_find_child(w, wx, wy, &cx, &cy);
+    if (!c || !c->ops || !c->ops->tooltip) return false;
+    return c->ops->tooltip(c, cx, cy, buf, cap, is_markup);
+}
+
 static Widget *pill_hit_child(Widget *w, int wx, int wy) {
     return pill_find_child(w, wx, wy, NULL, NULL);
 }
@@ -521,6 +530,7 @@ static const struct WidgetOps g_pill_ops = {
     .motion      = pill_motion,
     .hover_leave = pill_hover_leave,
     .cursor      = pill_cursor,
+    .tooltip     = pill_tooltip,
     .hit_child   = pill_hit_child,
     .owns_widget = pill_owns_widget,
     .child_count = pill_child_count,

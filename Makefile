@@ -1,12 +1,12 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.10.0
+VERSION := 0.10.1
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client wayland-cursor xkbcommon dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
 PKGS += $(LUA_PKG)
 
-CFLAGS := -Wall -Wextra -O2 -g -std=c11 -D_GNU_SOURCE -Isrc \
+CFLAGS := -Wall -Wextra -O2 -g -std=c11 -D_GNU_SOURCE -Isrc -Isrc/generated \
           $(shell pkg-config --cflags $(PKGS))
 LIBS := $(shell pkg-config --libs $(PKGS)) -lm
 
@@ -17,26 +17,35 @@ CFLAGS += -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-rec
 LIBS += -fsanitize=address,undefined
 endif
 
+PROTO_DIR := src/generated
+PROTO_NAMES := wlr-layer-shell-unstable-v1 \
+               idle-inhibit-unstable-v1 \
+               cursor-shape-v1 \
+               ext-foreign-toplevel-list-v1 \
+               ext-image-capture-source-v1 \
+               ext-image-copy-capture-v1
+PROTO_HDRS := $(addprefix $(PROTO_DIR)/,$(addsuffix -client-protocol.h,$(PROTO_NAMES)))
+PROTO_SRCS := $(addprefix $(PROTO_DIR)/,$(addsuffix -protocol.c,$(PROTO_NAMES)))
+WAYLAND_SCANNER ?= $(shell pkg-config --variable=wayland_scanner wayland-scanner 2>/dev/null || command -v wayland-scanner || echo wayland-scanner)
+
 # Internal static archives (see docs/ARCHITECTURE.md). `make` builds the
 # component archives, then links the UI objects against them.
 CORE_SRC := src/core/arena.c src/core/bytebuf.c src/core/reactor.c \
             src/core/statebus.c src/core/dbus_glue.c src/core/app.c \
-            src/config.c src/log.c
+            src/config.c src/ctl.c src/log.c
 GFX_SRC := src/render.c src/theme.c src/icon.c src/capture.c src/capture_cache.c src/art_cache.c
 WAYLAND_SRC := src/wayland.c src/platform/mango_ipc.c src/xdg-popup-stub.c \
-               src/wlr-layer-shell-unstable-v1-protocol.c \
-               src/idle-inhibit-unstable-v1-protocol.c \
-               src/cursor-shape-v1-protocol.c \
-               src/ext-foreign-toplevel-list-v1-protocol.c \
-               src/ext-image-capture-source-v1-protocol.c \
-               src/ext-image-copy-capture-v1-protocol.c
+               $(PROTO_SRCS)
 SERVICES_SRC := src/notify.c src/toast.c src/tray.c src/tray_icon.c \
                 src/dbusmenu.c src/wallpaper.c
 UI_SRC := src/main.c src/bar.c src/bar_layout.c src/bar_autohide.c \
-          src/bar_dropdown.c src/widget.c src/lua_widget.c src/lua_children.c \
+          src/bar_dropdown.c src/bar_tooltip.c src/widget.c \
+          src/lua_widget.c src/lua_dropdown.c src/lua_children.c \
+          src/lua_reload.c \
           src/widgets/taglist.c src/widgets/taskbar.c src/widgets/tray.c \
           src/widgets/clock.c src/widgets/weather.c \
-          src/widgets/sysmon.c src/widgets/notifications.c \
+          src/widgets/sysmon_store.c src/widgets/sysmon_ui.c \
+          src/widgets/notifications.c \
           src/widgets/caffeine.c src/widgets/keyboard.c \
           src/widgets/keyboard_parse.c src/widgets/pill.c
 SRC := $(UI_SRC) $(CORE_SRC) $(GFX_SRC) $(WAYLAND_SRC) $(SERVICES_SRC)
@@ -55,9 +64,10 @@ BIN := mbar
 
 # Unit-test binary: plain assert-style tests, no external framework.
 TESTBIN := tests/test_unit
-TEST_SRC := src/config.c src/core/arena.c src/core/bytebuf.c src/core/statebus.c src/bar_layout.c src/bar_autohide.c \
+TEST_SRC := src/config.c src/ctl.c src/core/arena.c src/core/bytebuf.c \
+            src/core/reactor.c src/core/statebus.c src/bar_layout.c src/bar_autohide.c \
             src/icon.c src/platform/mango_ipc.c src/render.c src/theme.c src/log.c \
-            src/widgets/keyboard_parse.c src/capture_cache.c
+            src/widgets/keyboard_parse.c src/capture_cache.c src/art_cache.c
 CORETEST := tests/core_selftest
 BYTETEST := tests/bytebuf_selftest
 
@@ -80,6 +90,19 @@ $(WAYLAND_LIB): $(WAYLAND_OBJ)
 	$(AR) rcs $@ $^
 $(SERVICES_LIB): $(SERVICES_OBJ)
 	$(AR) rcs $@ $^
+
+.SECONDARY: $(PROTO_SRCS) $(PROTO_HDRS)
+
+$(PROTO_DIR):
+	mkdir -p $@
+
+$(PROTO_DIR)/%-client-protocol.h: protocols/%.xml | $(PROTO_DIR)
+	$(WAYLAND_SCANNER) client-header $< $@
+
+$(PROTO_DIR)/%-protocol.c: protocols/%.xml | $(PROTO_DIR)
+	$(WAYLAND_SCANNER) private-code $< $@
+
+src/wayland.o src/capture.o: $(PROTO_HDRS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
@@ -111,9 +134,10 @@ test: $(BIN) $(TESTBIN) $(CORETEST) $(BYTETEST)
 # git clone inside a checkout that is itself called "mbar").
 clean:
 	rm -f $(OBJ) $(ARCHIVES) $(TESTBIN) $(CORETEST) $(BYTETEST) $(DEPS)
-	# Sweep stale objects/deps too (e.g. files that moved to another directory),
-	# otherwise they would be copied into the source tarball.
+	# Sweep stale objects/deps and generated protocol files too (e.g. files that
+	# moved to another directory), otherwise they would be copied into the source tarball.
 	rm -f src/*.o src/*.d src/*/*.o src/*/*.d tests/*.d
+	rm -rf $(PROTO_DIR)
 	@if [ -f $(BIN) ]; then rm -f $(BIN); fi
 
 install: $(BIN)
@@ -141,7 +165,7 @@ DISTFILE := $(DISTNAME).tar.gz
 dist: clean
 	rm -rf $(DISTNAME) $(DISTFILE)
 	mkdir -p $(DISTNAME)
-	cp -a Makefile README.md LICENSE .gitignore .github config icons sounds modules protocols src \
+	cp -a Makefile README.md CHANGELOG.md CONTRIBUTING.md LICENSE .gitignore .github config icons sounds modules protocols src \
 	      tests docs debian rpm packaging $(DISTNAME)/
 	# Normalise permissions: a git checkout creates 644/755 files, while a
 	# local working tree may be 600/700, and tar records the modes, so the

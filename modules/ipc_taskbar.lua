@@ -16,11 +16,6 @@ local M = {}
 local active_title = ""
 local active_id = ""
 local clients = {}
-local dirty = true
-local bstate = {}
-local watching_cmd = nil
-local inflight = false
-local pending = false
 
 local function refresh_cmd(backend)
     if I.is_hypr(backend) then
@@ -185,31 +180,25 @@ local function apply_output(backend, out)
     end
 end
 
-local function refresh(opts)
-    local backend = I.resolve_backend(panel, opts, bstate)
-    local cmd = refresh_cmd(backend)
-    if not cmd then
-        dirty = false
+local poller = I.make_poller(function() return panel end, {
+    kind = "taskbar",
+    refresh_cmd = refresh_cmd,
+    on_output = apply_output,
+    on_no_cmd = function()
         clients = {}
         active_id, active_title = "", ""
-        return backend
-    end
-    if inflight then
-        pending = true
-        return backend
-    end
-    dirty = false
-    inflight = true
-    U.exec_async(panel, cmd, function(out)
-        inflight = false
-        apply_output(backend, out)
-        if pending then
-            pending = false
-            dirty = true
+    end,
+    on_watch_line = function(backend, line, _opts, p)
+        if I.is_hypr(backend) then
+            if line:match("^activewindow>>") or line:match("^openwindow>>")
+                or line:match("^closewindow>>") or line:match("^windowtitle>>") then
+                p.mark_dirty()
+            end
+        else
+            p.mark_dirty()
         end
-    end)
-    return backend
-end
+    end,
+})
 
 local function focus_client(backend, c)
     local cmd
@@ -230,7 +219,7 @@ local function focus_client(backend, c)
     else
         return
     end
-    U.exec_async(panel, cmd, function() dirty = true end)
+    U.exec_async(panel, cmd, function() poller.mark_dirty() end)
 end
 
 local function close_active(backend)
@@ -248,13 +237,13 @@ local function close_active(backend)
     else
         return
     end
-    U.exec_async(panel, cmd, function() dirty = true end)
+    U.exec_async(panel, cmd, function() poller.mark_dirty() end)
 end
 
 -- Unified window cycling across the cached `clients` list on every backend
 -- (falls back to compositor-native commands when no active window is known).
 local function cycle_windows(opts, step)
-    local backend = I.resolve_backend(panel, opts, bstate)
+    local backend = poller.backend(opts)
     if not backend then return end
     if #clients > 1 and active_id ~= "" then
         local idx = 0
@@ -285,35 +274,15 @@ local function cycle_windows(opts, step)
     else
         return
     end
-    U.exec_async(panel, cmd, function() dirty = true end)
-end
-
-local function ensure_watch(backend)
-    if not (panel and panel.watch) then return end
-    local wcmd = I.watch_cmd(backend, "taskbar")
-    if not wcmd or wcmd == watching_cmd then return end
-    watching_cmd = wcmd
-    if I.is_hypr(backend) then
-        panel.watch(wcmd, function(line)
-            if line:match("^activewindow>>") or line:match("^openwindow>>")
-                or line:match("^closewindow>>") or line:match("^windowtitle>>") then
-                dirty = true
-            end
-        end)
-    else
-        panel.watch(wcmd, function(_line)
-            dirty = true
-        end)
-    end
+    U.exec_async(panel, cmd, function() poller.mark_dirty() end)
 end
 
 function M.init(opts)
-    local backend = refresh(opts)
-    ensure_watch(backend)
+    poller.init(opts)
 end
 
 function M.text(opts)
-    if dirty then refresh(opts) end
+    poller.refresh_if_dirty(opts)
     local max_chars = U.opt_num(opts and opts.max_chars, 32)
     local text
     if active_title == "" then
@@ -345,7 +314,7 @@ function M.icon(opts)
     return nil
 end
 
-function M.tick_ms() return 3000 end
+function M.tick_ms() return 30000 end
 
 function M.scroll(delta, opts)
     if delta ~= 0 then
@@ -354,7 +323,7 @@ function M.scroll(delta, opts)
 end
 
 function M.dropdown(opts)
-    local backend = refresh(opts)
+    local backend = poller.refresh(opts)
     local items = {}
     for _, c in ipairs(clients) do
         local mark = (active_id ~= "" and c.id == active_id) and "● " or "  "

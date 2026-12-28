@@ -1,4 +1,5 @@
 #include "mango_ipc.h"
+#include "core/vec.h"
 #include "platform/backend.h"
 
 #include <ctype.h>
@@ -765,13 +766,9 @@ static bool js_parse_obj_array(const char *json, const char *root_key,
     bool first = true;
     while (js_sep(&p, &first, ']')) {
         if (*p != '{') { p = js_skip_val(p, 2); continue; }
-        if (*count + 1 > *cap) {
-            int nc = *cap ? *cap : 8;
-            while (nc < *count + 1) nc = (nc > INT_MAX / 2) ? (*count + 1) : (nc * 2);
-            void *np = realloc(*buf, (size_t)nc * elem_size);
-            if (!np) { p = js_skip_val(p, 2); continue; }
-            *buf = np;
-            *cap = nc;
+        if (!vec_grow(buf, cap, elem_size, *count + 1, 8)) {
+            p = js_skip_val(p, 2);
+            continue;
         }
         char *slot = (char *)(*buf) + (size_t)(*count) * elem_size;
         memset(slot, 0, elem_size);

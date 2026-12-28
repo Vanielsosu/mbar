@@ -1,6 +1,7 @@
 /* dbus_glue.c — libdbus watch/timeout dispatch integrated with Reactor. */
 
 #include "dbus_glue.h"
+#include "core/vec.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -70,13 +71,8 @@ static dbus_bool_t glue_watch_add(DBusWatch *w, void *ud) {
     for (int i = 0; i < g->nwatches; i++)
         if (g->watches[i].w == w) { idx = i; break; }
     if (idx < 0) {
-        if (g->nwatches >= g->watches_cap) {
-            int nc = g->watches_cap ? g->watches_cap * 2 : 8;
-            GWatch *nw = realloc(g->watches, (size_t)nc * sizeof(*nw));
-            if (!nw) return FALSE;
-            g->watches = nw;
-            g->watches_cap = nc;
-        }
+        if (!VEC_GROW(g->watches, g->watches_cap, g->nwatches + 1, 8))
+            return FALSE;
         idx = g->nwatches++;
         g->watches[idx].w = w;
         g->watches[idx].fd = -1;
@@ -187,13 +183,8 @@ static dbus_bool_t glue_timeout_add(DBusTimeout *t, void *ud) {
     for (int i = 0; i < g->ntimeouts; i++)
         if (g->timeouts[i].t == t) { idx = i; break; }
     if (idx < 0) {
-        if (g->ntimeouts >= g->timeouts_cap) {
-            int nc = g->timeouts_cap ? g->timeouts_cap * 2 : 4;
-            GTimeout *nt = realloc(g->timeouts, (size_t)nc * sizeof(*nt));
-            if (!nt) return FALSE;
-            g->timeouts = nt;
-            g->timeouts_cap = nc;
-        }
+        if (!VEC_GROW(g->timeouts, g->timeouts_cap, g->ntimeouts + 1, 4))
+            return FALSE;
         idx = g->ntimeouts++;
         g->timeouts[idx].t = t;
         g->timeouts[idx].timer_id = 0;

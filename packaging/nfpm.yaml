@@ -4,7 +4,7 @@
 name: mbar
 arch: amd64
 platform: linux
-version: 0.10.0
+version: 0.10.1
 section: utils
 priority: optional
 maintainer: mbar contributors <vanielsosu@users.noreply.github.com>
@@ -29,6 +29,7 @@ overrides:
       - curl
       - grim
       - librsvg2-common
+      - webp-pixbuf-loader
       - pulseaudio-utils | pipewire-pulse
       - pipewire-bin | alsa-utils
       - network-manager
@@ -65,6 +66,7 @@ overrides:
     recommends:
       - grim
       - librsvg2
+      - webp-pixbuf-loader
       - NetworkManager
       - curl
     suggests:

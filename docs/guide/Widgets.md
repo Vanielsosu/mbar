@@ -27,6 +27,36 @@ bars when content overflows and a title bar. Its colours are controlled by the
 click-to-set, drag, and `on_commit` actions once released; search boxes and
 sliders keep the popup open and receive keys while active.
 
+### Drop-down keyboard navigation
+
+All interactive drop-downs share consistent keyboard navigation once opened:
+
+- `Up`/`Down`, `j`/`k`, `Tab`/`Shift+Tab` — move focus through rows, controls
+  and buttons.
+- `Enter`/`Space` — activate the focused item (select a layout or menu entry,
+  toggle mute on a slider, arm/confirm kill in sysmon Task Manager).
+- `Left`/`Right` — adjust focused sliders, cycle `action_row` buttons, switch
+  tabs (sysmon Overview / Task Manager) or step months in the clock calendar.
+- `m` — toggle mute on a focused slider; `/` — focus the search box in sysmon
+  Task Manager.
+- `Esc` — close the drop-down (or clear/unfocus the Task Manager search box
+  first when active).
+
+Hover previews (`taglist` workspace minimaps and `taskbar` `preview = "hover"`
+popups) open without requesting keyboard interactivity so hovering the bar
+never steals keyboard focus from the active window.
+
+### Bar hover tooltips
+
+Resting the pointer over a bar widget for `[general] tooltip_delay_ms`
+(default `400` ms; `0` disables tooltips) shows a lightweight non-interactive
+tooltip above/beside the bar. Built-in tooltips are provided by `tray`,
+`taskbar`, `sysmon`, `clock`, `weather`, `keyboard`, `caffeine` and
+`notifications`, and are automatically delegated through `pill-NAME`
+containers. Custom Lua widgets can provide tooltips via `M.tooltip(opts)` (see
+[Lua Widgets](Lua-Widgets.md#module-contract)). Tooltips stay suppressed while
+any drop-down or pointer drag is active.
+
 ## taglist
 
 Reads tags from MangoWM (`get all-monitors` plus the live `watch all-monitors`
@@ -177,7 +207,9 @@ appends the unit string. Left click triggers an immediate refresh. See
 ## sysmon
 
 Shows CPU, RAM, GPU, VRAM and temperature readings selected with `show`
-(sampled once per second and shared across bars/monitors). Data comes from
+(sampled once per second and shared across bars/monitors). On the bar, `style`
+switches between `"text"` (numeric labels, default), `"bars"` (inline vertical
+bar meters) and `"sparkline"` (rolling history sparklines). Data comes from
 `/proc/stat` (total and per-core), `/proc/meminfo`, DRM sysfs
 (`gpu_busy_percent`, VRAM used/total, frequency) and
 `/sys/class/hwmon/*/temp*_input` (the hottest sensor plus named hwmon
@@ -185,9 +217,10 @@ readings).
 
 Left click opens a grouped-card drop-down with two tabs:
 
-- **Overview** (default) — CPU card (total %, average frequency, CPU package
-  temperature, and per-core bars in 1–4 columns), Memory card (used/total GiB
-  and percent), one card per detected AMD/Intel GPU (core utilisation or clock,
+- **Overview** (default) — CPU card (total %, rolling CPU usage sparkline,
+  average frequency, CPU package temperature, and per-core bars in 1–4
+  columns), Memory card (used/total GiB, percent, and rolling memory usage
+  sparkline), one card per detected AMD/Intel GPU (core utilisation or clock,
   frequency, temperature and VRAM when available), and a Sensors card listing
   the remaining non-duplicate hwmon readings. The overview scrolls with the wheel when its
   cards do not fit. `dd_columns` selects 1–4 CPU-core columns; `0` (default)

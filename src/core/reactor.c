@@ -1,6 +1,7 @@
 /* reactor.c — poll(2) event loop with monotonic timers (see reactor.h). */
 
 #include "reactor.h"
+#include "core/vec.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -112,15 +113,8 @@ static void heap_sift_down(Reactor *r, size_t i)
 
 static bool heap_push(Reactor *r, ReactorTimer t)
 {
-    if (r->heap_len == r->heap_cap) {
-        size_t ncap = r->heap_cap ? r->heap_cap * 2 : 16;
-        if (ncap < r->heap_cap || ncap > SIZE_MAX / sizeof(ReactorTimer))
-            return false;
-        ReactorTimer *n = realloc(r->heap, ncap * sizeof(*n));
-        if (!n) return false;
-        r->heap = n;
-        r->heap_cap = ncap;
-    }
+    if (!VEC_GROW_SIZE(r->heap, r->heap_cap, r->heap_len + 1, 16))
+        return false;
     r->heap[r->heap_len] = t;
     heap_sift_up(r, r->heap_len);
     r->heap_len++;
@@ -265,25 +259,8 @@ static EventMask map_revents(short revents)
 
 static int ensure_pfds(Reactor *r, size_t needed)
 {
-    if (needed <= (size_t)r->pfds_cap) return 0;
     if (needed > (size_t)INT_MAX) return -1;
-    if (needed > SIZE_MAX / sizeof(struct pollfd)) return -1;
-
-    size_t ncap = r->pfds_cap > 0 ? (size_t)r->pfds_cap : 64;
-    while (ncap < needed) {
-        if (ncap > (size_t)INT_MAX / 2) {
-            ncap = needed;
-            break;
-        }
-        ncap *= 2;
-    }
-    if (ncap < needed) ncap = needed;
-
-    struct pollfd *n = realloc(r->pfds, ncap * sizeof(*n));
-    if (!n) return -1;
-    r->pfds = n;
-    r->pfds_cap = (int)ncap;
-    return 0;
+    return VEC_GROW(r->pfds, r->pfds_cap, (int)needed, 64) ? 0 : -1;
 }
 
 /* ---- public API ----------------------------------------------------- */
@@ -324,15 +301,8 @@ bool reactor_add_fd(Reactor *r, int fd, EventMask events, ReactorFn fn, void *ud
         return true;
     }
 
-    if (r->nwatches == r->watches_cap) {
-        size_t ncap = r->watches_cap ? r->watches_cap * 2 : 8;
-        if (ncap < r->watches_cap || ncap > SIZE_MAX / sizeof(ReactorWatch))
-            return false;
-        ReactorWatch *n = realloc(r->watches, ncap * sizeof(*n));
-        if (!n) return false;
-        r->watches = n;
-        r->watches_cap = ncap;
-    }
+    if (!VEC_GROW_SIZE(r->watches, r->watches_cap, r->nwatches + 1, 8))
+        return false;
 
     r->watches[r->nwatches].fd = fd;
     r->watches[r->nwatches].events = events;

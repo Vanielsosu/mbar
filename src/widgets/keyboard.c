@@ -5,10 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <wayland-client-protocol.h>
+
 #include "core/statebus.h"
 #include "icon.h"
 #include "keyboard.h"
 #include "render.h"
+#include "wayland.h"
 #include "widget_int.h"
 
 /* Default icon file name (icons-path / bundled icons) and the Nerd Font
@@ -409,18 +412,74 @@ static void kb_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
               g.card_w - DD_CARD_PAD * 2, DD_ROW_H, "@dd_text", false);
 }
 
-static bool kb_dd_click(Widget *w, uint32_t button, int x, int y) {
-    (void)button;
+static void kb_dd_activate(Widget *w, int idx) {
     KeyboardData *d = w->data;
-    int idx = kb_dd_row_at(d, bar_dropdown_width(w->bar), x, y);
-    if (idx < 0) return false;
     CompositorBackend *backend = bar_backend(w->bar);
     char cmd[64];
     kb_format_switch_cmd(d->nlayouts > 0 ? idx : -1, cmd, sizeof(cmd));
     backend_dispatch(backend, cmd);
     kb_update(w);
     bar_dropdown_close(w->bar);
+}
+
+static bool kb_dd_click(Widget *w, uint32_t button, int x, int y) {
+    (void)button;
+    KeyboardData *d = w->data;
+    int idx = kb_dd_row_at(d, bar_dropdown_width(w->bar), x, y);
+    if (idx < 0) return false;
+    kb_dd_activate(w, idx);
     return true;
+}
+
+static bool kb_dd_key(Widget *w, uint32_t key, uint32_t state,
+                      const char *utf8, uint32_t sym, uint32_t mods) {
+    (void)utf8; (void)sym;
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return false;
+    if (key == KEY_ESC) return false;
+    if (mods & (WL_MOD_CTRL | WL_MOD_ALT | WL_MOD_SUPER)) return false;
+    KeyboardData *d = w->data;
+    if (!d) return false;
+    int count = d->nlayouts > 0 ? d->nlayouts : 1;
+
+    int step = 0;
+    if (key == KEY_DOWN || key == KEY_J) {
+        step = 1;
+    } else if (key == KEY_UP || key == KEY_K) {
+        step = -1;
+    } else if (key == KEY_TAB) {
+        step = (mods & WL_MOD_SHIFT) ? -1 : 1;
+    }
+
+    if (step != 0) {
+        if (d->hover_idx < 0 || d->hover_idx >= count)
+            d->hover_idx = (step > 0) ? 0 : (count - 1);
+        else
+            d->hover_idx = (d->hover_idx + step + count) % count;
+        return true;
+    }
+
+    if (key == KEY_ENTER || key == KEY_KPENTER || key == KEY_SPACE) {
+        if (d->hover_idx >= 0 && d->hover_idx < count) {
+            kb_dd_activate(w, d->hover_idx);
+            return true;
+        }
+        return false;
+    }
+
+    return false;
+}
+
+static bool kb_tooltip(Widget *w, int x, int y, char *buf, size_t cap,
+                       bool *is_markup) {
+    (void)x; (void)y;
+    if (!buf || cap == 0) return false;
+    if (is_markup) *is_markup = false;
+    KeyboardData *d = w ? w->data : NULL;
+    if (!d) return false;
+    const char *name = (d->have_layout && d->layout[0]) ? d->layout : d->unknown;
+    if (!name || !name[0]) return false;
+    snprintf(buf, cap, "Keyboard: %s", name);
+    return buf[0] != '\0';
 }
 
 static int kb_dd_hover_id(Widget *w, int x, int y) {
@@ -501,8 +560,10 @@ Widget *keyboard_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_draw = kb_dd_draw,
         .dropdown_click = kb_dd_click,
         .dropdown_motion = kb_dd_motion,
+        .dropdown_key = kb_dd_key,
         .dropdown_hover_id = kb_dd_hover_id,
         .dropdown_close = kb_dd_close,
+        .tooltip = kb_tooltip,
         .destroy = kb_destroy,
         .topics = STATEBUS_TOPIC_KEYBOARD,
     };

@@ -13,17 +13,23 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 #include "core/bytebuf.h"
+#include "core/vec.h"
 #include "log.h"
 #include "render.h"
+#include "version.h"
+
+extern char **environ;
 
 #define ART_LRU_MAX_ENTRIES   32
 #define ART_LRU_MAX_BYTES     (16u * 1024u * 1024u)
@@ -34,19 +40,21 @@
 #define ART_MAX_JOBS          4
 #define ART_MAX_WAITERS       8
 #define ART_URI_MAX           1024
+#define ART_DATA_URI_MAX      (512u * 1024u)
+#define ART_KEY_LEN           33
 #define ART_PATH_MAX          1200
 
 typedef struct ArtEntry {
     struct ArtEntry *prev; /* toward MRU */
     struct ArtEntry *next; /* toward LRU */
-    char uri[ART_URI_MAX];
+    char key[ART_KEY_LEN];
     int w, h;
     cairo_surface_t *surface;
     size_t bytes;
 } ArtEntry;
 
 typedef struct {
-    char uri[ART_URI_MAX];
+    char key[ART_KEY_LEN];
     long long expires_ms;
 } ArtNegEntry;
 
@@ -162,6 +170,85 @@ static bool is_http_uri(const char *uri) {
            strncmp(uri, "https://", 8) == 0;
 }
 
+static bool is_data_image_uri(const char *uri) {
+    return strncasecmp(uri, "data:image/", 11) == 0;
+}
+
+static int b64_val(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* Decode a `data:image/<type>;base64,<payload>` URI into a newly malloc'd
+ * buffer. Returns true on success (caller frees *out_buf). */
+static bool decode_data_image_uri(const char *uri,
+                                  unsigned char **out_buf, size_t *out_len) {
+    if (!uri || !out_buf || !out_len) return false;
+    *out_buf = NULL;
+    *out_len = 0;
+    if (!is_data_image_uri(uri)) return false;
+
+    const char *comma = strchr(uri, ',');
+    if (!comma || (size_t)(comma - uri) > 128) return false;
+    /* Header before ',' must end with ";base64" (case-insensitive). */
+    if ((size_t)(comma - uri) < 11 + 7 ||
+        strncasecmp(comma - 7, ";base64", 7) != 0) {
+        return false;
+    }
+
+    const char *p = comma + 1;
+    size_t in_len = strlen(p);
+    if (in_len == 0) return false;
+    size_t max_out = (in_len / 4 + 1) * 3;
+    if (max_out > ART_MAX_FILE_BYTES) return false;
+
+    unsigned char *buf = malloc(max_out ? max_out : 1);
+    if (!buf) return false;
+
+    size_t o = 0;
+    unsigned int accum = 0;
+    int bits = 0;
+    bool saw_pad = false;
+    for (; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c == '=') {
+            saw_pad = true;
+            continue;
+        }
+        if (saw_pad) {
+            free(buf);
+            return false;
+        }
+        int v = b64_val(c);
+        if (v < 0) {
+            free(buf);
+            return false;
+        }
+        accum = (accum << 6) | (unsigned int)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (o >= max_out) {
+                free(buf);
+                return false;
+            }
+            buf[o++] = (unsigned char)((accum >> bits) & 0xFFu);
+        }
+    }
+    if (o == 0) {
+        free(buf);
+        return false;
+    }
+    *out_buf = buf;
+    *out_len = o;
+    return true;
+}
+
 static bool regular_file_exists(const char *path) {
     struct stat st;
     return path && path[0] && stat(path, &st) == 0 &&
@@ -198,13 +285,7 @@ static void prune_disk_cache(const char *dir) {
         if (wr < 0 || (size_t)wr >= sizeof(full)) continue;
         struct stat st;
         if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-        if (n >= cap) {
-            int nc = cap ? cap * 2 : 64;
-            DiskFile *nf = realloc(files, (size_t)nc * sizeof(*nf));
-            if (!nf) break;
-            files = nf;
-            cap = nc;
-        }
+        if (!VEC_GROW(files, cap, n + 1, 64)) break;
         snprintf(files[n].path, sizeof(files[n].path), "%s", full);
         files[n].mtime = st.st_mtime;
         n++;
@@ -247,15 +328,15 @@ static void lru_free_entry(ArtEntry *e) {
     free(e);
 }
 
-static ArtEntry *lru_find(const char *uri, int w, int h) {
+static ArtEntry *lru_find(const char *key, int w, int h) {
     for (ArtEntry *e = g_art.head; e; e = e->next) {
-        if (e->w == w && e->h == h && strcmp(e->uri, uri) == 0)
+        if (e->w == w && e->h == h && strcmp(e->key, key) == 0)
             return e;
     }
     return NULL;
 }
 
-static void lru_put(const char *uri, int w, int h, cairo_surface_t *surf) {
+static void lru_put(const char *key, int w, int h, cairo_surface_t *surf) {
     if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) return;
     int stride = cairo_image_surface_get_stride(surf);
     int sh = cairo_image_surface_get_height(surf);
@@ -263,7 +344,7 @@ static void lru_put(const char *uri, int w, int h, cairo_surface_t *surf) {
     size_t bytes = (size_t)stride * (size_t)sh;
     if (bytes > ART_LRU_MAX_BYTES) return;
 
-    ArtEntry *e = lru_find(uri, w, h);
+    ArtEntry *e = lru_find(key, w, h);
     if (e) {
         lru_unlink(e);
         if (g_art.bytes >= e->bytes) g_art.bytes -= e->bytes;
@@ -275,7 +356,7 @@ static void lru_put(const char *uri, int w, int h, cairo_surface_t *surf) {
     } else {
         e = calloc(1, sizeof(*e));
         if (!e) return;
-        snprintf(e->uri, sizeof(e->uri), "%s", uri);
+        snprintf(e->key, sizeof(e->key), "%s", key);
         e->w = w;
         e->h = h;
         e->surface = cairo_surface_reference(surf);
@@ -290,10 +371,10 @@ static void lru_put(const char *uri, int w, int h, cairo_surface_t *surf) {
     }
 }
 
-static bool neg_is_hit(const char *uri, long long now_ms) {
+static bool neg_is_hit(const char *key, long long now_ms) {
     for (int i = 0; i < ART_NEG_MAX_ENTRIES; i++) {
-        if (g_art.neg[i].uri[0] &&
-            strcmp(g_art.neg[i].uri, uri) == 0 &&
+        if (g_art.neg[i].key[0] &&
+            strcmp(g_art.neg[i].key, key) == 0 &&
             now_ms < g_art.neg[i].expires_ms) {
             return true;
         }
@@ -301,10 +382,10 @@ static bool neg_is_hit(const char *uri, long long now_ms) {
     return false;
 }
 
-static void neg_put(const char *uri, long long now_ms) {
+static void neg_put(const char *key, long long now_ms) {
     int idx = -1;
     for (int i = 0; i < ART_NEG_MAX_ENTRIES; i++) {
-        if (g_art.neg[i].uri[0] && strcmp(g_art.neg[i].uri, uri) == 0) {
+        if (g_art.neg[i].key[0] && strcmp(g_art.neg[i].key, key) == 0) {
             idx = i;
             break;
         }
@@ -313,7 +394,7 @@ static void neg_put(const char *uri, long long now_ms) {
         idx = g_art.neg_next;
         g_art.neg_next = (g_art.neg_next + 1) % ART_NEG_MAX_ENTRIES;
     }
-    snprintf(g_art.neg[idx].uri, sizeof(g_art.neg[idx].uri), "%s", uri);
+    snprintf(g_art.neg[idx].key, sizeof(g_art.neg[idx].key), "%s", key);
     g_art.neg[idx].expires_ms = now_ms + ART_NEG_TTL_MS;
 }
 
@@ -366,37 +447,64 @@ static void start_download(const char *uri, const char *cache_path,
 
     int pfd[2];
     if (pipe2(pfd, O_CLOEXEC) < 0) return;
-    pid_t pid = fork();
-    if (pid < 0) {
+
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t attr;
+    if (posix_spawn_file_actions_init(&fa) != 0) {
         close(pfd[0]);
         close(pfd[1]);
         return;
     }
-    if (pid == 0) {
-        sigset_t empty;
-        sigemptyset(&empty);
-        sigprocmask(SIG_SETMASK, &empty, NULL);
-        signal(SIGCHLD, SIG_DFL);
-        signal(SIGINT, SIG_DFL);
-        signal(SIGTERM, SIG_DFL);
-        signal(SIGHUP, SIG_DFL);
-        signal(SIGUSR1, SIG_DFL);
+    if (posix_spawnattr_init(&attr) != 0) {
+        posix_spawn_file_actions_destroy(&fa);
         close(pfd[0]);
-        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
         close(pfd[1]);
-        int dn = open("/dev/null", O_RDWR | O_CLOEXEC);
-        if (dn >= 0) {
-            dup2(dn, STDIN_FILENO);
-            dup2(dn, STDERR_FILENO);
-            if (dn > STDERR_FILENO) close(dn);
-        }
-        execlp("curl", "curl", "-sfL",
-               "--proto", "=http,https",
-               "--proto-redir", "=http,https",
-               "--max-time", "8",
-               "--max-filesize", "4194304",
-               "--", uri, (char *)NULL);
-        _exit(127);
+        return;
+    }
+
+    posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    if (pfd[1] != STDOUT_FILENO) {
+        posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&fa, pfd[1]);
+    }
+    posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+    sigset_t empty, dfl;
+    sigemptyset(&empty);
+    sigemptyset(&dfl);
+    sigaddset(&dfl, SIGCHLD);
+    sigaddset(&dfl, SIGINT);
+    sigaddset(&dfl, SIGTERM);
+    sigaddset(&dfl, SIGHUP);
+    sigaddset(&dfl, SIGUSR1);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    posix_spawnattr_setsigmask(&attr, &empty);
+    posix_spawnattr_setsigdefault(&attr, &dfl);
+
+    char *const argv[] = {
+        "curl", "-sfL",
+        "-A", "mbar/" MBAR_VERSION,
+        "--proto", "=http,https",
+        "--proto-redir", "=http,https",
+        "--max-time", "8",
+        "--max-filesize", "4194304",
+        "--", (char *)uri, NULL
+    };
+
+    pid_t pid = -1;
+    int rc = posix_spawnp(&pid, "curl", &fa, &attr, argv, environ);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) {
+        char neg_key[ART_KEY_LEN];
+        hash_url_hex(uri, neg_key);
+        neg_put(neg_key, render_now_ms());
+        log_warn("art_cache: posix_spawnp(curl) failed for %s: %s\n",
+                 uri, strerror(rc));
+        close(pfd[0]);
+        close(pfd[1]);
+        return;
     }
     close(pfd[1]);
     int flags = fcntl(pfd[0], F_GETFL, 0);
@@ -456,14 +564,25 @@ static void finish_job(ArtJob *j, bool overflow) {
                         prune_disk_cache(dir);
                     }
                 } else {
+                    log_warn("art_cache: failed to decode downloaded artwork for %s "
+                             "(%zu bytes; missing webp-pixbuf-loader?)\n",
+                             uri_copy, j->buf.len);
                     unlink(j->cache_path);
                 }
             } else {
                 unlink(tmp_path);
             }
         }
+    } else if (overflow) {
+        log_warn("art_cache: download aborted/oversized for %s\n", uri_copy);
+    } else if (j->buf.len == 0) {
+        log_warn("art_cache: empty download response for %s\n", uri_copy);
     }
-    if (!ok) neg_put(uri_copy, render_now_ms());
+    if (!ok) {
+        char neg_key[ART_KEY_LEN];
+        hash_url_hex(uri_copy, neg_key);
+        neg_put(neg_key, render_now_ms());
+    }
 
     ArtWaiter waiters[ART_MAX_WAITERS];
     int nw = j->nwaiters;
@@ -485,11 +604,24 @@ static void finish_job(ArtJob *j, bool overflow) {
 cairo_surface_t *art_cache_get(const char *uri, int target_w, int target_h,
                                void (*on_ready)(void *ud), void *ud) {
     if (!uri || !uri[0] || target_w <= 0 || target_h <= 0) return NULL;
-    if (strlen(uri) >= ART_URI_MAX) return NULL;
+    bool is_data = is_data_image_uri(uri);
+    size_t uri_len = strlen(uri);
+    if (is_data) {
+        if (uri_len > ART_DATA_URI_MAX) {
+            log_warn("art_cache: data:image URI exceeds %u-byte limit (%zu bytes)\n",
+                     (unsigned)ART_DATA_URI_MAX, uri_len);
+            return NULL;
+        }
+    } else if (uri_len >= ART_URI_MAX) {
+        return NULL;
+    }
     if (target_w > 512) target_w = 512;
     if (target_h > 512) target_h = 512;
 
-    ArtEntry *hit = lru_find(uri, target_w, target_h);
+    char key[ART_KEY_LEN];
+    hash_url_hex(uri, key);
+
+    ArtEntry *hit = lru_find(key, target_w, target_h);
     if (hit && hit->surface) {
         if (g_art.head != hit) {
             lru_unlink(hit);
@@ -499,25 +631,46 @@ cairo_surface_t *art_cache_get(const char *uri, int target_w, int target_h,
     }
 
     long long now = render_now_ms();
-    if (neg_is_hit(uri, now)) return NULL;
+    if (neg_is_hit(key, now)) return NULL;
+
+    if (is_data) {
+        unsigned char *raw = NULL;
+        size_t raw_len = 0;
+        if (!decode_data_image_uri(uri, &raw, &raw_len)) {
+            log_warn("art_cache: invalid base64 data:image URI (%zu bytes)\n",
+                     uri_len);
+            neg_put(key, now);
+            return NULL;
+        }
+        cairo_surface_t *s = render_image_load_bytes(
+            raw, raw_len, target_w, target_h, RENDER_MODE_FILL);
+        free(raw);
+        if (!s) {
+            log_warn("art_cache: failed to decode data:image payload (%zu bytes)\n",
+                     raw_len);
+            neg_put(key, now);
+            return NULL;
+        }
+        lru_put(key, target_w, target_h, s);
+        return s;
+    }
 
     if (is_http_uri(uri)) {
         char dir[ART_PATH_MAX];
         if (!art_cache_dir(dir, sizeof(dir))) return NULL;
-        char hex[33];
-        hash_url_hex(uri, hex);
         char path[ART_PATH_MAX];
-        int wr = snprintf(path, sizeof(path), "%s/%s", dir, hex);
+        int wr = snprintf(path, sizeof(path), "%s/%s", dir, key);
         if (wr < 0 || (size_t)wr >= sizeof(path)) return NULL;
         if (regular_file_exists(path)) {
             cairo_surface_t *s = render_image_load(path, target_w, target_h,
                                                    RENDER_MODE_FILL);
             if (s) {
-                lru_put(uri, target_w, target_h, s);
+                lru_put(key, target_w, target_h, s);
                 return s;
             }
+            log_warn("art_cache: cached file failed decode for %s; evicting\n", uri);
             unlink(path);
-            neg_put(uri, now);
+            neg_put(key, now);
             return NULL;
         }
         start_download(uri, path, on_ready, ud);
@@ -527,16 +680,17 @@ cairo_surface_t *art_cache_get(const char *uri, int target_w, int target_h,
     char local[ART_PATH_MAX];
     if (!decode_file_uri(uri, local, sizeof(local))) return NULL;
     if (!regular_file_exists(local)) {
-        neg_put(uri, now);
+        neg_put(key, now);
         return NULL;
     }
     cairo_surface_t *s = render_image_load(local, target_w, target_h,
                                            RENDER_MODE_FILL);
     if (!s) {
-        neg_put(uri, now);
+        log_warn("art_cache: failed to decode local artwork %s\n", local);
+        neg_put(key, now);
         return NULL;
     }
-    lru_put(uri, target_w, target_h, s);
+    lru_put(key, target_w, target_h, s);
     return s;
 }
 

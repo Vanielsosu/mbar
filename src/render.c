@@ -209,10 +209,24 @@ void draw_widget_bg(cairo_t *cr, const char *bg, int bg_opacity,
     cairo_fill(cr);
 }
 
-void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
-               int y, int max_w, int line_h, const char *color, bool center) {
-    if (!cr || !layout || !text) return;
+bool render_set_text_markup(PangoLayout *layout, const char *text, bool markup) {
+    if (!layout) return false;
+    if (!text) text = "";
+    pango_layout_set_attributes(layout, NULL);
+    if (markup && text[0] &&
+        pango_parse_markup(text, -1, 0, NULL, NULL, NULL, NULL)) {
+        pango_layout_set_markup(layout, text, -1);
+        return true;
+    }
     pango_layout_set_text(layout, text, -1);
+    return false;
+}
+
+void draw_text_ex(cairo_t *cr, PangoLayout *layout, const char *text, int x,
+                  int y, int max_w, int line_h, const char *color, bool center,
+                  bool markup) {
+    if (!cr || !layout || !text) return;
+    bool used_markup = render_set_text_markup(layout, text, markup);
 #if PANGO_VERSION_CHECK(1, 56, 0)
     pango_layout_set_wrap(layout, PANGO_WRAP_NONE);
 #else
@@ -241,6 +255,130 @@ void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
     pango_cairo_show_layout(cr, layout);
     pango_layout_set_width(layout, -1);
     pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
+    if (used_markup) pango_layout_set_attributes(layout, NULL);
+}
+
+void draw_text(cairo_t *cr, PangoLayout *layout, const char *text, int x,
+               int y, int max_w, int line_h, const char *color, bool center) {
+    draw_text_ex(cr, layout, text, x, y, max_w, line_h, color, center, false);
+}
+
+void draw_inline_progress(cairo_t *cr, double x, double y, double w, double h,
+                          double frac, const char *color,
+                          const char *track_color) {
+    if (!cr || w <= 2.0 || h <= 1.0) return;
+    if (frac < 0.0) frac = 0.0;
+    if (frac > 1.0) frac = 1.0;
+    double rad = h * 0.5;
+    Rgba tc;
+    if (!track_color || !track_color[0] || !parse_color_rgba(track_color, &tc)) {
+        if (!parse_color_rgba("@dd_track", &tc)) {
+            tc = (Rgba){ 1.0, 1.0, 1.0, 0.16 };
+        }
+    }
+    cairo_set_source_rgba(cr, tc.r, tc.g, tc.b, tc.a);
+    draw_rounded_rect(cr, x, y, w, h, rad);
+    cairo_fill(cr);
+
+    double fw = w * frac;
+    if (fw > 0.5) {
+        Rgba fc;
+        if (!color || !color[0] || !parse_color_rgba(color, &fc)) {
+            if (!parse_color_rgba("@accent", &fc)) {
+                fc = (Rgba){ 0.51, 0.88, 0.95, 1.0 };
+            }
+        }
+        cairo_set_source_rgba(cr, fc.r, fc.g, fc.b, fc.a);
+        draw_rounded_rect(cr, x, y, fw, h, rad);
+        cairo_fill(cr);
+    }
+}
+
+void draw_sparkline(cairo_t *cr, double x, double y, double w, double h,
+                    const double *vals, int n, double min_v, double max_v,
+                    const char *color, bool fill) {
+    if (!cr || !vals || n <= 0 || w <= 2.0 || h <= 2.0) return;
+
+    double lo = min_v, hi = max_v;
+    if (hi <= lo) {
+        lo = vals[0];
+        hi = vals[0];
+        for (int i = 1; i < n; i++) {
+            if (vals[i] < lo) lo = vals[i];
+            if (vals[i] > hi) hi = vals[i];
+        }
+        if (hi <= lo) {
+            lo = 0.0;
+            hi = (hi > 0.0) ? hi : 1.0;
+        }
+    }
+    double range = hi - lo;
+    if (range <= 0.0) range = 1.0;
+
+    Rgba c;
+    if (!color || !color[0] || !parse_color_rgba(color, &c)) {
+        if (!parse_color_rgba("@accent", &c)) {
+            c = (Rgba){ 0.51, 0.88, 0.95, 1.0 };
+        }
+    }
+
+    double pad_y = 1.0;
+    double usable_h = h - 2.0 * pad_y;
+    if (usable_h < 1.0) usable_h = 1.0;
+
+    cairo_save(cr);
+    cairo_rectangle(cr, x, y, w, h);
+    cairo_clip(cr);
+
+    if (n == 1) {
+        double t = (vals[0] - lo) / range;
+        if (t < 0.0) t = 0.0;
+        if (t > 1.0) t = 1.0;
+        double py = y + pad_y + (1.0 - t) * usable_h;
+        cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
+        cairo_set_line_width(cr, 1.5);
+        cairo_move_to(cr, x, py);
+        cairo_line_to(cr, x + w, py);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+        return;
+    }
+
+    double step = w / (double)(n - 1);
+    if (fill) {
+        cairo_new_path(cr);
+        for (int i = 0; i < n; i++) {
+            double t = (vals[i] - lo) / range;
+            if (t < 0.0) t = 0.0;
+            if (t > 1.0) t = 1.0;
+            double px = x + (double)i * step;
+            double py = y + pad_y + (1.0 - t) * usable_h;
+            if (i == 0) cairo_move_to(cr, px, py);
+            else        cairo_line_to(cr, px, py);
+        }
+        cairo_line_to(cr, x + w, y + h);
+        cairo_line_to(cr, x, y + h);
+        cairo_close_path(cr);
+        cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a * 0.22);
+        cairo_fill(cr);
+    }
+
+    cairo_new_path(cr);
+    for (int i = 0; i < n; i++) {
+        double t = (vals[i] - lo) / range;
+        if (t < 0.0) t = 0.0;
+        if (t > 1.0) t = 1.0;
+        double px = x + (double)i * step;
+        double py = y + pad_y + (1.0 - t) * usable_h;
+        if (i == 0) cairo_move_to(cr, px, py);
+        else        cairo_line_to(cr, px, py);
+    }
+    cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
+    cairo_set_line_width(cr, 1.5);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_stroke(cr);
+    cairo_restore(cr);
 }
 
 /* ------------------------------------------------------------------ */
@@ -466,6 +604,53 @@ cairo_surface_t *render_image_load(const char *path, int target_w, int target_h,
     }
 
     /* Fallback when file info was unavailable or a loader ignored scale. */
+    cairo_surface_t *tmp = pixbuf_to_surface(pb);
+    g_object_unref(pb);
+    return scale_surface(tmp, sw, sh, target_w, target_h, mode);
+}
+
+cairo_surface_t *render_image_load_bytes(const unsigned char *data, size_t len,
+                                         int target_w, int target_h, int mode) {
+    if (!data || len == 0 || target_w <= 0 || target_h <= 0) return NULL;
+
+    GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
+    if (!loader) return NULL;
+
+    GError *err = NULL;
+    if (!gdk_pixbuf_loader_write(loader, (const guchar *)data, (gsize)len, &err)) {
+        if (err) {
+            log_warn("render: inline image write failed: %s\n", err->message);
+            g_error_free(err);
+        }
+        gdk_pixbuf_loader_close(loader, NULL);
+        g_object_unref(loader);
+        return NULL;
+    }
+    if (!gdk_pixbuf_loader_close(loader, &err)) {
+        if (err) {
+            log_warn("render: inline image close failed: %s\n", err->message);
+            g_error_free(err);
+        }
+        g_object_unref(loader);
+        return NULL;
+    }
+
+    GdkPixbuf *pb = gdk_pixbuf_loader_get_pixbuf(loader);
+    if (!pb) {
+        log_warn("render: inline image produced no pixbuf\n");
+        g_object_unref(loader);
+        return NULL;
+    }
+    g_object_ref(pb);
+    g_object_unref(loader);
+
+    int sw = gdk_pixbuf_get_width(pb);
+    int sh = gdk_pixbuf_get_height(pb);
+    if (sw <= 0 || sh <= 0) {
+        g_object_unref(pb);
+        return NULL;
+    }
+
     cairo_surface_t *tmp = pixbuf_to_surface(pb);
     g_object_unref(pb);
     return scale_surface(tmp, sw, sh, target_w, target_h, mode);

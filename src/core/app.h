@@ -20,6 +20,7 @@
  *
  * The caller must have opened the log (log_open) before calling; app_run
  * does NOT close it (the caller's CLI keeps that symmetric with -p). */
-int app_run(ConfigArena *config, const char *config_path);
+int app_run(ConfigArena *config, const char *config_path,
+            const char *ctl_socket);
 
 #endif /* MP_CORE_APP_H */

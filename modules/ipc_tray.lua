@@ -7,9 +7,7 @@ local U = require("_util")
 local M = {}
 
 local items_cache = {}
-local dirty = true
-local inflight = false
-local pending = false
+local async = U.make_async_state({ get_panel = function() return panel end })
 local gen = 0
 
 local function parse_gvariant_str(out)
@@ -24,11 +22,7 @@ end
 local function finish_refresh(my_gen, next_items)
     if my_gen ~= gen then return end
     items_cache = next_items
-    inflight = false
-    if pending then
-        pending = false
-        dirty = true
-    end
+    async.finish()
 end
 
 local function fetch_sni_titles_async(my_gen, entries, idx, acc)
@@ -75,12 +69,7 @@ local function fetch_sni_titles_async(my_gen, entries, idx, acc)
 end
 
 local function fetch_items(opts)
-    if inflight then
-        pending = true
-        return
-    end
-    dirty = false
-    inflight = true
+    if not async.try_begin() then return end
     gen = gen + 1
     local my_gen = gen
 
@@ -122,7 +111,7 @@ end
 local function activate_item(it, opts)
     if opts and opts.activate_cmd and opts.activate_cmd ~= "" then
         U.exec_async(panel, opts.activate_cmd .. " " .. U.shq(it.id), function()
-            dirty = true
+            async.mark_dirty()
         end)
         return
     end
@@ -132,27 +121,27 @@ local function activate_item(it, opts)
         "gdbus call --session --dest " .. U.shq(it.bus)
         .. " --object-path " .. U.shq(it.path)
         .. " --method org.kde.StatusNotifierItem.Activate 0 0 2>/dev/null",
-        function() dirty = true end
+        function() async.mark_dirty() end
     )
 end
 
 function M.init(opts)
     gen = gen + 1
-    inflight = false
-    pending = false
+    async.inflight = false
+    async.pending = false
     fetch_items(opts)
     if panel and panel.watch then
         local watch_cmd = (opts and opts.watch_cmd and opts.watch_cmd ~= "")
             and opts.watch_cmd
             or "gdbus monitor --session --dest org.kde.StatusNotifierWatcher --object-path /StatusNotifierWatcher 2>/dev/null"
         panel.watch(watch_cmd, function(_line)
-            dirty = true
+            async.mark_dirty()
         end)
     end
 end
 
 function M.text(opts)
-    if dirty then fetch_items(opts) end
+    if async.dirty then fetch_items(opts) end
     if #items_cache == 0 then return (opts and opts.empty) or "tray 0" end
     return string.format("tray %d", #items_cache)
 end
@@ -164,7 +153,7 @@ function M.icon(opts)
     return nil
 end
 
-function M.tick_ms() return 5000 end
+function M.tick_ms() return 30000 end
 
 function M.dropdown(opts)
     fetch_items(opts)

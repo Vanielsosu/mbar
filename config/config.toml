@@ -1,4 +1,4 @@
-# mbar 0.10.0 configuration — a minimal example.
+# mbar 0.10.1 configuration — a minimal example.
 #
 # Copy this file to ~/.config/mbar/config.toml and edit it. This example
 # shows a top bar with tag list, taskbar, clock and tray, plus notification
@@ -11,6 +11,9 @@ font = "JetBrainsMono Nerd Font 12"
 font_icon = "Symbols Nerd Font 12"
 # Colour palette: "none" (mbar defaults), "auto", "gtk" or "qt".
 theme = "none"
+# animations = false        # opt-in micro-animations (dropdown/tooltip/toast fade, hover pill)
+# animation_ms = 150        # animation duration in ms (50..1000)
+# tooltip_delay_ms = 400    # bar hover tooltip delay in ms (0..5000; 0 disables tooltips)
 
 [bar-1]
 output = ""                 # "" or "all" = every monitor, or a monitor name
@@ -111,3 +114,9 @@ max_visible = 4
 # - "notifications": bell with unread count and history drop-down.
 # - "weather", "sysmon", "caffeine": see docs/guide/Widget-Options.md.
 # - "lua:<name>": custom Lua widget from ~/.config/mbar/widgets/<name>.lua.
+#
+# Lua widget discovery and live reload. `mbar --ctl reload-lua [name]` reloads
+# on demand; with hot_reload = true an inotify watcher reloads edited modules.
+# [lua]
+# dir = ""                  # custom widget folder (default ~/.config/mbar/widgets)
+# hot_reload = true         # auto-reload edited Lua modules (150 ms debounce)

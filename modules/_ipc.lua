@@ -192,4 +192,89 @@ function I.next_free_num(workspaces)
     return n
 end
 
+-- Create shared backend-resolution, coalesced async refresh, and event-watch
+-- scaffolding for custom-IPC widgets (ipc_workspaces, ipc_taskbar, ipc_layout,
+-- ipc_keyboard).
+-- cfg:
+--   kind          : "workspaces" | "taskbar" | "layout" | "keyboard"
+--   refresh_cmd   : function(backend, opts) -> cmd|nil
+--   on_output     : function(backend, out, opts)
+--   on_no_cmd     : function(backend, opts) (optional)
+--   on_watch_line : function(backend, line, opts, poller) (optional; defaults to mark_dirty)
+--   watch_skip    : function(backend) -> bool (optional)
+function I.make_poller(get_panel, cfg)
+    local bstate = {}
+    local watching_cmd = nil
+    local async = U.make_async_state({ get_panel = get_panel })
+    local poller = {
+        async  = async,
+        bstate = bstate,
+    }
+
+    function poller.backend(opts)
+        return I.resolve_backend(get_panel(), opts, bstate)
+    end
+
+    function poller.mark_dirty()
+        async.mark_dirty()
+    end
+
+    function poller.is_dirty()
+        return async.dirty
+    end
+
+    function poller.is_loaded()
+        return async.initialized
+    end
+
+    function poller.refresh(opts)
+        local backend = poller.backend(opts)
+        local cmd = cfg.refresh_cmd and cfg.refresh_cmd(backend, opts) or nil
+        if not cmd then
+            async.dirty = false
+            if cfg.on_no_cmd then cfg.on_no_cmd(backend, opts) end
+            return backend
+        end
+        if not async.try_begin() then
+            return backend
+        end
+        U.exec_async(get_panel(), cmd, function(out)
+            if cfg.on_output then cfg.on_output(backend, out, opts) end
+            async.finish()
+        end)
+        return backend
+    end
+
+    function poller.ensure_watch(backend, opts)
+        local p = get_panel()
+        if not (p and p.watch) then return end
+        if cfg.watch_skip and cfg.watch_skip(backend) then return end
+        local wcmd = I.watch_cmd(backend, cfg.kind)
+        if not wcmd or wcmd == watching_cmd then return end
+        watching_cmd = wcmd
+        p.watch(wcmd, function(line)
+            if cfg.on_watch_line then
+                cfg.on_watch_line(backend, line, opts, poller)
+            else
+                async.mark_dirty()
+            end
+        end)
+    end
+
+    function poller.init(opts)
+        local backend = poller.refresh(opts)
+        poller.ensure_watch(backend, opts)
+        return backend
+    end
+
+    function poller.refresh_if_dirty(opts)
+        if async.dirty then
+            return poller.refresh(opts)
+        end
+        return poller.backend(opts)
+    end
+
+    return poller
+end
+
 return I

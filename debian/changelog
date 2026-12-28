@@ -1,3 +1,22 @@
+mbar (0.10.1-1) unstable; urgency=medium
+
+  * Bar hover tooltips ([general] tooltip_delay_ms), universal drop-down
+    keyboard navigation, and opt-in micro-animations ([general] animations,
+    animation_ms).
+  * Lua: opt-in Pango markup, inline progress bars/sparklines and sysmon
+    styles; targeted inotify hot-reload ([lua] hot_reload, reload-lua);
+    shared _ipc/_util helpers for bundled async widgets.
+  * Runtime control CLI: mbar --ctl status/reload/reload-lua/bar/dnd/publish/quit.
+  * Fix drop-down flicker and SHM buffer retirement; trim oversized
+    black/transparent padding from toplevel window previews.
+  * Wayland protocol C/H sources are generated at build time with
+    wayland-scanner; sysmon split into store/UI; docs consolidated into
+    Bundled Lua Widgets with a new CONTRIBUTING guide.
+  * Tests: C 993, core 108, bytebuf 100, Lua 438; warning-free and ASan/UBSan
+    clean. Packaging, guides and example config updated for 0.10.1.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Mon, 28 Dec 2026 23:30:00 +0500
+
 mbar (0.10.0-1) unstable; urgency=medium
 
   * Grouped-card drop-down overhaul with shared palette tokens, sliders,

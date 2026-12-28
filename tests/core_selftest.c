@@ -7,6 +7,7 @@
  */
 #include "core/arena.h"
 #include "core/reactor.h"
+#include "core/vec.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -926,9 +927,58 @@ static void test_reactor_invalid(void)
     reactor_destroy(r);
 }
 
+static void test_vec(void)
+{
+    int *arr = NULL;
+    int len = 0, cap = 0;
+
+    for (int i = 0; i < 50; i++) {
+        bool ok = VEC_PUSH(arr, len, cap, 4, i * 3);
+        if (!ok) {
+            check(false, "VEC_PUSH failed at %d", i);
+            break;
+        }
+    }
+    check(len == 50 && cap >= 50, "VEC_PUSH grew dynamic int array to 50 items");
+    bool vals_ok = true;
+    for (int i = 0; i < 50; i++) {
+        if (arr[i] != i * 3) { vals_ok = false; break; }
+    }
+    check(vals_ok, "VEC_PUSH preserved all pushed values across reallocations");
+
+    int prev_cap = cap;
+    check(VEC_GROW(arr, cap, 10, 4) && cap == prev_cap,
+          "VEC_GROW is a no-op when capacity already suffices");
+    check(!VEC_GROW(arr, cap, -1, 4) && cap == prev_cap,
+          "VEC_GROW rejects negative need without mutating cap");
+    free(arr);
+
+    int *capped = NULL;
+    int clen = 0, ccap = 0;
+    check(VEC_GROW_CAPPED(capped, ccap, 3, 2, 4) && ccap == 4,
+          "VEC_GROW_CAPPED clamps growth to max_cap");
+    check(!VEC_GROW_CAPPED(capped, ccap, 5, 2, 4) && ccap == 4,
+          "VEC_GROW_CAPPED rejects need > max_cap and preserves pointer/cap");
+    (void)clen;
+    free(capped);
+
+    void *raw = NULL;
+    int rcap = 0;
+    check(vec_grow(&raw, &rcap, sizeof(int), 20, 8) && raw != NULL && rcap >= 20,
+          "vec_grow allocates generic void* buffer");
+    free(raw);
+
+    size_t scap = 0;
+    int *sarr = NULL;
+    check(VEC_GROW_SIZE(sarr, scap, 12, 4) && sarr != NULL && scap >= 12,
+          "VEC_GROW_SIZE grows size_t-capacity arrays");
+    free(sarr);
+}
+
 int main(void)
 {
     test_arena();
+    test_vec();
 
     test_reactor_pipe_read();
     test_reactor_hup();

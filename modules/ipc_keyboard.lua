@@ -11,11 +11,6 @@ local kb_name = nil
 local active_keymap = ""
 local active_idx = nil
 local layout_list = {}
-local dirty = true
-local bstate = {}
-local watching_cmd = nil
-local inflight = false
-local pending = false
 
 local function format_short(name)
     if not name or name == "" then return "--" end
@@ -87,40 +82,52 @@ local function apply_output(backend, out, opts)
     end
 end
 
-local function refresh(opts)
-    local backend = I.resolve_backend(panel, opts, bstate)
-    if backend == "river" then
-        dirty = false
-        layout_list = I.parse_csv_list(opts and opts.layouts, {})
-        return backend
-    end
-    local cmd = refresh_cmd(backend)
-    if not cmd then
-        dirty = false
-        active_keymap = ""
-        active_idx = nil
-        layout_list = {}
-        return backend
-    end
-    if inflight then
-        pending = true
-        return backend
-    end
-    dirty = false
-    inflight = true
-    U.exec_async(panel, cmd, function(out)
-        inflight = false
-        apply_output(backend, out, opts)
-        if pending then
-            pending = false
-            dirty = true
+local poller = I.make_poller(function() return panel end, {
+    kind = "keyboard",
+    refresh_cmd = refresh_cmd,
+    on_output = apply_output,
+    on_no_cmd = function(backend, opts)
+        if backend == "river" then
+            layout_list = I.parse_csv_list(opts and opts.layouts, {})
+        else
+            active_keymap = ""
+            active_idx = nil
+            layout_list = {}
         end
-    end)
-    return backend
-end
+    end,
+    watch_skip = function(backend) return backend == "river" end,
+    on_watch_line = function(backend, line, opts, p)
+        if I.is_hypr(backend) then
+            local dev, layout = line:match("^activelayout>>([^,]*),(.+)$")
+            if layout then
+                if not opts or not opts.device or opts.device == "" or opts.device == dev then
+                    if dev ~= "" then kb_name = dev end
+                    active_keymap = layout
+                end
+            end
+        elseif backend == "niri" then
+            local idx = line:match('"KeyboardLayoutSwitched"%s*:%s*{%s*"idx"%s*:%s*(%d+)')
+            if idx then
+                local nidx = tonumber(idx)
+                active_idx = nidx
+                if layout_list[nidx + 1] then
+                    active_keymap = layout_list[nidx + 1]
+                else
+                    p.mark_dirty()
+                end
+                return
+            end
+            if line:find('"KeyboardLayoutsChanged"', 1, true) then
+                p.mark_dirty()
+            end
+        else
+            p.mark_dirty()
+        end
+    end,
+})
 
 local function switch_layout(opts, arg)
-    local backend = I.resolve_backend(panel, opts, bstate)
+    local backend = poller.backend(opts)
     local cmd
     if I.is_hypr(backend) then
         local dev = kb_name or "current"
@@ -138,57 +145,16 @@ local function switch_layout(opts, arg)
     end
     U.exec_async(panel, cmd, function()
         if backend == "river" then active_keymap = arg end
-        dirty = true
+        poller.mark_dirty()
     end)
 end
 
-local function ensure_watch(backend, opts)
-    if not (panel and panel.watch) then return end
-    if backend == "river" then return end
-    local wcmd = I.watch_cmd(backend, "keyboard")
-    if not wcmd or wcmd == watching_cmd then return end
-    watching_cmd = wcmd
-    if I.is_hypr(backend) then
-        panel.watch(wcmd, function(line)
-            local dev, layout = line:match("^activelayout>>([^,]*),(.+)$")
-            if layout then
-                if not opts or not opts.device or opts.device == "" or opts.device == dev then
-                    if dev ~= "" then kb_name = dev end
-                    active_keymap = layout
-                end
-            end
-        end)
-    elseif backend == "niri" then
-        panel.watch(wcmd, function(line)
-            local idx = line:match('"KeyboardLayoutSwitched"%s*:%s*{%s*"idx"%s*:%s*(%d+)')
-            if idx then
-                local nidx = tonumber(idx)
-                active_idx = nidx
-                if layout_list[nidx + 1] then
-                    active_keymap = layout_list[nidx + 1]
-                else
-                    dirty = true
-                end
-                return
-            end
-            if line:find('"KeyboardLayoutsChanged"', 1, true) then
-                dirty = true
-            end
-        end)
-    else
-        panel.watch(wcmd, function(_line)
-            dirty = true
-        end)
-    end
-end
-
 function M.init(opts)
-    local backend = refresh(opts)
-    ensure_watch(backend, opts)
+    poller.init(opts)
 end
 
 function M.text(opts)
-    if dirty then refresh(opts) end
+    poller.refresh_if_dirty(opts)
     if active_keymap == "" then return (opts and opts.unknown) or "--" end
     if opts and opts.format == "full" then return active_keymap end
     return format_short(active_keymap)
@@ -201,7 +167,7 @@ function M.icon(opts)
     return nil
 end
 
-function M.tick_ms() return 5000 end
+function M.tick_ms() return 30000 end
 
 function M.click(button, _x, _y, opts)
     if button == panel.BTN_LEFT then
@@ -224,7 +190,7 @@ function M.scroll(delta, opts)
 end
 
 function M.dropdown(opts)
-    local backend = refresh(opts)
+    local backend = poller.refresh(opts)
     local items = {}
     if backend == "river" then
         for _, code in ipairs(layout_list) do

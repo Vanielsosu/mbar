@@ -1,6 +1,7 @@
 /* tray.c widget — StatusNotifierItem icons and dbusmenu drop-downs. */
 
 #include "core/statebus.h"
+#include "core/vec.h"
 #include "icon.h"
 #include "log.h"
 #include <ctype.h>
@@ -12,8 +13,11 @@
 #include <string.h>
 #include <strings.h>
 
+#include <wayland-client-protocol.h>
+
 #include "render.h"
 #include "tray.h"
+#include "wayland.h"
 #include "widget_int.h"
 
 #define TW_DD_HEADER_H   30
@@ -142,25 +146,11 @@ static bool tw_is_pinned(const TrayWidgetData *d, int idx, uint64_t id) {
 }
 
 static bool tw_ensure_order_cap(TrayWidgetData *d, int need) {
-    if (need <= d->order_cap) return true;
-    int cap = d->order_cap > 0 ? d->order_cap : 8;
-    while (cap < need) cap *= 2;
-    uint64_t *next = realloc(d->order_ids, (size_t)cap * sizeof(*next));
-    if (!next) return false;
-    d->order_ids = next;
-    d->order_cap = cap;
-    return true;
+    return VEC_GROW(d->order_ids, d->order_cap, need, 8);
 }
 
 static bool tw_ensure_slots_cap(TrayWidgetData *d, int need) {
-    if (need <= d->slots_cap) return true;
-    int cap = d->slots_cap > 0 ? d->slots_cap : 8;
-    while (cap < need) cap *= 2;
-    TraySlot *next = realloc(d->slots, (size_t)cap * sizeof(*next));
-    if (!next) return false;
-    d->slots = next;
-    d->slots_cap = cap;
-    return true;
+    return VEC_GROW(d->slots, d->slots_cap, need, 8);
 }
 
 /* Reconcile per-widget order_ids against current backend items without
@@ -1001,6 +991,76 @@ static void dd_draw(Widget *w, cairo_t *cr, int width, int height) {
     }
 }
 
+static bool tw_dd_step_hover(TrayWidgetData *d, int dir) {
+    if (!d || d->nrows <= 0) return false;
+    int cur = d->dd_hover;
+    if (cur < 0 || cur >= d->nrows) {
+        int start = dir > 0 ? 0 : d->nrows - 1;
+        for (int step = 0; step < d->nrows; step++) {
+            int idx = (start + dir * step + d->nrows) % d->nrows;
+            if (!d->rows[idx].separator && d->rows[idx].enabled) {
+                d->dd_hover = idx;
+                return true;
+            }
+        }
+        return false;
+    }
+    for (int step = 1; step <= d->nrows; step++) {
+        int idx = (cur + dir * step + d->nrows) % d->nrows;
+        if (!d->rows[idx].separator && d->rows[idx].enabled) {
+            d->dd_hover = idx;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool tw_dd_go_back(Widget *w) {
+    TrayWidgetData *d = w->data;
+    if (!d || d->depth <= 0) return false;
+    int owner_idx = tray_item_index_by_id(d->owner_id);
+    if (owner_idx < 0) {
+        close_menu(w);
+        return true;
+    }
+    d->dd_hover = -1;
+    d->depth--;
+    load_menu(d, owner_idx, d->parent_ids[d->depth]);
+    bar_dropdown_refresh_size(w->bar);
+    return true;
+}
+
+static bool tw_dd_activate_row(Widget *w, int k, bool submenu_only,
+                               bool focus_first_sub) {
+    TrayWidgetData *d = w->data;
+    int owner_idx = tray_item_index_by_id(d->owner_id);
+    if (owner_idx < 0) {
+        close_menu(w);
+        return true;
+    }
+    if (k < 0 || k >= d->nrows) return false;
+    TrayMenuRow *row = &d->rows[k];
+    if (row->separator || !row->enabled) return false;
+    if (row->submenu) {
+        if (d->depth + 1 < 4) {
+            d->parent_ids[d->depth + 1] = row->id;
+            d->depth++;
+            if (!load_menu(d, owner_idx, row->id)) {
+                d->depth--;
+            } else {
+                d->dd_hover = -1;
+                if (focus_first_sub) tw_dd_step_hover(d, 1);
+            }
+            bar_dropdown_refresh_size(w->bar);
+        }
+        return true;
+    }
+    if (submenu_only) return false;
+    tray_menu_activate(owner_idx, row->id);
+    close_menu(w);
+    return true;
+}
+
 static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     (void)button;
     TrayWidgetData *d = w->data;
@@ -1017,33 +1077,87 @@ static bool dd_click(Widget *w, uint32_t button, int x, int y) {
     if (x >= DD_PAD && x < dd_w - DD_PAD &&
         y >= header_y && y < header_y + TW_DD_HEADER_H) {
         /* Header: back out of a submenu, or close the menu. */
-        d->dd_hover = -1;
-        if (d->depth > 0) {
-            d->depth--;
-            load_menu(d, owner_idx, d->parent_ids[d->depth]);
-            bar_dropdown_refresh_size(w->bar);
-        } else {
+        if (d->depth > 0)
+            tw_dd_go_back(w);
+        else
             close_menu(w);
-        }
         return true;
     }
     int k = dd_row_at(d, dd_w, x, y);
     if (k < 0 || k >= d->nrows) return true;
-    TrayMenuRow *row = &d->rows[k];
-    if (row->separator || !row->enabled) return true;
-    if (row->submenu) {
-        if (d->depth + 1 < 4) {
-            d->parent_ids[d->depth + 1] = row->id;
-            d->depth++;
-            if (!load_menu(d, owner_idx, row->id)) d->depth--;
-            d->dd_hover = -1;
-            bar_dropdown_refresh_size(w->bar);
-        }
-        return true;
-    }
-    tray_menu_activate(owner_idx, row->id);
-    close_menu(w);
+    tw_dd_activate_row(w, k, false, false);
     return true;
+}
+
+static bool dd_key(Widget *w, uint32_t key, uint32_t state,
+                   const char *utf8, uint32_t sym, uint32_t mods) {
+    (void)utf8; (void)sym;
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return false;
+    TrayWidgetData *d = w->data;
+    if (!d || !d->dd_open) return false;
+    if (mods & (WL_MOD_CTRL | WL_MOD_ALT | WL_MOD_SUPER)) return false;
+
+    if (key == KEY_ESC) {
+        if (d->depth > 0) return tw_dd_go_back(w);
+        return false;
+    }
+    if (key == KEY_LEFT || key == KEY_BACKSPACE) {
+        return tw_dd_go_back(w);
+    }
+
+    int step = 0;
+    if (key == KEY_DOWN || key == KEY_J) {
+        step = 1;
+    } else if (key == KEY_UP || key == KEY_K) {
+        step = -1;
+    } else if (key == KEY_TAB) {
+        step = (mods & WL_MOD_SHIFT) ? -1 : 1;
+    }
+    if (step != 0)
+        return tw_dd_step_hover(d, step);
+
+    if (key == KEY_RIGHT) {
+        if (d->dd_hover >= 0 && d->dd_hover < d->nrows)
+            return tw_dd_activate_row(w, d->dd_hover, true, true);
+        return false;
+    }
+
+    if (key == KEY_ENTER || key == KEY_KPENTER || key == KEY_SPACE) {
+        if (d->dd_hover == TW_DD_HOVER_BACK && d->depth > 0)
+            return tw_dd_go_back(w);
+        if (d->dd_hover >= 0 && d->dd_hover < d->nrows)
+            return tw_dd_activate_row(w, d->dd_hover, false, true);
+        return false;
+    }
+
+    return false;
+}
+
+static bool tw_tooltip(Widget *w, int x, int y, char *buf, size_t cap,
+                       bool *is_markup) {
+    if (!buf || cap == 0) return false;
+    if (is_markup) *is_markup = false;
+    TrayWidgetData *d = w ? w->data : NULL;
+    if (!d || d->dragging) return false;
+    int nvis_items = 0, toggle_slot = -1;
+    int nslots = tw_build_slots(d, &nvis_items, &toggle_slot);
+    int slot = tw_slot_at(d, w, x, y, nslots, nvis_items, toggle_slot);
+    if (slot < 0) return false;
+    if (d->slots[slot].is_toggle) {
+        snprintf(buf, cap, "%s",
+                 d->collapsed ? "Show hidden tray icons" : "Hide tray icons");
+        return buf[0] != '\0';
+    }
+    const char *title = tray_item_title(d->slots[slot].item_idx);
+    if (title && title[0]) {
+        snprintf(buf, cap, "%s", title);
+        return buf[0] != '\0';
+    }
+    if (d->slots[slot].item_id != 0) {
+        snprintf(buf, cap, "Tray item #%" PRIu64, d->slots[slot].item_id);
+        return buf[0] != '\0';
+    }
+    return false;
 }
 
 static int dd_hover_id(Widget *w, int x, int y) {
@@ -1115,10 +1229,13 @@ Widget *tray_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_draw = dd_draw,
         .dropdown_click = dd_click,
         .dropdown_motion = dd_motion,
+        .dropdown_key = dd_key,
         .dropdown_hover_id = dd_hover_id,
         .dropdown_close = dd_on_close,
+        .tooltip = tw_tooltip,
         .destroy = tw_destroy,
         .multi_item_dropdown = true,
+        .dynamic_dropdown_height = true,
         .topics = STATEBUS_TOPIC_TRAY,
     };
     w->ops = &ops;

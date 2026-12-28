@@ -10,6 +10,7 @@ right = ["clock", "lua:cpu_temp", "lua:hello"]
 
 [lua]
 dir = "~/.config/mbar/widgets"     # default (XDG config dir is honoured)
+hot_reload = true                  # default: inotify targeted reload on edit
 
 [widget.lua.cpu_temp]              # options for "lua:cpu_temp"
 label = "CPU"
@@ -38,7 +39,7 @@ and numbers arrive as strings that require `tonumber()`. Bundled modules parse
 boolean and numeric options with `_util.lua`'s `opt_bool()` and `opt_num()`
 helpers. The host also reads shared options
 (`padding`, `fg`, `bg`, `icon_size`, `spacing`, `bg_radius`, `bg_margin_x`/`y`,
-`hover_bg`, `opacity`, `bg_opacity`, `dropdown_opacity`, `dropdown_bg_opacity`)
+`hover_bg`, `markup`, `opacity`, `bg_opacity`, `dropdown_opacity`, `dropdown_bg_opacity`)
 — defaults and ranges are in
 [Widget-Options](Widget-Options.md#bundled-lua-widgets). Clickable drop-down
 rows (`{ label = ..., callback = ... }`) are highlighted while the pointer is
@@ -50,8 +51,9 @@ over them; informational rows and separators are not.
 local M = {}
 
 function M.init(opts) end                 -- optional, once at creation
-function M.text(opts) return "..." end    -- REQUIRED: bar text
+function M.text(opts) return "..." end    -- REQUIRED: bar text (string or table)
 function M.icon(opts) return nil end      -- optional: icon file name from icons-path
+function M.tooltip(opts) return nil end   -- optional: bar hover tooltip (string or table)
 function M.tick_ms() return 1000 end      -- optional: <= 0 disables polling; else 100..60000
 function M.click(button, x, y, opts) end  -- optional: true = handled/redraw
 function M.scroll(delta, opts) end        -- optional
@@ -62,13 +64,19 @@ return M
 
 - `text(opts)` is required and is called on every tick and on creation. It may
   return a string or a table `{ text = "...", fg = "...", bg = "...",
-  controls = { ... } }` for per-state styling and inline controls (see
-  [Dynamic text styling](#dynamic-text-styling)).
+  markup = true, progress = ..., sparkline = { ... }, controls = { ... } }`
+  for per-state styling, Pango markup, inline meters/sparklines and inline
+  controls (see [Dynamic text styling](#dynamic-text-styling)).
 - `icon(opts)` is refreshed together with the text; return an icon name from
   `[general] icons-path` (see
   [Configuration](Configuration.md#icon-files-icons-path)) and it is drawn
   before the text at `icon_size`. Monochrome files are tinted with the widget's
   `fg`; return `nil`/`""` for text only.
+- `tooltip(opts)` is called when the pointer rests over the widget for
+  `[general] tooltip_delay_ms` (default 400 ms; `0` disables tooltips). Return
+  `nil`/`""` for no tooltip, a plain string, or `{ text = "...", markup = true }`
+  for opt-in Pango markup (inherits `[widget.lua.<name>] markup` when omitted).
+  Errors in `M.tooltip()` are logged without disabling the widget.
 - `tick_ms()` defaults to 1000 ms. Returning `<= 0` disables periodic polling
   (`0`, useful for purely event-driven widgets); positive values are clamped to
   `100..60000`.
@@ -79,6 +87,13 @@ return M
   its drop-down (like the built-in clock).
 - A module error shows a `!<name>` placeholder and retries with exponential
   backoff; see [Error recovery and reloading](#error-recovery-and-reloading).
+
+> **Performance best practices:** Never call blocking `panel.exec()` inside
+> `M.text()`, `M.icon()`, or `M.dropdown()` — it stalls the single-threaded
+> Wayland event loop for the entire panel. Instead, read cached module state
+> in `M.text()` / `M.dropdown()` and refresh it asynchronously via
+> `panel.exec_async()` driven by `panel.watch()` (or direct `io.open()` for
+> local `sysfs` files, caching discovered paths in `M.init()`).
 
 ### Drop-down contents
 
@@ -116,9 +131,10 @@ when content exceeds the view. Do not mix top-level cards and bare rows.
 
 - **Rows** (default, or `type = "row"`): `label`, `icon` (named icon from
   `icons-path`, 16 px, tinted with the label), `value_text` (right-aligned
-  secondary text), `active` (accent colour), `muted` (dimmed, e.g. muted audio),
-  `danger` (danger colour; an active danger row also gets the danger
-  background), `disabled` (dimmed, non-clickable) and `callback(opts)`.
+  secondary text), `markup` (bool, default `false`; enables Pango markup on
+  `label` and `value_text`), `active` (accent colour), `muted` (dimmed, e.g.
+  muted audio), `danger` (danger colour; an active danger row also gets the
+  danger background), `disabled` (dimmed, non-clickable) and `callback(opts)`.
 - **Sliders** (`type = "slider"`): `label`, `min` (default `0`), `max` (default
   `100`; if `max <= min` it becomes `min + 100`), clamped `value`, optional
   numeric `mark` (tick line; defaults to `max`), `warn_above` (render the value
@@ -140,12 +156,22 @@ when content exceeds the view. Do not mix top-level cards and bare rows.
   danger, disabled, callback } , ... }` up to 8 buttons sharing the row width;
   `active` uses the selected style, `danger` the danger style, and `icon` is
   drawn at 16 px beside the label.
+- **Sparklines** (`type = "sparkline"`): `values` (1-indexed numeric array, up
+  to 64 samples), optional `label` and right-aligned `value_text` (support
+  `markup = true`), `color` (default `"@accent"`), `height` (px, default `36`,
+  clamped `18..96`), and optional `min` / `max` range bounds (auto-scaled when
+  omitted or `max <= min`).
 
 Tapping a row, image or button runs its callback with `opts`; mbar then
-refreshes the bar text and the open drop-down and redraws. A slider callback
-error is logged without disabling the widget; a failing `on_commit` follows the
-module error/backoff path. Labels, titles and subtitles are truncated to 128
-bytes.
+refreshes the bar text and the open drop-down and redraws. Interactive Lua
+drop-downs also support keyboard navigation: `Up`/`Down`/`j`/`k`/`Tab`/
+`Shift+Tab` move focus across rows, sliders, images and action rows,
+`Enter`/`Space` activate the focused item (or toggle mute / run the action
+button on a slider), `Left`/`Right` adjust a focused slider or cycle buttons in
+an `action_row`, `m` toggles mute on a focused slider, and `Esc` closes the
+popup. A slider callback error is logged without disabling the widget; a failing
+`on_commit` follows the module error/backoff path. Labels, titles and subtitles
+are truncated to 128 bytes.
 
 ### Drop-down refresh tick
 
@@ -173,14 +199,60 @@ function M.text(opts)
 end
 ```
 
-- `text` (string, required) is the bar text; `fg` and `bg` are optional colours
-  validated with the config colour parser (invalid values are ignored).
+- `text` (string; optional if `progress` or `sparkline` is provided) is the bar
+  text; `fg` and `bg` are optional colours validated with the config colour
+  parser (invalid values are ignored).
 - `fg` overrides the widget `fg` for the text and its icon; `bg` fills a rounded
   pill behind the whole widget.
 - Pill geometry uses `bg_radius`, `bg_margin_x` and `bg_margin_y` (see
   [Widget-Options](Widget-Options.md#bundled-lua-widgets)).
-- Returning a string keeps the default styling. `fg`/`bg` are reset on every
-  call, so returning a string clears any dynamic colours.
+- Returning a string keeps the default styling. `fg`/`bg`, `progress`,
+  `sparkline` and `controls` are reset on every call, so returning a string
+  clears any dynamic styling or inline visuals.
+
+### Opt-in Pango markup
+
+Pango markup (`<b>`, `<i>`, `<span foreground="...">`, etc.) is **off by
+default** so plain text containing `<` or `&` never breaks rendering. Enable it
+per return value or per widget:
+
+- Set `[widget.lua.<name>] markup = true` to enable markup by default for that
+  widget's bar text and `M.tooltip()` strings.
+- Pass `markup = true` (or `markup = false` to override the widget option) in
+  the table returned by `M.text()`, `M.tooltip()`, or individual `M.dropdown()`
+  rows / sparkline items.
+
+All markup strings are validated with `pango_parse_markup()` before rendering;
+invalid XML safely falls back to plain text instead of failing or logging Pango
+criticals.
+
+### Inline progress bars and sparklines
+
+The `M.text()` return table can include an inline progress bar and/or a
+sparkline drawn beside the label:
+
+```lua
+return {
+    text = "CPU 42%",
+    markup = true,
+    progress = 0.42,           -- 0..1 (clamped)
+    progress_width = 48,       -- px (12..160, default 44)
+    progress_color = "@accent",
+    sparkline = { 12, 24, 38, 42 }, -- up to 64 numeric samples
+    sparkline_width = 48,      -- px (16..180, default 48)
+    sparkline_color = "@accent",
+    sparkline_min = 0,         -- optional fixed lower bound (requires sparkline_max > sparkline_min)
+    sparkline_max = 100,       -- optional fixed upper bound
+}
+```
+
+- `progress` (`0..1`, clamped) draws a horizontal bar meter; `progress_width`
+  (default `44`, clamped `12..160`) and `progress_color` customise its width
+  and fill colour.
+- `sparkline` (1-indexed numeric array, up to 64 samples) draws a mini area/line
+  sparkline; `sparkline_width` (default `48`, clamped `16..180`),
+  `sparkline_color`, and optional `sparkline_min` / `sparkline_max` control its
+  appearance (auto-scaled when bounds are omitted or `sparkline_max <= sparkline_min`).
 
 ### Inline bar controls
 
@@ -223,8 +295,20 @@ return {
   without restarting mbar.
 - A successful `text()` call clears the error state and restores the normal
   `tick_ms` refresh.
-- `SIGHUP` reloads the configuration and all Lua modules in place (bars are
-  rebuilt; compositor state, tray, notifications and wallpaper stay alive) — see
+- **Targeted `inotify` hot-reload (`[lua] hot_reload = true`, default):** mbar
+  watches the configured Lua module directory via `inotify` (150 ms debounce).
+  Saving `<name>.lua` reloads only live `lua:<name>` widgets in place (closing
+  their old watches/async jobs, clearing `package.loaded`, running `M.init()`
+  and refreshing any open drop-down); saving a shared helper (`_*.lua`) reloads
+  all Lua widgets. Set `[lua] hot_reload = false` to disable automatic watching.
+- **CLI control (`mbar --ctl`):** trigger a targeted Lua reload at any time
+  with `mbar --ctl reload-lua [name]` (omit `name` to reload all Lua widgets),
+  or push a topic/payload into Lua StateBus subscribers with
+  `mbar --ctl publish <topic> [payload]` (see
+  [Runtime control](Configuration.md#runtime-control-mbar---ctl)).
+- `SIGHUP` (or `mbar --ctl reload`) reloads the configuration and all Lua
+  modules in place (bars are rebuilt; compositor state, tray, notifications and
+  wallpaper stay alive) — see
   [Configuration](Configuration.md#reloading-sighup). The same reload repairs
   modules that failed to load at startup.
 
@@ -479,8 +563,10 @@ return M
 ## Bundled Lua widgets
 
 The bundled modules live in `modules/` and install to
-`/usr/share/mbar/modules/`. Each has its own page (see the sidebar): behaviour,
-interactions, drop-down and requirements are documented there, and every option
+`/usr/share/mbar/modules/`. Behaviour, interactions, drop-downs and
+requirements are summarized in
+[Bundled Lua Widgets](Bundled-Lua-Widgets.md) (and
+[Custom IPC (Lua)](Custom-IPC-Lua.md) for the `ipc_*` widgets); every option
 is listed in [Widget-Options](Widget-Options.md#bundled-lua-widgets).
 
 ### Bundled helper modules
@@ -490,14 +576,16 @@ Three underscore-prefixed helper modules also ship in `modules/` (and install to
 
 - `modules/_util.lua` — shared utilities: shell quoting (`shq`), whitespace
   trimming (`trim`), stringified TOML option coercion (`opt_bool`, `opt_num`),
-  UTF-8-safe truncation (`truncate_utf8`), and subprocess helpers (`exec`,
-  `exec_async`, `exec_detached`).
+  UTF-8-safe truncation (`truncate_utf8`), subprocess helpers (`exec`,
+  `exec_async`, `exec_detached`), and coalesced async state tracking
+  (`make_async_state`).
 - `modules/_pactl.lua` — parameterized PulseAudio/PipeWire `pactl` widget
   factory shared by `audio.lua` and `audio_mic.lua`.
-- `modules/_ipc.lua` — compositor detection (`resolve_backend`), Lua quoting,
-  watch command definitions, CSV/tag-mask helpers shared by the bundled
-  multi-compositor custom-IPC widgets (`ipc_workspaces.lua`, `ipc_taskbar.lua`,
-  `ipc_layout.lua`, `ipc_keyboard.lua`; see [Custom IPC (Lua)](Custom-IPC-Lua.md)).
+- `modules/_ipc.lua` — compositor detection (`resolve_backend`), shared
+  watch/refresh poller (`make_poller`), Lua quoting, watch command definitions,
+  and CSV/tag-mask helpers shared by the bundled multi-compositor custom-IPC
+  widgets (`ipc_workspaces.lua`, `ipc_taskbar.lua`, `ipc_layout.lua`,
+  `ipc_keyboard.lua`; see [Custom IPC (Lua)](Custom-IPC-Lua.md)).
 
 Because modules loaded with `require()` execute in the global environment (`_G`)
 rather than a widget's per-module `_ENV`, pass the widget's bound `panel` (or

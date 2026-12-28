@@ -215,6 +215,9 @@ typedef struct {
     int  refresh_interval_ms;
     bool autohide;
     int  hide_delay_ms;
+    bool animations;                /* opt-in micro-animations (default false) */
+    int  animation_ms;              /* micro-animation duration 50..1000 (default 150) */
+    int  tooltip_delay_ms;          /* hover tooltip delay 0..5000 (0 disables, default 400) */
     int  opacity;                   /* global whole-element opacity 0..100 (default 100) */
     int  bg_opacity;                /* global background opacity 0..100, or OPACITY_UNSET */
     int  dropdown_opacity;          /* global dropdown opacity 0..100, or OPACITY_UNSET */
@@ -242,6 +245,7 @@ typedef struct {
 
     /* [lua] */
     char lua_dir[256];               /* module folder; "" = default */
+    bool lua_hot_reload;             /* inotify targeted hot-reload (default true) */
 
     /* [quick_menu] */
     QuickMenuCfg quick_menu;

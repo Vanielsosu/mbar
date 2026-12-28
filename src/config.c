@@ -307,6 +307,9 @@ static const FieldSpec general_fields[] = {
     { "refresh_interval_ms", FT_INT,     MEM(Config, refresh_interval_ms), .flags = FF_MIN, .min = 100, .dflt_int = 1000 },
     { "autohide",            FT_BOOL,    MEM(Config, autohide) },
     { "hide_delay_ms",       FT_INT,     MEM(Config, hide_delay_ms),       .dflt_int = 600 },
+    { "animations",          FT_BOOL,    MEM(Config, animations) },
+    { "animation_ms",        FT_INT,     MEM(Config, animation_ms),        .flags = FF_RANGE | FF_CLAMP_SET, .min = 50, .max = 1000, .dflt_int = 150 },
+    { "tooltip_delay_ms",    FT_INT,     MEM(Config, tooltip_delay_ms),    .flags = FF_RANGE, .min = 0, .max = 5000, .dflt_int = 400 },
     { "opacity",             FT_OPACITY, MEM(Config, opacity),             .flags = FF_REQUIRED, .dflt_int = 100 },
     { "bg_opacity",          FT_OPACITY, MEM(Config, bg_opacity),          .dflt_int = OPACITY_UNSET },
     { "dropdown_opacity",    FT_OPACITY, MEM(Config, dropdown_opacity),    .dflt_int = OPACITY_UNSET },
@@ -438,7 +441,8 @@ static const FieldSpec toast_fields[] = {
 };
 
 static const FieldSpec lua_fields[] = {
-    { "dir", FT_STR, MEM(Config, lua_dir) },
+    { "dir",        FT_STR,  MEM(Config, lua_dir) },
+    { "hot_reload", FT_BOOL, MEM(Config, lua_hot_reload), .dflt_int = 1 },
 };
 
 static const FieldSpec quick_menu_fields[] = {

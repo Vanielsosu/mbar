@@ -83,6 +83,11 @@ struct WidgetOps {
     void (*release)(struct Widget *w, uint32_t button, int x, int y, bool inside);
     /* Optional pointer cursor shape query (widget-local coords). */
     WidgetCursor (*cursor)(struct Widget *w, int x, int y);
+    /* Optional hover tooltip query (widget-local coords). Writes a UTF-8
+     * tooltip string into `buf` (sets `*is_markup` if Pango markup should be
+     * parsed) and returns true when a tooltip should be displayed. */
+    bool (*tooltip)(struct Widget *w, int x, int y, char *buf, size_t cap,
+                    bool *is_markup);
     /* Optional container hooks (NULL on leaf widgets; implemented by pill.c). */
     struct Widget *(*hit_child)(struct Widget *w, int x, int y);
     bool (*owns_widget)(struct Widget *w, const struct Widget *target);
@@ -93,6 +98,11 @@ struct WidgetOps {
      * themselves even while their own drop-down is open (e.g. switching target
      * or focusing a window/tag instead of having bar_button swallow the click). */
     bool multi_item_dropdown;
+    /* True for popups whose content height changes while open (Lua dropdowns,
+     * notifications, tray submenus, panel menu): allocates a fixed-height
+     * canvas with atomic wl_surface_set_input_region so expand/collapse never
+     * triggers compositor layer-surface resize animations/blinking. */
+    bool dynamic_dropdown_height;
     /* StateBus topics whose changes require repainting this widget. Bars
      * repaint only the subscribed widgets (and damage only their region)
      * when a matching topic is published; 0 means "not state-driven". */

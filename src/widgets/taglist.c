@@ -638,7 +638,7 @@ static void tl_open_preview(Widget *w, int tag) {
     if (bar_dropdown_is_open(bar)) bar_dropdown_close(bar);
     d->dd_tag = tag;
     d->dd_hover_client_id = 0;
-    bar_dropdown_open_at(bar, w, anchor_x);
+    bar_dropdown_open_hover_at(bar, w, anchor_x);
     bar_dropdown_set_autohide_delay(bar, d->preview_autohide_delay_ms);
 }
 

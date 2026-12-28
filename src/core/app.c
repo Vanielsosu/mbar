@@ -1,6 +1,7 @@
 /* app.c — long-running panel application on top of the Reactor. */
 
 #include "core/statebus.h"
+#include "core/vec.h"
 #include "app.h"
 
 #include <errno.h>
@@ -17,10 +18,12 @@
 #include "art_cache.h"
 #include "bar.h"
 #include "capture.h"
+#include "ctl.h"
 #include "dbus_glue.h"
 #include "icon.h"
 #include "platform/backend.h"
 #include "log.h"
+#include "lua_reload.h"
 #include "lua_widget.h"
 #include "notify.h"
 #include "reactor.h"
@@ -52,6 +55,8 @@ typedef struct App {
     Notify *notify;
     Toast *toast;
     Wallpaper *wallpaper;
+    CtlServer *ctl;
+    LuaReloader *lua_reloader;
     DbusGlue *notify_glue;
     DbusGlue *tray_glue;
     bool notify_dispatch_pending;
@@ -345,17 +350,10 @@ static const BarPanelOps g_panel_ops = {
 static void app_add_bar(App *a, Bar *bar) {
     if (!bar) return;
     bar_set_panel_ops(bar, &g_panel_ops, a);
-    if (a->nbars >= a->bars_cap) {
-        int nc = a->bars_cap ? a->bars_cap * 2 : 8;
-        Bar **nb = realloc(a->bars, (size_t)nc * sizeof(*nb));
-        if (!nb) {
-            bar_destroy(bar);
-            return;
-        }
-        a->bars = nb;
-        a->bars_cap = nc;
+    if (!VEC_PUSH(a->bars, a->nbars, a->bars_cap, 8, bar)) {
+        bar_destroy(bar);
+        return;
     }
-    a->bars[a->nbars++] = bar;
 }
 
 static void destroy_bars(App *a) {
@@ -471,6 +469,162 @@ static void app_wallpaper_reload(App *a) {
         log_warn("mbar: wallpaper: %s\n", err);
 }
 
+static void app_lua_reload_cb(void *ud, const char *modname) {
+    (void)ud;
+    int n = lua_widget_reload_module(modname);
+    if (modname && modname[0])
+        log_info("[lua-reload] reloaded module '%s' (%d widget%s)",
+                 modname, n, n == 1 ? "" : "s");
+    else
+        log_info("[lua-reload] reloaded all Lua modules (%d widget%s)",
+                 n, n == 1 ? "" : "s");
+}
+
+static void app_lua_reloader_sync(App *a) {
+    const Config *cfg = app_cfg(a);
+    if (!cfg->lua_hot_reload) {
+        if (a->lua_reloader) {
+            lua_reload_destroy(a->lua_reloader);
+            a->lua_reloader = NULL;
+        }
+        return;
+    }
+    if (a->lua_reloader) {
+        lua_reload_set_dir(a->lua_reloader, cfg->lua_dir);
+    } else {
+        a->lua_reloader = lua_reload_create(a->reactor, cfg->lua_dir,
+                                            app_lua_reload_cb, a);
+    }
+}
+
+static bool app_ctl_command(void *ud, const char *cmd, char *out,
+                            size_t out_cap) {
+    App *a = ud;
+    if (!a || !cmd || !cmd[0]) {
+        snprintf(out, out_cap, "empty command");
+        return false;
+    }
+    /* Skip leading whitespace. */
+    while (*cmd == ' ' || *cmd == '\t') cmd++;
+
+    if (strcmp(cmd, "status") == 0) {
+        bool dnd = a->notify ? notify_get_dnd(a->notify) : false;
+        const char *th = a->theme_choice[0] ? a->theme_choice : theme_source();
+        snprintf(out, out_cap,
+                 "version=%s bars=%d outputs=%d dnd=%s theme=%s lua_kb=%ld",
+                 MBAR_VERSION, a->nbars,
+                 a->wl ? wayland_output_count(a->wl) : 0,
+                 dnd ? "on" : "off", th ? th : "none",
+                 lua_widget_memory_kb());
+        return true;
+    }
+
+    if (strcmp(cmd, "reload") == 0) {
+        a->reload_requested = true;
+        snprintf(out, out_cap, "reloading");
+        return true;
+    }
+
+    if (strcmp(cmd, "reload-lua") == 0 ||
+        strncmp(cmd, "reload-lua ", 11) == 0) {
+        const char *arg = (cmd[10] == ' ') ? cmd + 11 : NULL;
+        while (arg && (*arg == ' ' || *arg == '\t')) arg++;
+        if (arg && !*arg) arg = NULL;
+        int n = lua_widget_reload_module(arg);
+        snprintf(out, out_cap, "reloaded=%d", n);
+        return true;
+    }
+
+    if (strncmp(cmd, "bar ", 4) == 0) {
+        const char *p = cmd + 4;
+        while (*p == ' ' || *p == '\t') p++;
+        char action[16] = {0};
+        char output[64] = {0};
+        int ntok = sscanf(p, "%15s %63s", action, output);
+        if (ntok < 1 || (strcmp(action, "show") != 0 &&
+                         strcmp(action, "hide") != 0 &&
+                         strcmp(action, "toggle") != 0)) {
+            snprintf(out, out_cap, "usage: bar show|hide|toggle [output]");
+            return false;
+        }
+        int matched = 0;
+        bool last_hidden = false;
+        for (int i = 0; i < a->nbars; i++) {
+            Bar *b = a->bars[i];
+            if (output[0] && strcmp(bar_output_name(b), output) != 0)
+                continue;
+            bool next = strcmp(action, "hide") == 0 ? true
+                      : strcmp(action, "show") == 0 ? false
+                      : !bar_is_hidden(b);
+            bar_set_hidden(b, next);
+            last_hidden = next;
+            matched++;
+        }
+        if (matched == 0) {
+            snprintf(out, out_cap, "no matching bar");
+            return false;
+        }
+        snprintf(out, out_cap, "bars=%d hidden=%d", matched,
+                 last_hidden ? 1 : 0);
+        return true;
+    }
+
+    if (strcmp(cmd, "dnd") == 0 || strncmp(cmd, "dnd ", 4) == 0) {
+        if (!a->notify) {
+            snprintf(out, out_cap, "notifications disabled");
+            return false;
+        }
+        const char *p = (cmd[3] == ' ') ? cmd + 4 : "";
+        while (*p == ' ' || *p == '\t') p++;
+        bool dnd = notify_get_dnd(a->notify);
+        if (!*p || strcmp(p, "status") == 0) {
+            /* query only */
+        } else if (strcmp(p, "on") == 0) {
+            notify_set_dnd(a->notify, true);
+            dnd = true;
+        } else if (strcmp(p, "off") == 0) {
+            notify_set_dnd(a->notify, false);
+            dnd = false;
+        } else if (strcmp(p, "toggle") == 0) {
+            dnd = notify_toggle_dnd(a->notify);
+        } else {
+            snprintf(out, out_cap, "usage: dnd on|off|toggle");
+            return false;
+        }
+        app_publish(a, STATEBUS_TOPIC_NOTIFY);
+        snprintf(out, out_cap, "dnd=%s", dnd ? "on" : "off");
+        return true;
+    }
+
+    if (strncmp(cmd, "publish ", 8) == 0) {
+        const char *p = cmd + 8;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) {
+            snprintf(out, out_cap, "usage: publish <topic> [payload]");
+            return false;
+        }
+        char topic[128];
+        size_t ti = 0;
+        while (*p && *p != ' ' && *p != '\t' && ti + 1 < sizeof(topic))
+            topic[ti++] = *p++;
+        topic[ti] = '\0';
+        while (*p == ' ' || *p == '\t') p++;
+        int n = lua_widget_publish(topic, p);
+        snprintf(out, out_cap, "topic=%s delivered=%d", topic, n);
+        return true;
+    }
+
+    if (strcmp(cmd, "quit") == 0) {
+        a->running = false;
+        reactor_stop(a->reactor);
+        snprintf(out, out_cap, "quitting");
+        return true;
+    }
+
+    snprintf(out, out_cap, "unknown command: %s", cmd);
+    return false;
+}
+
 static void app_reload(App *a) {
     ConfigArena newcfg;
     char err[512];
@@ -518,6 +672,7 @@ static void app_reload(App *a) {
         a->wallpaper_override = false;
         app_wallpaper_reload(a);
     }
+    app_lua_reloader_sync(a);
 
     log_info("[reload] configuration and Lua modules reloaded (SIGHUP)");
     if (!log_enabled())
@@ -575,6 +730,7 @@ static void app_schedule_tick(App *a, long long now) {
     for (int i = 0; i < a->nbars; i++)
         CONSIDER(bar_next_deadline(a->bars[i], now));
     CONSIDER(wallpaper_next_deadline(a->wallpaper, now));
+    if (a->toast) CONSIDER(toast_next_deadline(a->toast));
     if (a->notify) CONSIDER(notify_next_deadline(a->notify));
     if ((a->notify && a->notify_dispatch_pending) ||
         (tray_active() && a->tray_dispatch_pending))
@@ -813,6 +969,14 @@ static void app_cleanup(App *a) {
         reactor_cancel_timer(a->reactor, a->tick_timer);
         a->tick_timer = 0;
     }
+    if (a->ctl) {
+        ctl_server_destroy(a->ctl);
+        a->ctl = NULL;
+    }
+    if (a->lua_reloader) {
+        lua_reload_destroy(a->lua_reloader);
+        a->lua_reloader = NULL;
+    }
     /* Remove reactor watches for IPC watches before closing them. */
     void **slots[WATCH_COUNT] = {&a->watch_mon, &a->watch_cli, &a->watch_kb};
     for (int i = 0; i < WATCH_COUNT; i++) {
@@ -869,7 +1033,8 @@ static void app_cleanup(App *a) {
     config_arena_destroy(&a->config);
 }
 
-int app_run(ConfigArena *config, const char *config_path) {
+int app_run(ConfigArena *config, const char *config_path,
+            const char *ctl_socket) {
     App a;
     memset(&a, 0, sizeof(a));
     a.config = *config;
@@ -1005,6 +1170,10 @@ int app_run(ConfigArena *config, const char *config_path) {
     reactor_set_after(a.reactor, app_after, &a);
     reactor_set_cancel(a.reactor, app_cancel, &a);
     reactor_set_extra_fds(a.reactor, app_extra_fill, app_extra_handle, &a);
+
+    CtlCallbacks ctl_cb = { .on_command = app_ctl_command };
+    a.ctl = ctl_server_create(a.reactor, ctl_socket, &ctl_cb, &a);
+    app_lua_reloader_sync(&a);
 
     long long now = app_now();
     /* One synchronous snapshot so the first frame is correct, then the watch

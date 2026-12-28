@@ -752,8 +752,13 @@ do
               "network (wired): M.text + M.icon trigger 0 subprocess forks (got: %d)",
               #exec_calls - exec_before)
 
-        -- Loopback must never show up as a Disconnect/Connect row.
+        -- Loopback must never show up as a Disconnect/Connect row, and
+        -- M.dropdown() must not make any blocking panel.exec() calls.
+        local dd_sync_before = #sync_exec_calls
         local dd_ok, dd_w = pcall(net.dropdown, {})
+        check(#sync_exec_calls == dd_sync_before,
+              "network (wired): dropdown makes 0 blocking panel.exec calls (got: %d)",
+              #sync_exec_calls - dd_sync_before)
         local has_lo = false
         if dd_ok and type(dd_w) == "table" and type(dd_w.items) == "table" then
             for _, row in ipairs(dd_w.items) do
@@ -790,7 +795,11 @@ do
         check(#exec_calls == exec_before,
               "network (wifi): M.text + M.icon trigger 0 subprocess forks")
 
+        local wifi_sync_before = #sync_exec_calls
         local ok3, dd = pcall(net.dropdown, {})
+        check(#sync_exec_calls == wifi_sync_before,
+              "network (wifi): dropdown makes 0 blocking panel.exec calls (got: %d)",
+              #sync_exec_calls - wifi_sync_before)
         local has_neighbour = false
         if ok3 and type(dd) == "table" and type(dd.items) == "table" then
             for _, row in ipairs(dd.items) do
@@ -885,6 +894,9 @@ do
         check(type(empty_res) == "string" and empty_res == "Nothing playing",
               "mpris (empty): M.text == plain 'Nothing playing' (got: %s)",
               tostring(empty_res))
+        check(mpris.text({ hide_empty = true }) == "",
+              "mpris (empty): M.text({hide_empty=true}) == '' (got: %s)",
+              tostring(mpris.text({ hide_empty = true })))
         check(mpris.dropdown_tick({}) == 0,
               "mpris (empty): dropdown_tick returns 0")
 
@@ -899,10 +911,15 @@ do
         local exec_before = #exec_calls
         local ok, res = pcall(mpris.text, {})
         local s = mpris_text_str(res)
-        check(ok and type(res) == "table" and type(res.controls) == "table"
-              and #res.controls == 2 and s:find("Some Video", 1, true) ~= nil,
-              "mpris (two players): M.text returns title + Prev/Next controls "
+        check(ok and type(res) == "string" and s:find("Some Video", 1, true) ~= nil,
+              "mpris (two players): M.text returns plain title by default "
               .. "(got: %s)", ok and tostring(s) or "<error>")
+        local ok_ctrl, res_ctrl = pcall(mpris.text, { show_controls = true })
+        local s_ctrl = mpris_text_str(res_ctrl)
+        check(ok_ctrl and type(res_ctrl) == "table" and type(res_ctrl.controls) == "table"
+              and #res_ctrl.controls == 2 and s_ctrl:find("Some Video", 1, true) ~= nil,
+              "mpris (show_controls=true): M.text returns title + Prev/Next controls "
+              .. "(got: %s)", ok_ctrl and tostring(s_ctrl) or "<error>")
         check(mpris.icon({ show_icon = true }) == "play",
               "mpris (two players): M.icon == 'play' (got: %s)",
               tostring(mpris.icon({ show_icon = true })))
@@ -913,16 +930,19 @@ do
               "mpris (playing): dropdown_tick returns 1000")
 
         local sync_dd = #sync_exec_calls
+        local async_dd = #exec_calls
         local ok2, dd = pcall(mpris.dropdown, {})
         check(#sync_exec_calls == sync_dd,
               "mpris: dropdown makes 0 blocking panel.exec calls")
+        check(#exec_calls == async_dd,
+              "mpris: fresh dropdown makes 0 extra async forks (got: %d)",
+              #exec_calls - async_dd)
         check(ok2 and type(dd) == "table" and type(dd.title) == "string"
               and dd.title:find("firefox", 1, true) ~= nil
-              and #dd.items == 3
+              and #dd.items == 2
               and dd.items[1].type == "card" and dd.items[1].title == "Now Playing"
-              and dd.items[2].type == "card" and dd.items[2].title == "Playback"
-              and dd.items[3].type == "card" and dd.items[3].title == "Players",
-              "mpris (two players): dropdown has 3 cards and title contains 'firefox' "
+              and dd.items[2].type == "card" and dd.items[2].title == "Players",
+              "mpris (two players): dropdown combines Now Playing+Playback and shows Players card "
               .. "(got: %s)", ok2 and tostring(dd and dd.title) or "<error>")
 
         -- Paused scenario: the active player is Paused -> pause icon, controls kept, tick=0.
@@ -932,8 +952,8 @@ do
         check(mpris.icon({ show_icon = true }) == "pause",
               "mpris (paused): M.icon == 'pause' (got: %s)",
               tostring(mpris.icon({ show_icon = true })))
-        check(type(mpris.text({})) == "table",
-              "mpris (paused): M.text keeps Prev/Next controls while paused")
+        check(type(mpris.text({ show_controls = true })) == "table",
+              "mpris (paused): M.text keeps Prev/Next controls while paused when show_controls=true")
         check(mpris.dropdown_tick({}) == 0,
               "mpris (paused): dropdown_tick returns 0")
         check(#exec_calls == exec_before,
@@ -965,12 +985,12 @@ do
               "mpris (explicit player): opts.player honoured (got: %s)",
               ok and tostring(s) or "<error>")
 
-        -- Dropdown switch: player list lives inside Players card (dd.items[3]).
+        -- Dropdown switch: player list lives inside Players card (dd.items[2]).
         set_two_players()
         ok2, dd = pcall(mpris.dropdown, {})
         local switch_cb
-        if ok2 and type(dd) == "table" and type(dd.items) == "table" and dd.items[3] then
-            for _, row in ipairs(dd.items[3].items) do
+        if ok2 and type(dd) == "table" and type(dd.items) == "table" and dd.items[2] then
+            for _, row in ipairs(dd.items[2].items) do
                 if type(row) == "table" and type(row.label) == "string"
                    and row.label:find("chromium", 1, true) then
                     switch_cb = row.callback
@@ -1010,33 +1030,63 @@ do
 
         ok2, dd = pcall(mpris.dropdown, {})
         check(ok2 and type(dd) == "table" and type(dd.items) == "table"
-              and #dd.items == 3,
-              "mpris: dropdown has 3 cards on gdbus fallback")
-        if ok2 and dd.items[3] then
-            local has_player = false
-            for _, row in ipairs(dd.items[3].items) do
-                if type(row) == "table" and type(row.label) == "string"
-                   and row.label:find("vlc", 1, true) then
-                    has_player = true
-                end
-            end
-            check(has_player, "mpris: dropdown lists detected player 'vlc'")
-        end
+              and #dd.items == 1 and dd.items[1].title == "Now Playing",
+              "mpris (single player): dropdown hides Players card when <= 1 player")
 
-        -- No players at all -> placeholder row inside Players card.
+        -- gdbus Properties.GetAll fast path: 1 fork fetches status + metadata + pos + can_seek.
+        set_canned("playerctl -l", "")
+        set_canned("ListNames", "(['org.mpris.MediaPlayer2.spotify'],)\n")
+        set_canned("Properties.GetAll",
+            "({'PlaybackStatus': <'Playing'>, 'CanSeek': <true>, 'Position': <int64 30000000>, " ..
+            "'Metadata': <{'xesam:title': <'Single Fork'>, 'xesam:artist': <['GetAll Band']>, " ..
+            "'mpris:length': <int64 120000000>}>},)\n")
+        local gdbus_before = #exec_calls
+        mpris.on_event("Playing")
+        local gdbus_calls = #exec_calls - gdbus_before
+        ok, res = pcall(mpris.text, { max_chars = 64 })
+        s = mpris_text_str(res)
+        check(ok and s == "Single Fork — GetAll Band",
+              "mpris (gdbus GetAll): parses title + artist in single call (got: %s)",
+              ok and tostring(s) or "<error>")
+        check(gdbus_calls <= 3,
+              "mpris (gdbus GetAll): collapses 4 Properties.Get forks into 1 GetAll (total execs: %d)",
+              gdbus_calls)
+        local ok_ga_dd, ga_dd = pcall(mpris.dropdown, {})
+        local ga_slider = ok_ga_dd and ga_dd and ga_dd.items and ga_dd.items[1]
+                          and ga_dd.items[1].items and ga_dd.items[1].items[2]
+        check(type(ga_slider) == "table" and ga_slider.type == "slider"
+              and ga_slider.value == 30 and ga_slider.max == 120
+              and ga_slider.disabled == false,
+              "mpris (gdbus GetAll): parses int64 Position (30s) and CanSeek (true) (got val=%s max=%s disabled=%s)",
+              tostring(ga_slider and ga_slider.value),
+              tostring(ga_slider and ga_slider.max),
+              tostring(ga_slider and ga_slider.disabled))
+        set_canned("Properties.GetAll", "")
+
+        -- YouTube xesam:url artwork fallback when mpris:artUrl is omitted by browser.
+        set_canned("playerctl -l", "firefox\n")
+        set_canned("playerctl -p 'firefox' status", "Playing\n")
+        set_canned("playerctl -p 'firefox' metadata",
+            "YT Video" .. SEP .. "" .. SEP .. "" .. SEP .. "120000000" .. SEP .. "1000000" .. SEP .. "/org/mpris/MediaPlayer2/firefox" .. SEP .. "https://www.youtube.com/watch?v=-M6CyIdA5vI&t=1900s\n")
+        mpris.on_event("Playing")
+        local ok_yt, dd_yt = pcall(mpris.dropdown, {})
+        local yt_path = ok_yt and dd_yt and dd_yt.items and dd_yt.items[1]
+                        and dd_yt.items[1].items and dd_yt.items[1].items[1]
+                        and dd_yt.items[1].items[1].path
+        check(yt_path == "https://i.ytimg.com/vi/-M6CyIdA5vI/hqdefault.jpg",
+              "mpris (youtube fallback): derives i.ytimg.com thumbnail from xesam:url (got: %s)",
+              tostring(yt_path))
+
+        -- No players at all -> Now Playing card shows 'No media player running', no Players card.
         set_no_players()
         mpris.on_event("Stopped")
         ok2, dd = pcall(mpris.dropdown, {})
         local has_placeholder = false
-        if ok2 and dd.items[3] then
-            for _, row in ipairs(dd.items[3].items) do
-                if type(row) == "table" and row.label == "No media player running" then
-                    has_placeholder = true
-                end
-            end
+        if ok2 and dd.items[1] and dd.items[1].items and dd.items[1].items[1] then
+            has_placeholder = (dd.items[1].items[1].subtitle == "No media player running")
         end
-        check(ok2 and has_placeholder,
-              "mpris (no players): dropdown shows 'No media player running'")
+        check(ok2 and #dd.items == 1 and has_placeholder,
+              "mpris (no players): dropdown shows 'No media player running' in Now Playing card")
 
         set_no_players()
     end
@@ -1051,12 +1101,13 @@ do
         local found = false
         for _, w in ipairs(watches) do
             if w.cmd:find("playerctl", 1, true)
-               and (w.cmd:find("follow", 1, true)
-                    or w.cmd:find("-F", 1, true)) then
+               and w.cmd:find("-F", 1, true)
+               and w.cmd:find("metadata", 1, true)
+               and w.cmd:find("mpris:artUrl", 1, true) then
                 found = true
             end
         end
-        check(found, "mpris: M.init registers a playerctl follow watch")
+        check(found, "mpris: M.init registers a playerctl -F metadata watch (including artUrl)")
 
         local cb_ok = true
         for _, w in ipairs(watches) do
@@ -1071,11 +1122,11 @@ do
         set_two_players()
         mpris.on_event("Playing")
 
-        check(mpris.click(0x110, 0, 0, {}) == false,
-              "mpris (click): left click returns false to open dropdown")
+        check(mpris.click(0x111, 0, 0, {}) == false,
+              "mpris (click): right click returns false to open dropdown (default menu_on='right')")
 
         local before = #exec_calls
-        mpris.click(0x111, 0, 0, {})
+        local lmb_ret = mpris.click(0x110, 0, 0, {})
         local saw_toggle = false
         for i = before + 1, #exec_calls do
             if exec_calls[i]:find("playerctl %-p 'firefox.instance_1_2599' play%-pause", 1, false) then
@@ -1083,8 +1134,23 @@ do
                 break
             end
         end
-        check(saw_toggle,
-              "mpris (click): right click issues 'playerctl -p <active> play-pause'")
+        check(lmb_ret == true and saw_toggle,
+              "mpris (click): left click issues 'playerctl -p <active> play-pause'")
+
+        before = #exec_calls
+        local mmb_ret = mpris.click(0x112, 0, 0, {})
+        local saw_mmb_next = false
+        for i = before + 1, #exec_calls do
+            if exec_calls[i]:find("playerctl %-p 'firefox.instance_1_2599' next", 1, false) then
+                saw_mmb_next = true
+                break
+            end
+        end
+        check(mmb_ret == true and saw_mmb_next,
+              "mpris (click): middle click issues 'playerctl -p <active> next'")
+
+        check(mpris.click(0x110, 0, 0, { menu_on = "left" }) == false,
+              "mpris (click): menu_on='left' makes left click open dropdown")
 
         before = #exec_calls
         mpris.scroll(1, {})
@@ -1329,11 +1395,18 @@ do
         check(power.click(0x110, 0, 0, {}) == false,
               "power (click): left click returns false (bar opens dropdown)")
 
-        set_canned("power_supply/BAT", "82\n")
-        check(power.text({ show_battery = true }) == "82%",
-              "power (battery): M.text == '82%%' (got: %s)",
-              tostring(power.text({ show_battery = true })))
-        set_canned("power_supply/BAT", "")
+        local bat_tmp = os.tmpname()
+        local bf = io.open(bat_tmp, "w")
+        bf:write("82\n")
+        bf:close()
+        local p_exec_before = #exec_calls
+        local p_sync_before = #sync_exec_calls
+        check(power.text({ show_battery = true, battery_path = bat_tmp }) == "82%",
+              "power (battery): M.text == '82%%' via direct sysfs read (got: %s)",
+              tostring(power.text({ show_battery = true, battery_path = bat_tmp })))
+        check(#exec_calls == p_exec_before and #sync_exec_calls == p_sync_before,
+              "power (battery): direct sysfs read triggers 0 subprocess forks")
+        os.remove(bat_tmp)
 
         local ok, dd = pcall(power.dropdown, {})
         check(ok and type(dd) == "table" and type(dd.items) == "table",
@@ -1370,6 +1443,34 @@ do
             check(#exec_calls > before,
                   "power: session callbacks issue exec calls")
         end
+    end
+end
+
+
+-- --------------------------------------------------------------------
+-- cpu_temp: cached hwmon discovery + explicit opts.path override.
+-- --------------------------------------------------------------------
+
+do
+    local cpu = loaded["cpu_temp"]
+    if cpu then
+        local t_tmp = os.tmpname()
+        local tf = io.open(t_tmp, "w")
+        tf:write("54300\n")
+        tf:close()
+        local exec_before = #exec_calls
+        check(cpu.text({ path = t_tmp, label = "CPU" }) == "CPU 54",
+              "cpu_temp: opts.path reads millidegrees directly (got: %s)",
+              tostring(cpu.text({ path = t_tmp, label = "CPU" })))
+        local dd = cpu.dropdown({ path = t_tmp })
+        check(type(dd) == "table" and type(dd.lines) == "table"
+              and dd.lines[1]:find("54.3 C", 1, true) ~= nil,
+              "cpu_temp: dropdown formats opts.path reading")
+        check(#exec_calls == exec_before,
+              "cpu_temp: triggers 0 subprocess forks")
+        os.remove(t_tmp)
+        check(cpu.text({ path = t_tmp, label = "CPU" }) == "CPU n/a",
+              "cpu_temp: missing file falls back to 'CPU n/a'")
     end
 end
 
@@ -1731,6 +1832,10 @@ do
     check(env_watches == 1 and env_asyncs == 1 and isolated_audio.text({}) == "vol 77%",
           "regression/_pactl: binds widget-local panel env (watches=%d asyncs=%d text=%s)",
           env_watches, env_asyncs, tostring(isolated_audio.text({})))
+    local dd_res = isolated_audio.dropdown({})
+    check(type(dd_res) == "table" and env_asyncs == 1,
+          "regression/_pactl: fresh M.dropdown triggers 0 extra async forks (asyncs=%d)",
+          env_asyncs)
 
     -- 6. Fallback when panel.exec_async is absent (sync exec fallback) + 30s stale refresh.
     local fake_now = 1000
@@ -2133,6 +2238,15 @@ do
 end
 
 -- --------------------------------------------------------------------
+
+for _, modname in ipairs({ "ipc_workspaces", "ipc_taskbar", "ipc_keyboard", "ipc_layout", "ipc_tray" }) do
+    local im = loaded[modname]
+    if im then
+        check(im.tick_ms() == 30000,
+              "%s: relaxed fallback tick_ms() == 30000 (got: %s)",
+              modname, tostring(im.tick_ms()))
+    end
+end
 
 print(string.format("RESULT: %d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

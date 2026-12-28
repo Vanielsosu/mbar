@@ -1,6 +1,7 @@
 /* statebus.c — dynamic topic subscription registry. */
 
 #include "statebus.h"
+#include "core/vec.h"
 
 #include <stdbool.h>
 #include <stdlib.h>
@@ -36,13 +37,7 @@ void statebus_destroy(StateBus *bus) {
 int statebus_subscribe(StateBus *bus, uint32_t topics, StateBusCallback cb,
                        void *ud) {
     if (!bus || !cb || (topics & STATEBUS_TOPIC_ALL) == 0) return 0;
-    if (bus->count >= bus->cap) {
-        int nc = bus->cap ? bus->cap * 2 : 8;
-        Subscriber *ns = realloc(bus->subs, (size_t)nc * sizeof(*ns));
-        if (!ns) return 0;
-        bus->subs = ns;
-        bus->cap = nc;
-    }
+    if (!VEC_GROW(bus->subs, bus->cap, bus->count + 1, 8)) return 0;
     int id = bus->next_id++;
     if (id <= 0) id = bus->next_id = 1;
     Subscriber *s = &bus->subs[bus->count++];

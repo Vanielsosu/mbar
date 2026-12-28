@@ -9,6 +9,7 @@
 
 #include <errno.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,7 @@
 #include <unistd.h>
 
 #include "bar.h"
+#include "core/vec.h"
 #include "render.h"
 #include "widget.h"
 #include "widgets/widget_int.h"
@@ -123,22 +125,75 @@ static SharedWatch *lw_shared_watch_find(LuaHost *h, const char *cmd) {
 
 static bool lw_shared_watch_add_sub(SharedWatch *sw, LuaWidgetData *owner,
                                     int cb_ref) {
-    if (sw->nsubs >= sw->subs_cap) {
-        int nc = sw->subs_cap ? sw->subs_cap * 2 : 4;
-        SharedWatchSub *ns = realloc(sw->subs, (size_t)nc * sizeof(*ns));
-        if (!ns) return false;
-        sw->subs = ns;
-        sw->subs_cap = nc;
-    }
+    if (!VEC_GROW(sw->subs, sw->subs_cap, sw->nsubs + 1, 4)) return false;
     sw->subs[sw->nsubs].owner = owner;
     sw->subs[sw->nsubs].cb_ref = cb_ref;
     sw->nsubs++;
     return true;
 }
 
-/* Spawn `/bin/sh -c cmd` with stdout connected to a non-blocking CLOEXEC pipe.
- * Optionally places the child in its own process group so kill(-pid, ...)
- * terminates any grandchildren (e.g. pactl, playerctl, nmcli). */
+extern char **environ;
+
+/* Return true if `cmd` contains any shell metacharacter, quote, escape,
+ * variable/command substitution, glob, or assignment that requires `/bin/sh`. */
+static bool lw_needs_shell(const char *cmd) {
+    if (!cmd || !cmd[0]) return true;
+    for (const char *p = cmd; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '|' || c == '&' || c == ';' || c == '<' || c == '>' ||
+            c == '(' || c == ')' || c == '$' || c == '`' || c == '"' ||
+            c == '\'' || c == '\\' || c == '*' || c == '?' || c == '[' ||
+            c == ']' || c == '{' || c == '}' || c == '~' || c == '#' ||
+            c == '=' || c == '\n' || c == '\r') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Split a plain command (no shell metacharacters) on ASCII whitespace into a
+ * NULL-terminated argv array. Returns argc (> 0) on success, 0 on failure. */
+static int lw_split_simple_cmd(const char *cmd, char **buf_out,
+                               char ***argv_out) {
+    char *copy = strdup(cmd);
+    if (!copy) return 0;
+
+    int cap = 16, argc = 0;
+    char **argv = malloc((size_t)cap * sizeof(*argv));
+    if (!argv) {
+        free(copy);
+        return 0;
+    }
+
+    char *p = copy;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (!VEC_GROW(argv, cap, argc + 2, 16)) {
+            free(argv);
+            free(copy);
+            return 0;
+        }
+        argv[argc++] = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        if (*p) *p++ = '\0';
+    }
+    if (argc == 0) {
+        free(argv);
+        free(copy);
+        return 0;
+    }
+    argv[argc] = NULL;
+    *buf_out = copy;
+    *argv_out = argv;
+    return argc;
+}
+
+/* Spawn `cmd` with stdout connected to a non-blocking CLOEXEC pipe using
+ * posix_spawn() (avoiding fork() page-table CoW faults). Plain commands with
+ * no shell metacharacters bypass `/bin/sh -c` via posix_spawnp(). Optionally
+ * places the child in its own process group so kill(-pid, ...) terminates any
+ * grandchildren (e.g. pactl, playerctl, nmcli). */
 static bool lw_spawn_pipe(const char *cmd, bool new_pgroup,
                           int *out_fd, pid_t *out_pid, const char *what) {
     int pfd[2];
@@ -146,41 +201,81 @@ static bool lw_spawn_pipe(const char *cmd, bool new_pgroup,
         log_warn("lua: %s: pipe2() failed: %s\n", what, strerror(errno));
         return false;
     }
-    pid_t pid = fork();
-    if (pid < 0) {
-        log_warn("lua: %s: fork() failed: %s\n", what, strerror(errno));
+
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t attr;
+    if (posix_spawn_file_actions_init(&fa) != 0) {
         close(pfd[0]);
         close(pfd[1]);
         return false;
     }
-    if (pid == 0) {
-        /* Child: restore the default signal mask (the panel blocks SIGINT/
-         * SIGTERM/SIGUSR1/SIGHUP for its signalfd), optionally start a new
-         * process group, redirect stdout to the pipe, then exec the shell. */
-        sigset_t empty;
-        sigemptyset(&empty);
-        sigprocmask(SIG_SETMASK, &empty, NULL);
-        signal(SIGCHLD, SIG_DFL);
-        signal(SIGINT, SIG_DFL);
-        signal(SIGTERM, SIG_DFL);
-        signal(SIGHUP, SIG_DFL);
-        signal(SIGUSR1, SIG_DFL);
-        if (new_pgroup) setpgid(0, 0);
-        int devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
-        if (devnull >= 0) {
-            if (devnull != STDIN_FILENO) {
-                dup2(devnull, STDIN_FILENO);
-                close(devnull);
-            }
-        }
+    if (posix_spawnattr_init(&attr) != 0) {
+        posix_spawn_file_actions_destroy(&fa);
         close(pfd[0]);
-        if (pfd[1] != STDOUT_FILENO) {
-            if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
-            close(pfd[1]);
-        }
-        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
-        _exit(127);
+        close(pfd[1]);
+        return false;
     }
+
+    posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    if (pfd[1] != STDOUT_FILENO) {
+        posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&fa, pfd[1]);
+    }
+
+    sigset_t empty, dfl;
+    sigemptyset(&empty);
+    sigemptyset(&dfl);
+    sigaddset(&dfl, SIGCHLD);
+    sigaddset(&dfl, SIGINT);
+    sigaddset(&dfl, SIGTERM);
+    sigaddset(&dfl, SIGHUP);
+    sigaddset(&dfl, SIGUSR1);
+
+    short sflags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+    if (new_pgroup) {
+        sflags |= POSIX_SPAWN_SETPGROUP;
+        posix_spawnattr_setpgroup(&attr, 0);
+    }
+    posix_spawnattr_setflags(&attr, sflags);
+    posix_spawnattr_setsigmask(&attr, &empty);
+    posix_spawnattr_setsigdefault(&attr, &dfl);
+
+    pid_t pid = -1;
+    int rc = 0;
+    if (!lw_needs_shell(cmd)) {
+        char *argbuf = NULL;
+        char **argv = NULL;
+        if (lw_split_simple_cmd(cmd, &argbuf, &argv) > 0) {
+            rc = posix_spawnp(&pid, argv[0], &fa, &attr, argv, environ);
+            free(argv);
+            free(argbuf);
+            /* Fall back to /bin/sh on ENOENT/ENOEXEC so shell builtins,
+             * shebang-less scripts, and missing-command EOF semantics match
+             * `/bin/sh -c` identically. */
+            if (rc == ENOENT || rc == ENOEXEC) {
+                char *sh_argv[] = { "sh", "-c", (char *)cmd, NULL };
+                rc = posix_spawn(&pid, "/bin/sh", &fa, &attr, sh_argv, environ);
+            }
+        } else {
+            char *sh_argv[] = { "sh", "-c", (char *)cmd, NULL };
+            rc = posix_spawn(&pid, "/bin/sh", &fa, &attr, sh_argv, environ);
+        }
+    } else {
+        char *sh_argv[] = { "sh", "-c", (char *)cmd, NULL };
+        rc = posix_spawn(&pid, "/bin/sh", &fa, &attr, sh_argv, environ);
+    }
+
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&fa);
+
+    if (rc != 0) {
+        log_warn("lua: %s: posix_spawn() failed: %s\n", what, strerror(rc));
+        close(pfd[0]);
+        close(pfd[1]);
+        return false;
+    }
+
     /* Parent: keep the read end only, non-blocking. */
     close(pfd[1]);
     int flags = fcntl(pfd[0], F_GETFL, 0);
@@ -229,17 +324,12 @@ int l_panel_watch(lua_State *ls) {
         return 1;
     }
 
-    if (h->nshared_watches >= h->shared_watches_cap) {
-        int nc = h->shared_watches_cap ? h->shared_watches_cap * 2 : 8;
-        SharedWatch **nw = realloc(h->shared_watches, (size_t)nc * sizeof(*nw));
-        if (!nw) {
-            log_warn("[lua] widget '%s': panel.watch(): out of memory\n",
-                     d->name);
-            lua_pushnil(ls);
-            return 1;
-        }
-        h->shared_watches = nw;
-        h->shared_watches_cap = nc;
+    if (!VEC_GROW(h->shared_watches, h->shared_watches_cap,
+                  h->nshared_watches + 1, 8)) {
+        log_warn("[lua] widget '%s': panel.watch(): out of memory\n",
+                 d->name);
+        lua_pushnil(ls);
+        return 1;
     }
 
     sw = calloc(1, sizeof(*sw));
@@ -297,17 +387,11 @@ int l_panel_exec_async(lua_State *ls) {
         lua_pushnil(ls);
         return 1;
     }
-    if (d->nexecs >= d->execs_cap) {
-        int nc = d->execs_cap ? d->execs_cap * 2 : 4;
-        LuaExecAsync *ne = realloc(d->execs, (size_t)nc * sizeof(*ne));
-        if (!ne) {
-            log_warn("[lua] widget '%s': panel.exec_async(): out of memory\n",
-                     d->name);
-            lua_pushnil(ls);
-            return 1;
-        }
-        d->execs = ne;
-        d->execs_cap = nc;
+    if (!VEC_GROW(d->execs, d->execs_cap, d->nexecs + 1, 4)) {
+        log_warn("[lua] widget '%s': panel.exec_async(): out of memory\n",
+                 d->name);
+        lua_pushnil(ls);
+        return 1;
     }
     LuaExecAsync *e = &d->execs[d->nexecs];
     memset(e, 0, sizeof(*e));

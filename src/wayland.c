@@ -26,6 +26,16 @@
 
 #define MAX_OUTPUTS 8
 
+typedef struct RetiredPool {
+    int shm_fd;
+    void *data;
+    size_t size;
+    struct wl_buffer *buffers[2];
+    bool busy[2];
+    int count;
+    struct RetiredPool *next;
+} RetiredPool;
+
 struct WlSurface {
     Wl *wl;
     struct wl_surface *surface;
@@ -54,6 +64,7 @@ struct WlSurface {
     int buffer_count;
     int next;
     bool single_buffer;
+    RetiredPool *retired;
 
     struct wl_callback *frame_cb;
     struct zwp_idle_inhibitor_v1 *inhibitor;
@@ -1076,17 +1087,71 @@ const WlOutputInfo *wayland_output(Wl *wl, int idx) {
 /* Buffers                                                             */
 /* ------------------------------------------------------------------ */
 
+static void retired_pool_free(RetiredPool *rp) {
+    if (!rp) return;
+    for (int i = 0; i < 2; i++) {
+        if (rp->buffers[i]) {
+            wl_buffer_destroy(rp->buffers[i]);
+            rp->buffers[i] = NULL;
+        }
+    }
+    if (rp->data) {
+        munmap(rp->data, rp->size);
+        rp->data = NULL;
+    }
+    if (rp->shm_fd >= 0) {
+        close(rp->shm_fd);
+        rp->shm_fd = -1;
+    }
+    free(rp);
+}
+
+static void retired_pools_free_all(WlSurface *s) {
+    while (s->retired) {
+        RetiredPool *next = s->retired->next;
+        retired_pool_free(s->retired);
+        s->retired = next;
+    }
+}
+
 static void buffer_release(void *data, struct wl_buffer *buf) {
     WlSurface *s = data;
-    for (int i = 0; i < s->buffer_count; i++)
-        if (s->buffers[i] == buf) { s->busy[i] = false; return; }
+    for (int i = 0; i < s->buffer_count; i++) {
+        if (s->buffers[i] == buf) {
+            s->busy[i] = false;
+            return;
+        }
+    }
+    RetiredPool **pp = &s->retired;
+    while (*pp) {
+        RetiredPool *rp = *pp;
+        bool matched = false;
+        bool any_busy = false;
+        for (int i = 0; i < rp->count; i++) {
+            if (rp->buffers[i] == buf) {
+                rp->busy[i] = false;
+                wl_buffer_destroy(rp->buffers[i]);
+                rp->buffers[i] = NULL;
+                matched = true;
+            }
+            if (rp->busy[i]) any_busy = true;
+        }
+        if (matched) {
+            if (!any_busy) {
+                *pp = rp->next;
+                retired_pool_free(rp);
+            }
+            return;
+        }
+        pp = &rp->next;
+    }
 }
 
 static const struct wl_buffer_listener buffer_listener = {
     .release = buffer_release,
 };
 
-static void free_buffers(WlSurface *s) {
+static void free_buffers_now(WlSurface *s) {
     for (int i = 0; i < 2; i++) {
         if (s->buffers[i]) { wl_buffer_destroy(s->buffers[i]); s->buffers[i] = NULL; }
         s->busy[i] = false;
@@ -1099,9 +1164,51 @@ static void free_buffers(WlSurface *s) {
     s->next = 0;
 }
 
+/* Retire active buffers before reallocating on resize: any buffer currently
+ * held by the compositor stays alive until wl_buffer.release arrives, so the
+ * compositor never loses its front buffer and flashes blank. */
+static void retire_or_free_buffers(WlSurface *s) {
+    bool any_busy = false;
+    for (int i = 0; i < s->buffer_count; i++) {
+        if (s->buffers[i] && s->busy[i]) any_busy = true;
+    }
+    if (!any_busy) {
+        free_buffers_now(s);
+        return;
+    }
+    RetiredPool *rp = calloc(1, sizeof(*rp));
+    if (!rp) {
+        free_buffers_now(s);
+        return;
+    }
+    rp->shm_fd = s->shm_fd;
+    rp->data = s->buffer_data;
+    rp->size = s->buffer_size;
+    rp->count = s->buffer_count;
+    for (int i = 0; i < s->buffer_count; i++) {
+        if (s->busy[i]) {
+            rp->buffers[i] = s->buffers[i];
+            rp->busy[i] = true;
+        } else if (s->buffers[i]) {
+            wl_buffer_destroy(s->buffers[i]);
+        }
+        s->buffers[i] = NULL;
+        s->busy[i] = false;
+    }
+    rp->next = s->retired;
+    s->retired = rp;
+
+    s->shm_fd = -1;
+    s->buffer_data = NULL;
+    s->buffer_size = 0;
+    s->buffer_w = s->buffer_h = 0;
+    s->buffer_count = 0;
+    s->next = 0;
+}
+
 static bool alloc_buffers(WlSurface *s, uint32_t width, uint32_t height) {
     Wl *wl = s->wl;
-    free_buffers(s);
+    retire_or_free_buffers(s);
     int nbuf = s->single_buffer ? 1 : 2;
     if (width == 0 || height == 0 || width > (uint32_t)(INT32_MAX / 8))
         return false;
@@ -1116,15 +1223,15 @@ static bool alloc_buffers(WlSurface *s, uint32_t width, uint32_t height) {
     if (s->shm_fd < 0) { perror("memfd_create"); return false; }
     if (ftruncate(s->shm_fd, (off_t)total) < 0) {
         perror("ftruncate");
-        free_buffers(s);
+        free_buffers_now(s);
         return false;
     }
     void *ptr = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED,
                      s->shm_fd, 0);
-    if (ptr == MAP_FAILED) { perror("mmap"); free_buffers(s); return false; }
+    if (ptr == MAP_FAILED) { perror("mmap"); free_buffers_now(s); return false; }
     struct wl_shm_pool *pool = wl_shm_create_pool(wl->shm, s->shm_fd,
                                                   (int32_t)total);
-    if (!pool) { munmap(ptr, total); free_buffers(s); return false; }
+    if (!pool) { munmap(ptr, total); free_buffers_now(s); return false; }
     for (int i = 0; i < nbuf; i++) {
         s->buffers[i] = wl_shm_pool_create_buffer(pool, (int32_t)(size * (size_t)i),
                         (int32_t)width, (int32_t)height, (int32_t)stride,
@@ -1132,7 +1239,7 @@ static bool alloc_buffers(WlSurface *s, uint32_t width, uint32_t height) {
         if (!s->buffers[i]) {
             wl_shm_pool_destroy(pool);
             munmap(ptr, total);
-            free_buffers(s);
+            free_buffers_now(s);
             return false;
         }
         wl_buffer_add_listener(s->buffers[i], &buffer_listener, s);
@@ -1152,7 +1259,7 @@ void wayland_surface_set_single_buffer(WlSurface *s, bool single) {
     if (!s || s->single_buffer == single) return;
     s->single_buffer = single;
     if (s->buffer_count != 0)
-        free_buffers(s);
+        retire_or_free_buffers(s);
 }
 
 struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
@@ -1330,7 +1437,10 @@ WlSurface *wayland_surface_create(Wl *wl, const WlSurfaceCfg *cfg,
     int32_t mt = 0, mr = 0, mb = 0, ml = 0;
     compute_margins(cfg, cfg->margin_x, cfg->margin_y, &mt, &mr, &mb, &ml);
     zwlr_layer_surface_v1_set_margin(s->layer, mt, mr, mb, ml);
-    if (cfg->keyboard)
+    if (cfg->keyboard_exclusive)
+        zwlr_layer_surface_v1_set_keyboard_interactivity(s->layer,
+            ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+    else if (cfg->keyboard)
         zwlr_layer_surface_v1_set_keyboard_interactivity(s->layer,
             ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
     else
@@ -1362,7 +1472,8 @@ void wayland_surface_destroy(WlSurface *s) {
     if (wl->keyboard_surface == s) wl->keyboard_surface = NULL;
     if (s->frame_cb) { wl_callback_destroy(s->frame_cb); s->frame_cb = NULL; }
     if (s->inhibitor) { zwp_idle_inhibitor_v1_destroy(s->inhibitor); s->inhibitor = NULL; }
-    free_buffers(s);
+    free_buffers_now(s);
+    retired_pools_free_all(s);
     if (s->layer) zwlr_layer_surface_v1_destroy(s->layer);
     if (s->surface) wl_surface_destroy(s->surface);
     free(s);
@@ -1391,8 +1502,48 @@ void wayland_surface_set_size(WlSurface *s, int32_t width, int32_t height) {
     s->cfg.full_height = false;
     s->cfg.width = width;
     s->cfg.height = height;
+    s->configured = false;
     zwlr_layer_surface_v1_set_size(s->layer, (uint32_t)width, (uint32_t)height);
     wl_surface_commit(s->surface);
+}
+
+void wayland_surface_set_geometry(WlSurface *s, int32_t margin_x, int32_t margin_y,
+                                  int32_t width, int32_t height) {
+    if (!s) return;
+    s->margin_x = margin_x;
+    s->margin_y = margin_y;
+    s->cfg.full_width = false;
+    s->cfg.full_height = false;
+    s->cfg.width = width;
+    s->cfg.height = height;
+    s->configured = false;
+    int32_t mt = 0, mr = 0, mb = 0, ml = 0;
+    compute_margins(&s->cfg, margin_x, margin_y, &mt, &mr, &mb, &ml);
+    zwlr_layer_surface_v1_set_margin(s->layer, mt, mr, mb, ml);
+    zwlr_layer_surface_v1_set_size(s->layer, (uint32_t)width, (uint32_t)height);
+    wl_surface_commit(s->surface);
+}
+
+void wayland_surface_set_keyboard(WlSurface *s, bool keyboard, bool exclusive) {
+    if (!s || !s->layer) return;
+    s->cfg.keyboard = keyboard;
+    s->cfg.keyboard_exclusive = exclusive;
+    uint32_t mode = exclusive
+        ? ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
+        : (keyboard ? ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND
+                    : ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(s->layer, mode);
+}
+
+void wayland_surface_set_input_region(WlSurface *s, int32_t x, int32_t y,
+                                      int32_t w, int32_t h) {
+    if (!s || !s->surface || !s->wl || !s->wl->compositor) return;
+    struct wl_region *reg = wl_compositor_create_region(s->wl->compositor);
+    if (!reg) return;
+    if (w > 0 && h > 0)
+        wl_region_add(reg, x, y, w, h);
+    wl_surface_set_input_region(s->surface, reg);
+    wl_region_destroy(reg);
 }
 
 bool wayland_surface_configured(WlSurface *s) { return s && s->configured; }

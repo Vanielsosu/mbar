@@ -145,6 +145,20 @@ static void cf_init(Widget *w) {
     d->applied = false;
 }
 
+static bool cf_tooltip(Widget *w, int x, int y, char *buf, size_t cap,
+                       bool *is_markup) {
+    (void)x; (void)y;
+    if (!buf || cap == 0) return false;
+    if (is_markup) *is_markup = false;
+    CaffeineData *d = w ? w->data : NULL;
+    if (!d) return false;
+    bool active = (d->active != g_caffeine_active) ? g_caffeine_active : d->active;
+    snprintf(buf, cap, "%s",
+             active ? "Caffeine: Active (idle inhibit on)"
+                    : "Caffeine: Inactive");
+    return buf[0] != '\0';
+}
+
 static void cf_destroy(Widget *w) {
     CaffeineData *d = w->data;
     if (d && d->applied)
@@ -196,6 +210,7 @@ Widget *caffeine_widget_create(Bar *bar, const Config *cfg) {
         .measure = cf_measure,
         .draw = cf_draw,
         .click = cf_click,
+        .tooltip = cf_tooltip,
         .destroy = cf_destroy,
     };
     w->ops = &ops;

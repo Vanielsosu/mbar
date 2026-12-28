@@ -7,12 +7,14 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "core/bytebuf.h"
+#include "core/vec.h"
 #include "render.h"
 #include "widget_int.h"
 
@@ -35,6 +37,7 @@ typedef struct WeatherEntry {
     /* Shared parsed reading. */
     bool have;
     char text[96];
+    char tooltip[256];
 
     /* Subscribed per-bar weather widgets; subs[0] drives the poll/refresh tick. */
     Widget **subs;
@@ -78,32 +81,62 @@ static void wf_entry_fail_backoff(WeatherEntry *e, long long now_ms) {
     e->next_fetch = now_ms + backoff;
 }
 
+extern char **environ;
+
 static void wf_entry_fetch(WeatherEntry *e, long long now_ms) {
     if (e->fetching) return;
     int pfd[2];
     if (pipe2(pfd, O_CLOEXEC) < 0) { wf_entry_fail_backoff(e, now_ms); return; }
-    pid_t pid = fork();
-    if (pid < 0) {
+
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t attr;
+    if (posix_spawn_file_actions_init(&fa) != 0) {
         close(pfd[0]);
         close(pfd[1]);
         wf_entry_fail_backoff(e, now_ms);
         return;
     }
-    if (pid == 0) {
-        sigset_t empty;
-        sigemptyset(&empty);
-        sigprocmask(SIG_SETMASK, &empty, NULL);
-        signal(SIGCHLD, SIG_DFL);
-        signal(SIGINT, SIG_DFL);
-        signal(SIGTERM, SIG_DFL);
-        signal(SIGHUP, SIG_DFL);
-        signal(SIGUSR1, SIG_DFL);
+    if (posix_spawnattr_init(&attr) != 0) {
+        posix_spawn_file_actions_destroy(&fa);
         close(pfd[0]);
-        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
         close(pfd[1]);
-        execlp("curl", "curl", "-sf", "--max-time", "8", "--", e->url,
-               (char *)NULL);
-        _exit(127);
+        wf_entry_fail_backoff(e, now_ms);
+        return;
+    }
+
+    posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    if (pfd[1] != STDOUT_FILENO) {
+        posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&fa, pfd[1]);
+    }
+    posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+    sigset_t empty, dfl;
+    sigemptyset(&empty);
+    sigemptyset(&dfl);
+    sigaddset(&dfl, SIGCHLD);
+    sigaddset(&dfl, SIGINT);
+    sigaddset(&dfl, SIGTERM);
+    sigaddset(&dfl, SIGHUP);
+    sigaddset(&dfl, SIGUSR1);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    posix_spawnattr_setsigmask(&attr, &empty);
+    posix_spawnattr_setsigdefault(&attr, &dfl);
+
+    char *const argv[] = {
+        "curl", "-sf", "--max-time", "8", "--", e->url, NULL
+    };
+
+    pid_t pid = -1;
+    int rc = posix_spawnp(&pid, "curl", &fa, &attr, argv, environ);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        wf_entry_fail_backoff(e, now_ms);
+        return;
     }
     close(pfd[1]);
     int flags = fcntl(pfd[0], F_GETFL, 0);
@@ -115,6 +148,43 @@ static void wf_entry_fetch(WeatherEntry *e, long long now_ms) {
     e->start = now_ms;
 }
 
+static bool wf_parse_json_int(const char *buf, const char *key, int *out) {
+    const char *p = strstr(buf, key);
+    if (!p) return false;
+    p = strchr(p, ':');
+    if (!p) return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p == '"') p++;
+    char *end = NULL;
+    long v = strtol(p, &end, 10);
+    if (end == p) return false;
+    *out = (int)v;
+    return true;
+}
+
+static bool wf_parse_json_nested_value(const char *buf, const char *section_key,
+                                       char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    const char *p = strstr(buf, section_key);
+    if (!p) return false;
+    p = strstr(p, "\"value\":");
+    if (!p) return false;
+    p = strchr(p, ':');
+    if (!p) return false;
+    p = strchr(p + 1, '"');
+    if (!p) return false;
+    p++;
+    size_t i = 0;
+    while (*p && *p != '"' && i < cap - 1) {
+        if (*p == '\\' && p[1]) p++;
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+    return out[0] != '\0';
+}
+
 static void wf_entry_parse(WeatherEntry *e) {
     if (bytebuf_len(&e->buf) == 0) return;
     const char *buf = bytebuf_cstr(&e->buf);
@@ -124,41 +194,93 @@ static void wf_entry_parse(WeatherEntry *e) {
     /* Honour the configured unit: wttr.in includes both temp_C and temp_F,
      * so always preferring temp_C would show Celsius even for unit = "F". */
     bool want_f = e->unit[0] == 'F' || e->unit[0] == 'f';
-    const char *p = strstr(buf, want_f ? "\"temp_F\":" : "\"temp_C\":");
-    if (!p) p = strstr(buf, want_f ? "\"temp_C\":" : "\"temp_F\":");
-    if (p) {
-        p = strchr(p, ':');
-        if (p) {
-            p++;
-            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-            if (*p == '"') p++;
-            char *end = NULL;
-            long v = strtol(p, &end, 10);
-            if (end != p) {
-                temp = (int)v;
-                have_temp = true;
-            }
-        }
+    have_temp = wf_parse_json_int(buf, want_f ? "\"temp_F\":" : "\"temp_C\":", &temp);
+    if (!have_temp)
+        have_temp = wf_parse_json_int(buf, want_f ? "\"temp_C\":" : "\"temp_F\":", &temp);
+
+    int feels = 0;
+    bool have_feels = wf_parse_json_int(
+        buf, want_f ? "\"FeelsLikeF\":" : "\"FeelsLikeC\":", &feels);
+    if (!have_feels)
+        have_feels = wf_parse_json_int(
+            buf, want_f ? "\"FeelsLikeC\":" : "\"FeelsLikeF\":", &feels);
+
+    int humidity = 0;
+    bool have_humidity = wf_parse_json_int(buf, "\"humidity\":", &humidity);
+
+    int wind = 0;
+    bool wind_mph = want_f;
+    bool have_wind = wf_parse_json_int(
+        buf, want_f ? "\"windspeedMiles\":" : "\"windspeedKmph\":", &wind);
+    if (!have_wind) {
+        wind_mph = !want_f;
+        have_wind = wf_parse_json_int(
+            buf, want_f ? "\"windspeedKmph\":" : "\"windspeedMiles\":", &wind);
     }
+
     char desc[48] = "";
-    p = strstr(buf, "\"weatherDesc\":");
-    if (p) {
-        p = strstr(p, "\"value\":");
-        if (p) {
-            p = strchr(p, ':');
-            if (p) p = strchr(p + 1, '"');
-            if (p) {
-                p++;
-                size_t i = 0;
-                while (*p && *p != '"' && i < sizeof(desc) - 1)
-                    desc[i++] = *p++;
-                desc[i] = '\0';
+    wf_parse_json_nested_value(buf, "\"weatherDesc\":", desc, sizeof(desc));
+
+    char city[64] = "";
+    wf_parse_json_nested_value(buf, "\"areaName\":", city, sizeof(city));
+
+    if (desc[0] || have_temp) {
+        const char *u = e->unit[0] ? e->unit : "C";
+        snprintf(e->text, sizeof(e->text), "%d°%s %s", temp, u, desc);
+
+        size_t pos = 0;
+        e->tooltip[0] = '\0';
+        if (city[0]) {
+            int n = snprintf(e->tooltip + pos, sizeof(e->tooltip) - pos,
+                             "%s\n", city);
+            if (n > 0) pos += (size_t)n < sizeof(e->tooltip) - pos
+                                  ? (size_t)n : sizeof(e->tooltip) - pos - 1;
+        }
+        if (have_temp && desc[0]) {
+            int n = snprintf(e->tooltip + pos, sizeof(e->tooltip) - pos,
+                             "%d°%s — %s", temp, u, desc);
+            if (n > 0) pos += (size_t)n < sizeof(e->tooltip) - pos
+                                  ? (size_t)n : sizeof(e->tooltip) - pos - 1;
+        } else if (have_temp) {
+            int n = snprintf(e->tooltip + pos, sizeof(e->tooltip) - pos,
+                             "%d°%s", temp, u);
+            if (n > 0) pos += (size_t)n < sizeof(e->tooltip) - pos
+                                  ? (size_t)n : sizeof(e->tooltip) - pos - 1;
+        } else if (desc[0]) {
+            int n = snprintf(e->tooltip + pos, sizeof(e->tooltip) - pos,
+                             "%s", desc);
+            if (n > 0) pos += (size_t)n < sizeof(e->tooltip) - pos
+                                  ? (size_t)n : sizeof(e->tooltip) - pos - 1;
+        }
+
+        bool have_details = have_feels || have_humidity || have_wind;
+        if (have_details && pos < sizeof(e->tooltip) - 1) {
+            int n = snprintf(e->tooltip + pos, sizeof(e->tooltip) - pos, "\n");
+            if (n > 0) pos += (size_t)n < sizeof(e->tooltip) - pos
+                                  ? (size_t)n : sizeof(e->tooltip) - pos - 1;
+            bool first = true;
+            if (have_feels && pos < sizeof(e->tooltip) - 1) {
+                n = snprintf(e->tooltip + pos, sizeof(e->tooltip) - pos,
+                             "Feels like %d°%s", feels, u);
+                if (n > 0) pos += (size_t)n < sizeof(e->tooltip) - pos
+                                      ? (size_t)n : sizeof(e->tooltip) - pos - 1;
+                first = false;
+            }
+            if (have_humidity && pos < sizeof(e->tooltip) - 1) {
+                n = snprintf(e->tooltip + pos, sizeof(e->tooltip) - pos,
+                             "%sHumidity %d%%", first ? "" : " · ", humidity);
+                if (n > 0) pos += (size_t)n < sizeof(e->tooltip) - pos
+                                      ? (size_t)n : sizeof(e->tooltip) - pos - 1;
+                first = false;
+            }
+            if (have_wind && pos < sizeof(e->tooltip) - 1) {
+                n = snprintf(e->tooltip + pos, sizeof(e->tooltip) - pos,
+                             "%sWind %d %s", first ? "" : " · ", wind,
+                             wind_mph ? "mph" : "km/h");
+                if (n > 0) pos += (size_t)n < sizeof(e->tooltip) - pos
+                                      ? (size_t)n : sizeof(e->tooltip) - pos - 1;
             }
         }
-    }
-    if (desc[0] || have_temp) {
-        snprintf(e->text, sizeof(e->text), "%d°%s %s", temp,
-                 e->unit[0] ? e->unit : "C", desc);
         e->have = true;
     }
 }
@@ -230,15 +352,7 @@ static WeatherEntry *wf_cache_find(const char *url, const char *unit) {
 }
 
 static bool wf_entry_add_sub(WeatherEntry *e, Widget *w) {
-    if (e->nsubs >= e->subs_cap) {
-        int ncap = e->subs_cap ? e->subs_cap * 2 : 4;
-        Widget **ns = realloc(e->subs, (size_t)ncap * sizeof(*ns));
-        if (!ns) return false;
-        e->subs = ns;
-        e->subs_cap = ncap;
-    }
-    e->subs[e->nsubs++] = w;
-    return true;
+    return VEC_PUSH(e->subs, e->nsubs, e->subs_cap, 4, w);
 }
 
 static void wf_cache_remove_entry(WeatherEntry *e) {
@@ -262,14 +376,8 @@ static WeatherEntry *wf_cache_subscribe(const char *url, const char *unit,
     WeatherEntry *e = wf_cache_find(url, unit);
     bool created = false;
     if (!e) {
-        if (g_weather.count >= g_weather.cap) {
-            int ncap = g_weather.cap ? g_weather.cap * 2 : 4;
-            WeatherEntry **ne = realloc(g_weather.entries,
-                                        (size_t)ncap * sizeof(*ne));
-            if (!ne) return NULL;
-            g_weather.entries = ne;
-            g_weather.cap = ncap;
-        }
+        if (!VEC_GROW(g_weather.entries, g_weather.cap, g_weather.count + 1, 4))
+            return NULL;
         e = calloc(1, sizeof(*e));
         if (!e) {
             if (g_weather.count == 0) {
@@ -463,6 +571,20 @@ static void wf_init(Widget *w) {
         w->next_tick = 0;
 }
 
+static bool wf_tooltip(Widget *w, int x, int y, char *buf, size_t cap,
+                       bool *is_markup) {
+    (void)x; (void)y;
+    if (!buf || cap == 0) return false;
+    if (is_markup) *is_markup = false;
+    WeatherData *d = w ? w->data : NULL;
+    WeatherEntry *e = d ? d->entry : NULL;
+    if (!e || !e->have) return false;
+    const char *src = e->tooltip[0] ? e->tooltip : e->text;
+    if (!src || !src[0]) return false;
+    snprintf(buf, cap, "%s", src);
+    return buf[0] != '\0';
+}
+
 static void wf_destroy(Widget *w) {
     WeatherData *d = w->data;
     if (d) {
@@ -508,6 +630,7 @@ Widget *weather_widget_create(Bar *bar, const Config *cfg) {
         .draw = wf_draw,
         .click = wf_click,
         .tick = wf_tick,
+        .tooltip = wf_tooltip,
         .destroy = wf_destroy,
     };
     w->ops = &ops;

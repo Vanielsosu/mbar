@@ -7,7 +7,7 @@
 #include <poll.h>
 #include <cairo/cairo.h>
 
-/* Look up artwork for `uri` (file://, absolute path, http://, or https://)
+/* Look up artwork for `uri` (file://, absolute path, data:image/...;base64, http://, or https://)
  * scaled to target_w x target_h (RENDER_MODE_FILL).
  * Returns a NEW cairo_surface_t reference (caller must cairo_surface_destroy()),
  * or NULL if unavailable or still downloading. When a remote download finishes,

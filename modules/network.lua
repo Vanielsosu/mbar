@@ -3,7 +3,9 @@
 -- the connection name for ethernet (device name as fallback), "offline"
 -- when nothing is up, "no nmcli" when nmcli is missing or fails.
 -- Events: `nmcli monitor` drives coalesced async refreshes (`panel.exec_async`),
--- so M.text() and M.icon() read cached state with zero blocking forks.
+-- so M.text(), M.icon(), and M.dropdown() read cached state with zero blocking
+-- forks. Opening the dropdown renders the cached snapshot (or "Scanning...")
+-- immediately and refreshes details asynchronously in the background.
 -- Requires: nmcli (NetworkManager).
 
 local U = require("_util")
@@ -11,26 +13,29 @@ local U = require("_util")
 local M = {}
 
 local STALE_MS = 25000
+local DD_STALE_MS = 5000
+
+local async = U.make_async_state({
+    stale_ms  = STALE_MS,
+    get_panel = function() return panel end,
+})
+local dd_async = U.make_async_state({
+    stale_ms  = DD_STALE_MS,
+    get_panel = function() return panel end,
+})
 
 local state = {
-    initialized     = false,
-    inflight        = false,
-    pending_refresh = false,
-    last_refresh_ms = nil,
     has_nmcli       = false,
     primary         = nil,
     wifi_net        = nil,
+
+    -- Cached dropdown snapshot populated asynchronously via panel.exec_async.
+    dd_devices      = {},
+    dd_active       = {},
+    dd_all          = {},
+    dd_wifi         = {},
+    dd_wifi_on      = false,
 }
-
-local function now_ms()
-    return (panel and panel.now) and panel.now() or 0
-end
-
-local function is_stale()
-    if not state.last_refresh_ms then return true end
-    local elapsed = now_ms() - state.last_refresh_ms
-    return elapsed < 0 or elapsed >= STALE_MS
-end
 
 -- Split one nmcli -t output line on unescaped ':' only, preserving
 -- literal backslashes (\\ -> \) and escaped colons (\: -> :).
@@ -143,26 +148,18 @@ local function first_in_use(wifi_entries)
 end
 
 local refresh_async
+local refresh_dropdown_async
 
 local function finish_refresh(devices, primary, wifi_net)
     state.has_nmcli = (#devices > 0)
     state.primary = primary
     state.wifi_net = wifi_net
-    state.initialized = true
-    state.last_refresh_ms = now_ms()
-    state.inflight = false
-    if state.pending_refresh then
-        state.pending_refresh = false
-        refresh_async()
-    end
+    dd_async.mark_dirty()
+    async.finish(refresh_async)
 end
 
 refresh_async = function()
-    if state.inflight then
-        state.pending_refresh = true
-        return
-    end
-    state.inflight = true
+    if not async.try_begin() then return end
     U.exec_async(panel,
         "nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null",
         function(out)
@@ -180,15 +177,82 @@ refresh_async = function()
         end)
 end
 
+local function finish_dropdown_refresh(devices, active, all_conns, wifi_entries, wifi_on)
+    state.dd_devices = devices
+    state.dd_active = active
+    state.dd_all = all_conns
+    state.dd_wifi = wifi_entries
+    state.dd_wifi_on = wifi_on
+
+    local d = primary_device(devices)
+    local in_use = (d and d.type == "wifi") and first_in_use(wifi_entries) or nil
+    state.has_nmcli = (#devices > 0)
+    state.primary = d
+    state.wifi_net = in_use
+    async.initialized = true
+    async.dirty = false
+    async.last_refresh_ms = dd_async.now_ms()
+
+    dd_async.finish(refresh_dropdown_async)
+end
+
+refresh_dropdown_async = function()
+    if not dd_async.try_begin() then return end
+    U.exec_async(panel,
+        "nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null",
+        function(dev_out)
+            local devices = parse_devices(dev_out)
+            if #devices == 0 then
+                finish_dropdown_refresh({}, {}, {}, {}, false)
+                return
+            end
+            local has_wifi = false
+            for _, d in ipairs(devices) do
+                if d.type == "wifi" then has_wifi = true; break end
+            end
+            U.exec_async(panel,
+                "nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null",
+                function(act_out)
+                    local active = parse_active_connections(act_out)
+                    U.exec_async(panel,
+                        "nmcli -t -f NAME,TYPE connection show 2>/dev/null",
+                        function(all_out)
+                            local all_conns = parse_all_connections(all_out)
+                            local function fetch_radio(wifi_entries)
+                                U.exec_async(panel,
+                                    "nmcli radio wifi 2>/dev/null",
+                                    function(radio_out)
+                                        local wifi_on = (radio_out ~= nil and
+                                            radio_out:match("enabled") ~= nil)
+                                        finish_dropdown_refresh(
+                                            devices, active, all_conns,
+                                            wifi_entries, wifi_on)
+                                    end)
+                            end
+                            if has_wifi then
+                                U.exec_async(panel,
+                                    "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list 2>/dev/null",
+                                    function(wout)
+                                        fetch_radio(parse_wifi(wout))
+                                    end)
+                            else
+                                fetch_radio({})
+                            end
+                        end)
+                end)
+        end)
+end
+
 local function run_action(cmd)
     U.exec_async(panel, cmd, function()
         refresh_async()
+        refresh_dropdown_async()
     end)
 end
 
 function M.text(opts)
     opts = opts or {}
-    if not state.inflight and (not state.initialized or is_stale()) then
+    if async.needs_refresh() then
         refresh_async()
     end
     if not state.has_nmcli then
@@ -242,14 +306,22 @@ end
 
 function M.dropdown(opts)
     opts = opts or {}
-    local devices = parse_devices(U.exec(panel,
-        "nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null"))
+    if dd_async.needs_refresh() then
+        refresh_dropdown_async()
+    end
+
+    if not dd_async.initialized then
+        return {
+            width = 340,
+            title = "Network",
+            items = {
+                { label = "Scanning...", muted = true },
+            },
+        }
+    end
+
+    local devices = state.dd_devices
     if #devices == 0 then
-        state.has_nmcli = false
-        state.primary = nil
-        state.wifi_net = nil
-        state.initialized = true
-        state.last_refresh_ms = now_ms()
         return {
             width = 340,
             title = "Network",
@@ -261,8 +333,7 @@ function M.dropdown(opts)
     end
 
     local items = {}
-    local active = parse_active_connections(U.exec(panel,
-        "nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null"))
+    local active = state.dd_active
     local active_names = {}
     for _, c in ipairs(active) do active_names[c.name] = true end
 
@@ -278,8 +349,7 @@ function M.dropdown(opts)
 
     local max_profiles = U.opt_num(opts.max_profiles, 6)
     local shown = 0
-    for _, c in ipairs(parse_all_connections(U.exec(panel,
-            "nmcli -t -f NAME,TYPE connection show 2>/dev/null"))) do
+    for _, c in ipairs(state.dd_all) do
         if shown >= max_profiles then break end
         if not active_names[c.name] then
             shown = shown + 1
@@ -299,10 +369,8 @@ function M.dropdown(opts)
     for _, d in ipairs(devices) do
         if d.type == "wifi" then has_wifi = true; break end
     end
-    local wifi_entries = {}
+    local wifi_entries = state.dd_wifi
     if has_wifi then
-        wifi_entries = parse_wifi(U.exec(panel,
-            "nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list 2>/dev/null"))
         local max_wifi = U.opt_num(opts.max_wifi, 8)
         local n = 0
         for _, net in ipairs(wifi_entries) do
@@ -330,8 +398,7 @@ function M.dropdown(opts)
 
     items[#items + 1] = { sep = true }
 
-    local radio = U.exec(panel, "nmcli radio wifi 2>/dev/null")
-    local wifi_on = (radio ~= nil and radio:match("enabled") ~= nil)
+    local wifi_on = state.dd_wifi_on
     items[#items + 1] = {
         label = wifi_on and "Wi-Fi: off" or "Wi-Fi: on",
         callback = function()
@@ -348,14 +415,8 @@ function M.dropdown(opts)
         end,
     }
 
-    local d = primary_device(devices)
-    local in_use = (d and d.type == "wifi") and first_in_use(wifi_entries) or nil
-    state.has_nmcli = true
-    state.primary = d
-    state.wifi_net = in_use
-    state.initialized = true
-    state.last_refresh_ms = now_ms()
-
+    local d = state.primary
+    local in_use = state.wifi_net
     local short
     if d == nil then
         short = "offline"

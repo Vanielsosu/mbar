@@ -103,4 +103,79 @@ function U.exec_detached(p, cmd, wrap_sh)
     return ""
 end
 
+-- Create a coalesced async-refresh state tracker shared by event-driven Lua
+-- widgets (_pactl, mpris, network, ipc_*).
+-- opts:
+--   stale_ms  (number|nil)   -- staleness threshold in ms (nil = no time expiry)
+--   get_panel (function|nil) -- returns the widget's `panel` table for panel.now()
+--   on_rerun  (function|nil) -- invoked by finish() when pending is set
+function U.make_async_state(opts)
+    opts = opts or {}
+    local stale_ms = opts.stale_ms
+    local get_panel = opts.get_panel
+    local on_rerun = opts.on_rerun
+    local st = {
+        initialized     = false,
+        inflight        = false,
+        pending         = false,
+        dirty           = true,
+        last_refresh_ms = nil,
+    }
+
+    function st.now_ms()
+        local p = get_panel and get_panel() or nil
+        return (p and p.now) and p.now() or 0
+    end
+
+    function st.is_stale()
+        if not stale_ms then return false end
+        if not st.last_refresh_ms then return true end
+        local elapsed = st.now_ms() - st.last_refresh_ms
+        return elapsed < 0 or elapsed >= stale_ms
+    end
+
+    function st.needs_refresh()
+        if st.inflight then return false end
+        return (not st.initialized) or st.dirty or st.is_stale()
+    end
+
+    function st.mark_dirty()
+        st.dirty = true
+    end
+
+    -- Attempt to enter an inflight refresh. Returns true if the caller should
+    -- launch the async command; returns false (recording pending=true) if one
+    -- is already running.
+    function st.try_begin()
+        if st.inflight then
+            st.pending = true
+            return false
+        end
+        st.dirty = false
+        st.inflight = true
+        return true
+    end
+
+    -- Complete an inflight refresh. Records initialized/timestamp, clears
+    -- inflight, and either invokes `rerun` (or `opts.on_rerun`) immediately or
+    -- sets `dirty = true` when a trailing refresh was queued while inflight.
+    function st.finish(rerun)
+        st.initialized = true
+        st.dirty = false
+        st.last_refresh_ms = st.now_ms()
+        st.inflight = false
+        if st.pending then
+            st.pending = false
+            local fn = rerun or on_rerun
+            if fn then
+                fn()
+            else
+                st.dirty = true
+            end
+        end
+    end
+
+    return st
+end
+
 return U

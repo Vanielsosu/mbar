@@ -4,14 +4,17 @@
 
 **Build**
 
-- `make`, `gcc`, `pkgconf`
+- `make`, `gcc`, `pkgconf`, `wayland-scanner` (usually pulled in by the Wayland
+  development package: `wayland` on Arch, `libwayland-dev`/`libwayland-bin` on
+  Debian/Ubuntu, `wayland-devel` on Fedora)
 - development headers for: `wayland`, `cairo`, `pango`, `gdk-pixbuf2`, `xkbcommon`, `dbus`, `lua`
 
 **Runtime**
 
 - `wayland` (client and cursor libraries), `cairo`, `pango`, `gdk-pixbuf2`,
   `xkbcommon`, `dbus`, `lua`
-- optional: `curl` for the weather widget, `librsvg` for SVG icons, `grim` as a
+- optional: `curl` for the weather widget, `librsvg` for SVG icons,
+  `webp-pixbuf-loader` for WebP media/taskbar thumbnails, `grim` as a
   taskbar window-preview fallback (native `ext-image-copy-capture-v1` is used
   when supported), `pw-play` (PipeWire) / `paplay` (PulseAudio) / `aplay`
   (alsa-utils) for notification sound alerts, `pactl` (PulseAudio/PipeWire) for
@@ -35,7 +38,7 @@ makepkg -si
 Or install the release package (`.pkg.tar.zst` from the releases page):
 
 ```sh
-sudo pacman -U mbar-0.10.0-1-x86_64.pkg.tar.zst
+sudo pacman -U mbar-0.10.1-1-x86_64.pkg.tar.zst
 ```
 
 The package installs `/usr/bin/mbar`, `/usr/share/mbar/config.toml`,
@@ -48,7 +51,7 @@ license.
 Install the release package:
 
 ```sh
-sudo apt install ./mbar_0.10.0_amd64.deb
+sudo apt install ./mbar_0.10.1_amd64.deb
 ```
 
 Or build from a checkout (the `debian/` directory is standard Debian
@@ -57,20 +60,20 @@ packaging):
 ```sh
 sudo apt build-dep .
 dpkg-buildpackage -b -uc -us
-sudo apt install ../mbar_0.10.0_amd64.deb
+sudo apt install ../mbar_0.10.1_amd64.deb
 ```
 
 ## Fedora / RHEL / openSUSE
 
 ```sh
-sudo dnf install ./mbar-0.10.0-1.x86_64.rpm
+sudo dnf install ./mbar-0.10.1-1.x86_64.rpm
 ```
 
 Or build from a checkout:
 
 ```sh
 sudo dnf builddep rpm/mbar.spec
-make rpm          # produces mbar-0.10.0-1.x86_64.rpm
+make rpm          # produces mbar-0.10.1-1.x86_64.rpm
 ```
 
 ## Manual build (any distribution)

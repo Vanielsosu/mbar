@@ -19,8 +19,6 @@ License: GPL-3.0-or-later
  version 3 can be found in /usr/share/common-licenses/GPL-3.
 
 Files: protocols/wlr-layer-shell-unstable-v1.xml
- src/wlr-layer-shell-unstable-v1-protocol.c
- src/wlr-layer-shell-unstable-v1-client-protocol.h
 Copyright: 2017 Drew DeVault
 License: MIT
  Permission to use, copy, modify, distribute, and sell this software and its
@@ -34,8 +32,6 @@ License: MIT
  express or implied warranty.
 
 Files: protocols/idle-inhibit-unstable-v1.xml
- src/idle-inhibit-unstable-v1-protocol.c
- src/idle-inhibit-unstable-v1-client-protocol.h
 Copyright: 2015 Samsung Electronics Co., Ltd
 License: MIT
  Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -58,8 +54,6 @@ License: MIT
  SOFTWARE.
 
 Files: protocols/cursor-shape-v1.xml
- src/cursor-shape-v1-protocol.c
- src/cursor-shape-v1-client-protocol.h
 Copyright: 2018 The Chromium Authors
  2023 Simon Ser
 License: MIT
@@ -83,8 +77,6 @@ License: MIT
  SOFTWARE.
 
 Files: protocols/ext-foreign-toplevel-list-v1.xml
- src/ext-foreign-toplevel-list-v1-protocol.c
- src/ext-foreign-toplevel-list-v1-client-protocol.h
 Copyright: 2018 Ilia Bozhinov
  2020 Isaac Freund
  2022 wb9688
@@ -112,8 +104,6 @@ License: HPND
  THIS SOFTWARE.
 
 Files: protocols/ext-image-capture-source-v1.xml
- src/ext-image-capture-source-v1-protocol.c
- src/ext-image-capture-source-v1-client-protocol.h
 Copyright: 2022 Andri Yngvason
  2024 Simon Ser
 License: Expat
@@ -137,8 +127,6 @@ License: Expat
  DEALINGS IN THE SOFTWARE.
 
 Files: protocols/ext-image-copy-capture-v1.xml
- src/ext-image-copy-capture-v1-protocol.c
- src/ext-image-copy-capture-v1-client-protocol.h
 Copyright: 2021-2023 Andri Yngvason
  2024 Simon Ser
 License: Expat

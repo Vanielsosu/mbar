@@ -16,8 +16,9 @@ SHA256SUMS
 *.deb
 *.rpm
 
-# Generated header dependencies (-MMD)
+# Generated header dependencies (-MMD) and wayland-scanner outputs
 *.d
+src/generated/
 tests/core_selftest
 tests/bytebuf_selftest
 *.a

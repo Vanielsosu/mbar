@@ -1,13 +1,13 @@
 /* lua_widget_internal.h — shared state between lua_widget.c (widget,
- * styling, dropdown, module lifecycle, mbar.subscribe/publish) and
+ * styling, module lifecycle, mbar.subscribe/publish), lua_dropdown.c
+ * (declarative card drop-down model, layout, rendering and input), and
  * lua_children.c (panel.exec, panel.watch, panel.exec_async child-process
  * plumbing).
  *
- * Phase 3: the former globals (L, g_widgets, g_nwidgets, g_current) are gone.
  * All host state lives in a single LuaHost owned by lua_widget.c; each widget
  * has a LuaWidgetCtx and every C function exposed to Lua is a closure with
  * the widget's ctx as its upvalue, so module callbacks always know their
- * owning widget without any "current widget" global. */
+ * owning widget without any global "current widget" pointer. */
 #ifndef LUA_WIDGET_INTERNAL_H
 #define LUA_WIDGET_INTERNAL_H
 
@@ -17,12 +17,15 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#include <cairo/cairo.h>
 #include <lua.h>
+#include <pango/pango.h>
 
 #include "config.h"
 #include "core/bytebuf.h"
 #include "core/statebus.h"
 #include "lua_widget.h"
+#include "theme.h"
 
 struct Bar;
 struct Widget;
@@ -38,6 +41,8 @@ struct Widget;
 #define LUA_DD_SLIDER_SM_H  28   /* compact slider row height (no label) */
 #define LUA_DD_ACTION_H     32   /* action_row button strip height */
 #define LUA_DD_BTN_MAX      8    /* max buttons in one action_row */
+#define LUA_BAR_CTRL_MAX    8    /* max inline bar controls per widget */
+#define LUA_SPARK_MAX       64   /* max samples in an inline/dropdown sparkline */
 #define LUA_EXEC_MAX        (64 * 1024) /* panel.exec stdout cap */
 #define LUA_WATCH_MAX       (64 * 1024) /* max partial-line buffer per watch */
 #define LUA_WATCH_RESPAWN_MS 2000 /* respawn delay after the child exits */
@@ -49,6 +54,7 @@ typedef enum {
     LUA_DD_SLIDER,
     LUA_DD_IMAGE,
     LUA_DD_ACTION_ROW,
+    LUA_DD_SPARKLINE,
 } LuaDDItemKind;
 
 typedef struct {
@@ -85,7 +91,7 @@ typedef struct {
     char subtitle[LUA_DROPDOWN_LINE];
     char value_text[64];
     char icon[64];         /* optional icon name / fallback icon */
-    char image_uri[1024];  /* for LUA_DD_IMAGE (path or url) */
+    char *image_uri;       /* heap-allocated for LUA_DD_IMAGE (path/url/data:) */
     char action_label[48]; /* optional right-side button on LUA_DD_SLIDER */
     int image_size;        /* px square for LUA_DD_IMAGE */
     int ref;               /* callback / on_commit ref */
@@ -100,7 +106,13 @@ typedef struct {
     bool warn_above;
     bool action_active;
     bool has_mark;
+    bool markup;           /* opt-in Pango markup for label/subtitle/value_text */
     double value, min_v, max_v, mark_v;
+    double spark_vals[LUA_SPARK_MAX];
+    int spark_n;
+    int spark_h;
+    char spark_color[32];
+    bool spark_has_range;
     LuaDDButton buttons[LUA_DD_BTN_MAX];
     int nbuttons;
     /* computed layout rects in content coords (before scroll offset) */
@@ -179,9 +191,38 @@ struct LuaWidgetData {
     int spacing;        /* gap between icon and text (default 4) */
     char icon[64];      /* cached M.icon() result (icon file name), "" = none */
     char text[256];     /* cached M.text() result */
+    bool markup_opt;    /* [widget.lua.<name>] markup = true */
+    bool use_markup;    /* effective markup flag for current d->text */
+    bool has_progress;
+    double progress_val;
+    int progress_w;
+    char progress_color[32];
+    int spark_n;
+    double spark_vals[LUA_SPARK_MAX];
+    int spark_w;
+    char spark_color[32];
+    bool spark_has_range;
+    double spark_min, spark_max;
     LuaBarControl *controls; /* optional inline clickable bar controls */
     int ncontrols;
     int controls_cap;
+    /* Cached Pango bar measurements (invalidated on text/icon/controls/broken
+     * or bar font change) so measure and draw don't re-shape unchanged text. */
+    bool layout_valid;
+    const PangoFontDescription *layout_font;
+    int cached_icon_w;
+    int cached_text_w;
+    int cached_ctrl_w[LUA_BAR_CTRL_MAX];
+    int cached_total_w;
+    int cached_left_total;
+    int cached_right_total;
+    int cached_right_group;
+    /* Pre-parsed background RGBA keyed by theme_generation() + bg_opacity. */
+    bool bg_rgba_valid;
+    unsigned int bg_theme_gen;
+    int bg_cached_opacity;
+    bool bg_has_fill;
+    Rgba bg_rgba;
     bool broken;        /* module errored: placeholder shown, retry scheduled */
     int fail_count;     /* consecutive failures, drives the retry backoff */
     long long retry_at; /* render_now_ms() when the next reload attempt is due */
@@ -193,6 +234,8 @@ struct LuaWidgetData {
     int dd_w, dd_h;
     int dd_content_h;
     int dd_scroll_y;
+    int dd_stable_h;           /* debounced height to avoid transient shrink blink */
+    long long dd_shrink_since; /* monotonic ms when a smaller height was first seen */
     char dd_title[LUA_DROPDOWN_LINE];
     LuaDDItem *dd_items; /* unified dynamic item vector */
     int dd_nitems;
@@ -241,10 +284,40 @@ static inline LuaWidgetData *lw_ctx_data(lua_State *ls) {
     return ctx ? ctx->data : NULL;
 }
 
+typedef enum {
+    LW_CALL_OK = 0,       /* hook ran cleanly; `nres` values left on stack */
+    LW_CALL_MISSING = 1,  /* hook field absent or not a function; stack clean */
+    LW_CALL_ERR = -1,     /* lua_pcall errored (logged/failed); stack clean */
+} LwCallStatus;
+
 /* Shared helpers defined in lua_widget.c. */
 void lw_log(const LuaWidgetData *d, const char *what, const char *err);
+LwCallStatus lw_call_hook(LuaWidgetData *d, const char *method,
+                          int nargs, bool with_opts, int nres,
+                          bool fail_on_err);
+bool lw_has_hook(const LuaWidgetData *d, const char *method);
+bool lw_invoke_ref(LuaWidgetData *d, int ref, const char *what,
+                   bool fail_on_err);
+bool lw_invoke_slider_ref(LuaWidgetData *d, int ref, double val,
+                          const char *what, bool fail_on_err);
 bool refresh_text(LuaWidgetData *d);
+
+/* Dropdown engine implemented in lua_dropdown.c. */
+void dd_unref_items(LuaWidgetData *d);
+void refresh_dropdown(LuaWidgetData *d);
 void lw_refresh_open_dropdown(LuaWidgetData *d);
+void lw_dd_size(struct Widget *w, int *width, int *height);
+void lw_dd_draw(struct Widget *w, cairo_t *cr, int width, int height);
+bool lw_dd_click(struct Widget *w, uint32_t button, int x, int y);
+void lw_dd_motion(struct Widget *w, int x, int y);
+void lw_dd_release(struct Widget *w, uint32_t button, int x, int y);
+void lw_dd_scroll(struct Widget *w, int axis, int delta);
+bool lw_dd_key(struct Widget *w, uint32_t key, uint32_t state,
+               const char *utf8, uint32_t sym, uint32_t mods);
+bool lw_dd_busy(struct Widget *w);
+void lw_dd_tick(struct Widget *w, long long now_ms);
+int lw_dd_hover_id(struct Widget *w, int x, int y);
+void lw_dd_close(struct Widget *w);
 
 /* panel.* child-process C functions implemented in lua_children.c. They are
  * closures with the owning LuaWidgetCtx as upvalue 1. */

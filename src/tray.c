@@ -13,6 +13,7 @@
 #include <dbus/dbus.h>
 
 #include "core/dbus_glue.h"
+#include "core/vec.h"
 #include "dbusmenu.h"
 #include "icon.h"
 #include "render.h"
@@ -211,13 +212,7 @@ static void add_item(const char *service, const char *path,
         return;
     }
     if (find_item_by_service(service) >= 0) return;
-    if (T.count >= T.cap) {
-        int nc = T.cap ? T.cap * 2 : 16;
-        TrayItem *ni = realloc(T.items, (size_t)nc * sizeof(*ni));
-        if (!ni) return;
-        T.items = ni;
-        T.cap = nc;
-    }
+    if (!VEC_GROW(T.items, T.cap, T.count + 1, 16)) return;
     TrayItem *it = &T.items[T.count++];
     memset(it, 0, sizeof(*it));
     it->id = ++T.next_id;

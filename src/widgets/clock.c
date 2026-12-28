@@ -6,7 +6,10 @@
 #include <string.h>
 #include <time.h>
 
+#include <wayland-client-protocol.h>
+
 #include "render.h"
+#include "wayland.h"
 #include "widget_int.h"
 
 #define CAL_W          304
@@ -253,6 +256,16 @@ static void cl_dd_close(Widget *w) {
     d->hover_btn = CAL_HOVER_NONE;
 }
 
+static void cal_ensure_view(ClockData *d) {
+    if (d->view_y == 0 && d->view_m == 0) {
+        time_t t = (time_t)(render_wall_ms() / 1000);
+        struct tm tm;
+        localtime_r(&t, &tm);
+        d->view_y = tm.tm_year;
+        d->view_m = tm.tm_mon;
+    }
+}
+
 static void cal_prev(ClockData *d) {
     if (--d->view_m < 0) { d->view_m = 11; d->view_y--; }
 }
@@ -364,19 +377,54 @@ static bool cl_dd_click(Widget *w, uint32_t button, int x, int y) {
     int dd_w = bar_dropdown_width(w->bar);
     int hit = cal_hit_btn(d, dd_w, x, y);
     if (hit == CAL_HOVER_PREV || hit == CAL_HOVER_NEXT) {
-        if (d->view_y == 0 && d->view_m == 0) {
-            time_t t = (time_t)(render_wall_ms() / 1000);
-            struct tm tm;
-            localtime_r(&t, &tm);
-            d->view_y = tm.tm_year;
-            d->view_m = tm.tm_mon;
-        }
+        cal_ensure_view(d);
         if (hit == CAL_HOVER_PREV) cal_prev(d);
         else cal_next(d);
         bar_dropdown_redraw(w->bar);
         return true;
     }
     return true;
+}
+
+static bool cl_dd_key(Widget *w, uint32_t key, uint32_t state,
+                      const char *utf8, uint32_t sym, uint32_t mods) {
+    (void)utf8; (void)sym;
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return false;
+    if (key == KEY_ESC) return false;
+    if (mods & (WL_MOD_CTRL | WL_MOD_ALT | WL_MOD_SUPER)) return false;
+    ClockData *d = w->data;
+    if (!d || !d->calendar) return false;
+    if (key == KEY_LEFT || key == KEY_H) {
+        cal_ensure_view(d);
+        cal_prev(d);
+        return true;
+    }
+    if (key == KEY_RIGHT || key == KEY_L) {
+        cal_ensure_view(d);
+        cal_next(d);
+        return true;
+    }
+    if (key == KEY_HOME || key == KEY_T) {
+        time_t t = (time_t)(render_wall_ms() / 1000);
+        struct tm tm;
+        localtime_r(&t, &tm);
+        d->view_y = tm.tm_year;
+        d->view_m = tm.tm_mon;
+        return true;
+    }
+    return false;
+}
+
+static bool cl_tooltip(Widget *w, int x, int y, char *buf, size_t cap,
+                       bool *is_markup) {
+    (void)w; (void)x; (void)y;
+    if (!buf || cap == 0) return false;
+    if (is_markup) *is_markup = false;
+    time_t t = (time_t)(render_wall_ms() / 1000);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    format_time("%A, %d %B %Y\nWeek %V", &tm, buf, cap);
+    return buf[0] != '\0';
 }
 
 static int cl_dd_hover_id(Widget *w, int x, int y) {
@@ -426,8 +474,10 @@ Widget *clock_widget_create(Bar *bar, const Config *cfg) {
         .dropdown_draw = cl_dd_draw,
         .dropdown_click = cl_dd_click,
         .dropdown_motion = cl_dd_motion,
+        .dropdown_key = cl_dd_key,
         .dropdown_hover_id = cl_dd_hover_id,
         .dropdown_close = cl_dd_close,
+        .tooltip = cl_tooltip,
         .destroy = cl_destroy,
     };
     w->ops = &ops;

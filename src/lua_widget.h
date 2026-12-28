@@ -72,4 +72,16 @@ int lua_widget_watch_fd_count(void);
 int lua_widget_watch_fds(struct pollfd *fds, int start, int max);
 void lua_widget_watch_handle(int fd, short revents);
 
+/* Publish a topic and optional string payload to the Lua event bus
+ * (mbar.subscribe() callbacks) and, for built-in topics, to the C StateBus.
+ * Returns the number of Lua subscribers notified. */
+int lua_widget_publish(const char *topic, const char *payload);
+
+/* Hot-reload Lua widget module(s) in-place. When modname is NULL, empty, or
+ * starts with '_' (a shared helper module), clears cached helper/widget
+ * modules from package.loaded and reloads all live Lua widget instances.
+ * Otherwise clears package.loaded[modname] and reloads matching instances.
+ * Returns the number of reloaded widget instances. */
+int lua_widget_reload_module(const char *modname);
+
 #endif

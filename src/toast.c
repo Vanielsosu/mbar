@@ -32,6 +32,10 @@ typedef struct {
     int urgency;
     cairo_surface_t *icon; /* refcounted notification icon surface, or NULL */
     bool icon_round;       /* raw image-data icon: draw clipped to a circle */
+    bool fading_in;
+    bool fading_out;
+    long long anim_start;
+    double anim_alpha;
 } TSlot;
 
 struct Toast {
@@ -41,6 +45,8 @@ struct Toast {
     ToastCfg tcfg;      /* copy of cfg->toast */
     int opacity;        /* resolved whole-toast opacity 0..100 */
     int bg_opacity;     /* resolved toast bg opacity 0..100 or OPACITY_UNSET */
+    bool animations;
+    int animation_ms;
     Wl *wl;
     char output[64]; /* monitor the toasts appear on; "" = compositor default */
     TSlot slots[MAX_TOASTS];
@@ -80,7 +86,8 @@ static void slot_render(Toast *t, TSlot *slot) {
     cairo_set_source_rgba(cr, 0, 0, 0, 0);
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    if (t->opacity <= 0) {
+    double eff_alpha = opacity_to_alpha(t->opacity) * slot->anim_alpha;
+    if (eff_alpha <= 0.001) {
         cairo_destroy(cr);
         cairo_surface_destroy(surf);
         wayland_surface_commit(slot->surface, buf);
@@ -96,7 +103,7 @@ static void slot_render(Toast *t, TSlot *slot) {
         pango_cairo_update_layout(cr, t->layout);
     }
     PangoLayout *layout = t->layout;
-    bool use_group = t->opacity < 100;
+    bool use_group = eff_alpha < 0.999;
     if (use_group) cairo_push_group(cr);
 
     double bgr = 0.11, bgg = 0.09, bgb = 0.07, bga = 0.96;
@@ -151,7 +158,7 @@ static void slot_render(Toast *t, TSlot *slot) {
 
     if (use_group) {
         cairo_pop_group_to_source(cr);
-        cairo_paint_with_alpha(cr, opacity_to_alpha(t->opacity));
+        cairo_paint_with_alpha(cr, eff_alpha);
     }
 
     cairo_destroy(cr);
@@ -203,11 +210,14 @@ Toast *toast_init(const Config *cfg, Wl *wl) {
     t->tcfg = cfg->toast;
     t->opacity = config_toast_opacity(cfg);
     t->bg_opacity = config_toast_bg_opacity(cfg);
+    t->animations = cfg->animations;
+    t->animation_ms = cfg->animation_ms >= 50 ? cfg->animation_ms : 150;
     t->wl = wl;
     for (int i = 0; i < MAX_TOASTS; i++) {
         t->slots[i].height = TOAST_H;
         t->slots[i].id = -1;
         t->slots[i].order = -1;
+        t->slots[i].anim_alpha = 1.0;
     }
     return t;
 }
@@ -223,6 +233,8 @@ void toast_reload(Toast *t, const Config *cfg) {
     t->tcfg = cfg->toast;
     t->opacity = config_toast_opacity(cfg);
     t->bg_opacity = config_toast_bg_opacity(cfg);
+    t->animations = cfg->animations;
+    t->animation_ms = cfg->animation_ms >= 50 ? cfg->animation_ms : 150;
     bool font_changed = strcmp(oldfont, t->font) != 0;
     if (font_changed || !t->font_desc)
         toast_update_font(t);
@@ -258,6 +270,10 @@ static void slot_destroy(Toast *t, TSlot *slot) {
     slot->configured = false;
     slot->drawn = false;
     slot->order = -1;
+    slot->fading_in = false;
+    slot->fading_out = false;
+    slot->anim_start = 0;
+    slot->anim_alpha = 1.0;
 }
 
 void toast_destroy(Toast *t) {
@@ -293,6 +309,10 @@ static void slot_create(Toast *t, TSlot *slot, const Notification *nt, int order
     slot->height = TOAST_H;
     slot->configured = false;
     slot->drawn = false;
+    slot->fading_in = t->animations;
+    slot->fading_out = false;
+    slot->anim_start = 0;
+    slot->anim_alpha = t->animations ? 0.0 : 1.0;
     snprintf(slot->app, sizeof(slot->app), "%s", nt->app_name);
     snprintf(slot->summary, sizeof(slot->summary), "%s", nt->summary);
     snprintf(slot->body, sizeof(slot->body), "%s", nt->body);
@@ -352,7 +372,6 @@ void toast_set_output(Toast *t, const char *output) {
 }
 
 void toast_sync(Toast *t, long long now_ms) {
-    (void)now_ms;
     if (!t) return;
     if (!t->tcfg.enabled) {
         for (int i = 0; i < MAX_TOASTS; i++)
@@ -372,14 +391,25 @@ void toast_sync(Toast *t, long long now_ms) {
     int np = notify_popup_list(n, pop, maxv);
     if (np > maxv) np = maxv;
 
-    /* Drop toasts whose notifications are gone or no longer popped. */
+    int dur = t->animation_ms >= 50 ? t->animation_ms : 150;
+
+    /* Drop or fade out toasts whose notifications are gone or no longer popped. */
     for (int i = 0; i < MAX_TOASTS; i++) {
         TSlot *slot = &t->slots[i];
         if (!slot->surface) continue;
         bool keep = false;
         for (int k = 0; k < np; k++)
             if (pop[k]->id == slot->id) keep = true;
-        if (!keep) slot_destroy(t, slot);
+        if (!keep) {
+            if (!t->animations || !slot->configured) {
+                slot_destroy(t, slot);
+            } else if (!slot->fading_out) {
+                slot->fading_out = true;
+                slot->fading_in = false;
+                slot->anim_start = now_ms;
+                slot->drawn = false;
+            }
+        }
     }
     /* Create / update the visible set, newest popup closest to the top. */
     for (int k = 0; k < np; k++) {
@@ -389,6 +419,11 @@ void toast_sync(Toast *t, long long now_ms) {
             if (!slot) break;
             slot_create(t, slot, pop[k], k);
             if (!slot->surface) continue;
+        } else if (slot->fading_out) {
+            slot->fading_out = false;
+            slot->fading_in = t->animations;
+            slot->anim_start = now_ms;
+            slot->drawn = false;
         }
         slot->order = k;
         size_t plen = strlen(t->tcfg.position);
@@ -403,6 +438,30 @@ void toast_sync(Toast *t, long long now_ms) {
         int margin_y = t->tcfg.margin + k * (TOAST_H + TOAST_GAP);
         wayland_surface_set_margin(slot->surface, margin_x, margin_y);
     }
+    /* Advance fade-in / fade-out animations. */
+    for (int i = 0; i < MAX_TOASTS; i++) {
+        TSlot *slot = &t->slots[i];
+        if (!slot->surface) continue;
+        if (slot->fading_in && slot->configured) {
+            if (slot->anim_start == 0) slot->anim_start = now_ms;
+            double p = (double)(now_ms - slot->anim_start) / (double)dur;
+            if (p >= 1.0) {
+                slot->anim_alpha = 1.0;
+                slot->fading_in = false;
+            } else {
+                slot->anim_alpha = anim_ease_out(p);
+            }
+            slot->drawn = false;
+        } else if (slot->fading_out) {
+            double p = (double)(now_ms - slot->anim_start) / (double)dur;
+            if (p >= 1.0) {
+                slot_destroy(t, slot);
+                continue;
+            }
+            slot->anim_alpha = 1.0 - anim_ease_out(p);
+            slot->drawn = false;
+        }
+    }
     for (int i = 0; i < MAX_TOASTS; i++) {
         TSlot *slot = &t->slots[i];
         if (slot->surface && slot->configured && !slot->drawn)
@@ -411,6 +470,11 @@ void toast_sync(Toast *t, long long now_ms) {
 }
 
 long long toast_next_deadline(Toast *t) {
-    (void)t;
+    if (!t) return 0;
+    for (int i = 0; i < MAX_TOASTS; i++) {
+        TSlot *slot = &t->slots[i];
+        if (slot->surface && (slot->fading_in || slot->fading_out))
+            return render_now_ms() + 16;
+    }
     return 0; /* popup expiry is handled by notify_tick() */
 }

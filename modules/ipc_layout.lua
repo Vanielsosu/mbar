@@ -32,11 +32,6 @@ local DEFAULT_LAYOUTS = {
 local current = nil          -- displayed/active layout name
 local river_layout = nil     -- generator name reported by river-bedload (e.g. "rivertile")
 local river_location = nil   -- last main-location sent to rivertile (cannot be queried)
-local dirty = true
-local bstate = {}
-local watching_cmd = nil
-local inflight = false
-local pending = false
 
 local function layouts_for(backend, opts)
     local fb = DEFAULT_LAYOUTS[backend] or { "dwindle", "master" }
@@ -79,35 +74,26 @@ local function apply_output(backend, out, opts)
     end
 end
 
-local function refresh(opts)
-    local backend = I.resolve_backend(panel, opts, bstate)
-    if backend == "niri" then
-        dirty = false
-        current = (opts and opts.label and opts.label ~= "") and opts.label or "scroll"
-        return backend
-    end
-    local cmd = refresh_cmd(backend)
-    if not cmd then
-        dirty = false
-        current = nil
-        return backend
-    end
-    if inflight then
-        pending = true
-        return backend
-    end
-    dirty = false
-    inflight = true
-    U.exec_async(panel, cmd, function(out)
-        inflight = false
-        apply_output(backend, out, opts)
-        if pending then
-            pending = false
-            dirty = true
+local poller = I.make_poller(function() return panel end, {
+    kind = "layout",
+    refresh_cmd = refresh_cmd,
+    on_output = apply_output,
+    on_no_cmd = function(backend, opts)
+        if backend == "niri" then
+            current = (opts and opts.label and opts.label ~= "") and opts.label or "scroll"
+        else
+            current = nil
         end
-    end)
-    return backend
-end
+    end,
+    watch_skip = function(backend) return backend == "niri" end,
+    on_watch_line = function(backend, line, _opts, p)
+        if I.is_hypr(backend) then
+            if line:match("^configreloaded>>") then p.mark_dirty() end
+        else
+            p.mark_dirty()
+        end
+    end,
+})
 
 local function active_choice(backend)
     if backend == "river" then return river_location end
@@ -134,16 +120,16 @@ local function set_layout(backend, name)
         else
             current = name
         end
-        dirty = true
+        poller.mark_dirty()
     end)
 end
 
 local function cycle(opts, step)
-    local backend = I.resolve_backend(panel, opts, bstate)
+    local backend = poller.backend(opts)
     if backend == "niri" then
         local cmd = (step > 0) and "niri msg action switch-preset-column-width"
                                or  "niri msg action switch-preset-column-width-back"
-        U.exec_async(panel, cmd, function() dirty = true end)
+        U.exec_async(panel, cmd, function() poller.mark_dirty() end)
         return
     end
     if not backend then return end
@@ -158,30 +144,12 @@ local function cycle(opts, step)
     set_layout(backend, list[next_idx])
 end
 
-local function ensure_watch(backend)
-    if not (panel and panel.watch) then return end
-    if backend == "niri" then return end
-    local wcmd = I.watch_cmd(backend, "layout")
-    if not wcmd or wcmd == watching_cmd then return end
-    watching_cmd = wcmd
-    if I.is_hypr(backend) then
-        panel.watch(wcmd, function(line)
-            if line:match("^configreloaded>>") then dirty = true end
-        end)
-    else
-        panel.watch(wcmd, function(_line)
-            dirty = true
-        end)
-    end
-end
-
 function M.init(opts)
-    local backend = refresh(opts)
-    ensure_watch(backend)
+    poller.init(opts)
 end
 
 function M.text(opts)
-    if dirty then refresh(opts) end
+    poller.refresh_if_dirty(opts)
     if opts and U.opt_bool(opts.icon_only, false) then return "" end
     return current or "?"
 end
@@ -194,7 +162,7 @@ function M.icon(opts)
     return (key and LAYOUT_ICONS[key]) or "layout"
 end
 
-function M.tick_ms() return 5000 end
+function M.tick_ms() return 30000 end
 
 function M.click(button, _x, _y, opts)
     if button == panel.BTN_LEFT then
@@ -209,7 +177,7 @@ function M.scroll(delta, opts)
 end
 
 function M.dropdown(opts)
-    local backend = refresh(opts)
+    local backend = poller.refresh(opts)
     if backend == "niri" then
         return {
             width = 210,

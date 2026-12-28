@@ -328,6 +328,9 @@ void bar_redraw(Bar *bar);
 bool bar_configured(Bar *bar);
 int bar_width(Bar *bar);
 int bar_height(Bar *bar);
+const char *bar_output_name(const Bar *bar);
+bool bar_is_hidden(const Bar *bar);
+void bar_set_hidden(Bar *bar, bool hidden);
 int bar_dd_opacity(Bar *bar, const Widget *owner);
 int bar_dd_bg_opacity(Bar *bar, const Widget *owner);
 
@@ -362,6 +365,8 @@ struct Widget **bar_widgets(Bar *bar, int *count);
 /* Drop-down support: open/close the bar's popup surface for a widget. */
 void bar_dropdown_toggle(Bar *bar, Widget *owner);
 void bar_dropdown_open_at(Bar *bar, Widget *owner, int anchor_x);
+/* Like bar_dropdown_open_at(), for hover previews (does not steal keyboard focus). */
+void bar_dropdown_open_hover_at(Bar *bar, Widget *owner, int anchor_x);
 void bar_dropdown_resize(Bar *bar, int w, int h);
 void bar_dropdown_refresh_size(Bar *bar);
 void bar_dropdown_close(Bar *bar);

@@ -8,6 +8,7 @@
 #include <strings.h>
 
 #include "core/statebus.h"
+#include "core/vec.h"
 #include "capture.h"
 #include "capture_cache.h"
 #include "icon.h"
@@ -168,15 +169,7 @@ static int tb_find_client_idx(const BarState *st, int id) {
 }
 
 static bool tb_order_append(TaskbarData *d, int id) {
-    if (d->order_count >= d->order_cap) {
-        int ncap = d->order_cap ? d->order_cap * 2 : 8;
-        int *no = realloc(d->order_ids, (size_t)ncap * sizeof(*no));
-        if (!no) return false;
-        d->order_ids = no;
-        d->order_cap = ncap;
-    }
-    d->order_ids[d->order_count++] = id;
-    return true;
+    return VEC_PUSH(d->order_ids, d->order_count, d->order_cap, 8, id);
 }
 
 static void tb_reconcile_cache(TaskbarData *d, const BarState *st) {
@@ -365,15 +358,9 @@ static void tb_ensure_layout(Widget *w) {
         const IpcClient *c = &st->clients[ci];
         if (!client_matches(d, bar, c)) continue;
 
-        if (d->nbuttons >= d->buttons_cap) {
-            int ncap = d->buttons_cap ? d->buttons_cap * 2 : 8;
-            TbButton *nb = realloc(d->buttons, (size_t)ncap * sizeof(*nb));
-            if (!nb) {
-                oom = true;
-                break;
-            }
-            d->buttons = nb;
-            d->buttons_cap = ncap;
+        if (!VEC_GROW(d->buttons, d->buttons_cap, d->nbuttons + 1, 8)) {
+            oom = true;
+            break;
         }
 
         TbButton *b = &d->buttons[d->nbuttons];
@@ -700,7 +687,7 @@ static void tb_on_capture_done(cairo_surface_t *img, void *ud) {
 /* Close any currently open drop-down and open the preview for `client_id`
  * anchored beneath its button. Uses the stale-while-revalidate LRU cache for
  * instant display and refreshes asynchronously when missing, resized, or stale. */
-static void tb_open_preview(Widget *w, int client_id) {
+static void tb_open_preview(Widget *w, int client_id, bool hover) {
     TaskbarData *d = w->data;
     Bar *bar = w->bar;
     const IpcClient *c = find_client(bar, client_id);
@@ -753,7 +740,10 @@ static void tb_open_preview(Widget *w, int client_id) {
         }
     }
 
-    bar_dropdown_open_at(bar, w, anchor_x);
+    if (hover)
+        bar_dropdown_open_hover_at(bar, w, anchor_x);
+    else
+        bar_dropdown_open_at(bar, w, anchor_x);
     if (!bar_dropdown_is_open(bar) || bar_dropdown_owner(bar) != w) {
         dd_clear_preview(d);
         d->dd_client_id = 0;
@@ -1148,7 +1138,7 @@ static bool tb_click(Widget *w, uint32_t button, int x, int y) {
         bar_dropdown_close(bar);
         return true;
     }
-    tb_open_preview(w, c->id);
+    tb_open_preview(w, c->id, false);
     return true;
 }
 
@@ -1193,7 +1183,7 @@ static void tb_update_hover_preview_idx(Widget *w, int idx) {
         d->hover_client_id = 0;
         d->hover_at = 0;
         w->next_tick = 0;
-        tb_open_preview(w, c->id);
+        tb_open_preview(w, c->id, true);
         return;
     }
 
@@ -1203,7 +1193,7 @@ static void tb_update_hover_preview_idx(Widget *w, int idx) {
         d->hover_client_id = 0;
         d->hover_at = 0;
         w->next_tick = 0;
-        tb_open_preview(w, c->id);
+        tb_open_preview(w, c->id, true);
         return;
     }
     d->hover_client_id = c->id;
@@ -1263,7 +1253,31 @@ static void tb_tick(Widget *w, long long now_ms) {
     if (bar_dropdown_is_open(w->bar) && bar_dropdown_owner(w->bar) == w &&
         d->dd_client_id == id)
         return;
-    tb_open_preview(w, id);
+    tb_open_preview(w, id, true);
+}
+
+static bool tb_tooltip(Widget *w, int x, int y, char *buf, size_t cap,
+                       bool *is_markup) {
+    if (!buf || cap == 0) return false;
+    if (is_markup) *is_markup = false;
+    TaskbarData *d = w ? w->data : NULL;
+    if (!d || d->dragging) return false;
+    tb_ensure_layout(w);
+    int idx = button_index_at_cached(d, w, x, y);
+    const IpcClient *c = button_client(d, w->bar, idx);
+    if (!c) return false;
+    const char *title = c->title;
+    const char *appid = c->appid;
+    if (title[0] && appid[0] && strcmp(title, appid) != 0) {
+        snprintf(buf, cap, "%s\n%s", title, appid);
+    } else if (title[0]) {
+        snprintf(buf, cap, "%s", title);
+    } else if (appid[0]) {
+        snprintf(buf, cap, "%s", appid);
+    } else {
+        return false;
+    }
+    return buf[0] != '\0';
 }
 
 static void tb_dropdown_close(Widget *w) {
@@ -1380,6 +1394,7 @@ Widget *taskbar_widget_create(Bar *bar, const Config *cfg) {
         .hover_enter = tb_hover_enter,
         .motion = tb_motion,
         .hover_leave = tb_hover_leave,
+        .tooltip = tb_tooltip,
         .tick = tb_tick,
         .destroy = tb_destroy,
         .multi_item_dropdown = true,

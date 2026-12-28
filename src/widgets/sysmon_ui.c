@@ -1,13 +1,5 @@
-/* sysmon.c — CPU/GPU/RAM/VRAM load monitor with a two-tab grouped-card
- * Hardware Overview & Task Manager drop-down.
- *
- * Raw hardware collection (/proc/stat, /proc/meminfo, cpufreq/cpuinfo, DRM GPU
- * sysfs, hwmon) is owned by a process-wide SysmonStore singleton so
- * multi-monitor bars sample each source at most once per second. Per-process
- * /proc/<pid> scanning is strictly lazy: it runs only inside a widget instance
- * while its drop-down is open on the Task Manager tab, and all process tables
- * are freed immediately when switching back to Overview, closing, or
- * destroying the widget. */
+/* sysmon_ui.c — sysmon bar widget and two-tab grouped-card Hardware Overview
+ * & Task Manager drop-down UI. Raw hardware sampling lives in sysmon_store.c. */
 
 #include <ctype.h>
 #include <dirent.h>
@@ -18,16 +10,14 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+
 #include <wayland-client-protocol.h>
 
+#include "core/vec.h"
 #include "render.h"
+#include "sysmon_internal.h"
 #include "wayland.h"
 #include "widget_int.h"
-
-#define MAX_CPU 256
-#define MAX_GPUS 8
-#define SYSMON_MAX_TEMPS 8
-#define SYSMON_MIN_INTERVAL_MS 900
 
 #define SM_MIN_WIDTH 460
 #define SM_MAX_WIDTH 780
@@ -69,98 +59,6 @@ enum {
     SM_HOVER_KILL_BASE = 100000,
 };
 
-typedef enum {
-    GPU_VENDOR_UNKNOWN = 0,
-    GPU_VENDOR_AMD,
-    GPU_VENDOR_INTEL,
-} GpuVendor;
-
-typedef struct {
-    int card_num;
-    GpuVendor vendor;
-    char driver[24];
-    char hwmon_name[64];
-
-    char busy_path[256];
-    char idle_path[256];
-    unsigned long long prev_idle_ms;
-    long long prev_idle_at_ms;
-    bool has_busy;
-    int busy_pct;
-
-    char vram_used_path[256];
-    char vram_total_path[256];
-    bool has_vram;
-    unsigned long long vram_used;
-    unsigned long long vram_total;
-
-    char freq_path[256];
-    char freq_max_path[256];
-    bool has_freq;
-    int freq_mhz;
-    int freq_max_mhz;
-
-    char temp_path[384];
-    bool has_temp;
-    int temp_c;
-} GpuCard;
-
-typedef struct {
-    char path[384];
-    char label[48];
-} TempSensor;
-
-typedef struct {
-    int refcount;
-
-    unsigned long long prev_total, prev_idle;
-    unsigned long long prev_core_total[MAX_CPU], prev_core_idle[MAX_CPU];
-    int core_id[MAX_CPU];
-    int core_pct[MAX_CPU];
-    int ncpu;
-    int cpu_pct;
-
-    bool has_cpu_freq;
-    int cpu_freq_avg_mhz;
-    int cpu_freq_max_mhz;
-    bool freq_sampled;
-    long long last_freq_ms;
-
-    unsigned long long ram_total_kb;
-    unsigned long long ram_used_kb;
-    int ram_pct;
-    bool sampled_once;
-    long long last_sample_ms;
-
-    /* Primary GPU metrics copied strictly from gpus[primary_gpu] (never mixed). */
-    int gpu_pct;
-    bool has_gpu;
-    unsigned long long vram_used, vram_total;
-    int primary_gpu;
-    GpuCard gpus[MAX_GPUS];
-    int ngpus;
-    bool gpu_probed;
-    bool gpu_sampled;
-    long long last_gpu_ms;
-    bool vram_sampled;
-    long long last_vram_ms;
-
-    int temp_c;
-    bool has_temp;
-    bool has_cpu_temp;
-    int cpu_temp_c;
-    char cpu_temp_path[384];
-    char temps[SYSMON_MAX_TEMPS][64];
-    int ntemps;
-    bool hwmon_probed;
-    TempSensor sensors[SYSMON_MAX_TEMPS];
-    int nsensors;
-    bool hwmon_sampled;
-    long long last_hwmon_ms;
-} SysmonStore;
-
-/* Process-wide shared metrics store; zeroed cleanly when refcount drops to 0. */
-static SysmonStore g_sysmon;
 
 typedef struct {
     pid_t pid;
@@ -183,8 +81,15 @@ typedef struct {
     int pid_offset;
 } ProcRow;
 
+enum {
+    SM_STYLE_TEXT = 0,
+    SM_STYLE_BARS = 1,
+    SM_STYLE_SPARKLINE = 2,
+};
+
 typedef struct {
     bool show_cpu, show_ram, show_gpu, show_vram, show_temp;
+    int style; /* SM_STYLE_TEXT | SM_STYLE_BARS | SM_STYLE_SPARKLINE */
     int padding;
     int radius;
     int dd_columns;
@@ -229,50 +134,10 @@ typedef struct {
     char confirm_comm[64];
 } SysmonData;
 
+
 /* ------------------------------------------------------------------ */
-/* Shared file / formatting helpers                                   */
+/* UI formatting & geometry helpers                                   */
 /* ------------------------------------------------------------------ */
-
-static bool read_int_file(const char *path, int *out) {
-    FILE *f = fopen(path, "r");
-    if (!f) return false;
-    bool ok = fscanf(f, "%d", out) == 1;
-    fclose(f);
-    return ok;
-}
-
-static bool read_ull_file(const char *path, unsigned long long *out) {
-    FILE *f = fopen(path, "r");
-    if (!f) return false;
-    bool ok = fscanf(f, "%llu", out) == 1;
-    fclose(f);
-    return ok;
-}
-
-static bool read_hex_file(const char *path, unsigned int *out) {
-    FILE *f = fopen(path, "r");
-    if (!f) return false;
-    bool ok = fscanf(f, "%x", out) == 1;
-    fclose(f);
-    return ok;
-}
-
-static bool read_line_trimmed(const char *path, char *buf, size_t cap) {
-    if (!cap) return false;
-    buf[0] = '\0';
-    FILE *f = fopen(path, "r");
-    if (!f) return false;
-    bool ok = fgets(buf, (int)cap, f) != NULL;
-    fclose(f);
-    if (!ok) {
-        buf[0] = '\0';
-        return false;
-    }
-    size_t len = strlen(buf);
-    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
-        buf[--len] = '\0';
-    return len > 0;
-}
 
 static void fmt_bytes_pair(char *out, size_t cap,
                            unsigned long long used,
@@ -319,739 +184,6 @@ static bool point_in_rect(int px, int py, int x, int y, int w, int h) {
     return px >= x && px < x + w && py >= y && py < y + h;
 }
 
-/* ------------------------------------------------------------------ */
-/* CPU & memory sampling                                              */
-/* ------------------------------------------------------------------ */
-
-static bool parse_cpu_stat_line(const char *line, unsigned long long *total,
-                                unsigned long long *idle) {
-    unsigned long long v[8] = {0};
-    int n = sscanf(line, "%*s %llu %llu %llu %llu %llu %llu %llu %llu",
-                   &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
-    if (n < 4) return false;
-    *idle = v[3] + (n > 4 ? v[4] : 0);
-    unsigned long long sum = 0;
-    for (int i = 0; i < 8 && i < n; i++) sum += v[i];
-    *total = sum;
-    return true;
-}
-
-static bool read_total_cpu_jiffies(unsigned long long *out_total) {
-    FILE *f = fopen("/proc/stat", "r");
-    if (!f) return false;
-    char line[512];
-    bool ok = false;
-    if (fgets(line, sizeof(line), f) && strncmp(line, "cpu ", 4) == 0) {
-        unsigned long long idle = 0;
-        ok = parse_cpu_stat_line(line, out_total, &idle);
-    }
-    fclose(f);
-    return ok;
-}
-
-static void read_cpu(SysmonStore *s) {
-    FILE *f = fopen("/proc/stat", "r");
-    if (!f) return;
-    char line[512];
-    int core = 0;
-    while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "cpu", 3) != 0) break;
-        unsigned long long total = 0, idle = 0;
-        if (!parse_cpu_stat_line(line, &total, &idle)) continue;
-        if (line[3] == ' ') {
-            if (s->prev_total && total >= s->prev_total && idle >= s->prev_idle) {
-                unsigned long long dt = total - s->prev_total;
-                unsigned long long di = idle - s->prev_idle;
-                if (dt && di <= dt) {
-                    int pct = (int)((dt - di) * 100 / dt);
-                    s->cpu_pct = pct > 100 ? 100 : pct;
-                }
-            }
-            s->prev_total = total;
-            s->prev_idle = idle;
-        } else if (isdigit((unsigned char)line[3])) {
-            char *end = NULL;
-            long idx = strtol(line + 3, &end, 10);
-            if (end == line + 3 || (*end != ' ' && *end != '\t') ||
-                idx < 0 || idx >= MAX_CPU)
-                continue;
-            int pct = 0;
-            if (s->prev_core_total[idx] &&
-                total >= s->prev_core_total[idx] &&
-                idle >= s->prev_core_idle[idx]) {
-                unsigned long long dt = total - s->prev_core_total[idx];
-                unsigned long long di = idle - s->prev_core_idle[idx];
-                if (dt && di <= dt) {
-                    pct = (int)((dt - di) * 100 / dt);
-                    if (pct > 100) pct = 100;
-                }
-            }
-            s->prev_core_total[idx] = total;
-            s->prev_core_idle[idx] = idle;
-            if (core < MAX_CPU) {
-                s->core_id[core] = (int)idx;
-                s->core_pct[core] = pct;
-                core++;
-            }
-        }
-    }
-    s->ncpu = core;
-    fclose(f);
-}
-
-static void read_cpu_freq(SysmonStore *s) {
-    unsigned long long sum_mhz = 0;
-    int max_mhz = 0;
-    int count = 0;
-
-    for (int i = 0; i < s->ncpu; i++) {
-        char path[128];
-        int khz = 0;
-        snprintf(path, sizeof(path),
-                 "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq",
-                 s->core_id[i]);
-        if (read_int_file(path, &khz) && khz > 0) {
-            int mhz = (khz + 500) / 1000;
-            sum_mhz += (unsigned long long)mhz;
-            if (mhz > max_mhz) max_mhz = mhz;
-            count++;
-        }
-    }
-
-    if (count == 0) {
-        FILE *f = fopen("/proc/cpuinfo", "r");
-        if (f) {
-            char line[256];
-            while (fgets(line, sizeof(line), f)) {
-                if (strncmp(line, "cpu MHz", 7) != 0) continue;
-                const char *colon = strchr(line, ':');
-                if (!colon) continue;
-                double mhz_d = 0.0;
-                if (sscanf(colon + 1, "%lf", &mhz_d) == 1 && mhz_d > 0.0) {
-                    int mhz = (int)(mhz_d + 0.5);
-                    sum_mhz += (unsigned long long)mhz;
-                    if (mhz > max_mhz) max_mhz = mhz;
-                    count++;
-                }
-            }
-            fclose(f);
-        }
-    }
-
-    if (count > 0) {
-        s->has_cpu_freq = true;
-        s->cpu_freq_avg_mhz = (int)(sum_mhz / (unsigned long long)count);
-        s->cpu_freq_max_mhz = max_mhz;
-    } else {
-        s->has_cpu_freq = false;
-        s->cpu_freq_avg_mhz = 0;
-        s->cpu_freq_max_mhz = 0;
-    }
-}
-
-static void read_mem(SysmonStore *s) {
-    FILE *f = fopen("/proc/meminfo", "r");
-    if (!f) return;
-    char key[64];
-    unsigned long val;
-    unsigned long long total = 0, avail = 0;
-    bool have_total = false, have_avail = false;
-    while (fscanf(f, "%63s %lu", key, &val) == 2) {
-        if (!strcmp(key, "MemTotal:")) {
-            total = val;
-            have_total = true;
-        } else if (!strcmp(key, "MemAvailable:")) {
-            avail = val;
-            have_avail = true;
-        }
-        int c;
-        while ((c = fgetc(f)) != '\n' && c != EOF) {}
-        if (have_total && have_avail) break;
-    }
-    fclose(f);
-    if (have_total && total > 0) {
-        if (avail > total) avail = total;
-        s->ram_total_kb = total;
-        s->ram_used_kb = total - avail;
-        s->ram_pct = (int)(s->ram_used_kb * 100 / total);
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* DRM GPU discovery & sampling (AMD & Intel only)                    */
-/* ------------------------------------------------------------------ */
-
-/* Only AMD (amdgpu) and Intel (i915/xe) DRM cards are probed: both expose
- * standard open sysfs telemetry without linking proprietary vendor libraries
- * or spawning helper binaries like nvidia-smi on every tick. */
-
-static bool parse_drm_card_name(const char *name, int *out_idx) {
-    if (strncmp(name, "card", 4) != 0 || !name[4]) return false;
-    const char *p = name + 4;
-    int val = 0;
-    while (*p) {
-        if (!isdigit((unsigned char)*p)) return false;
-        if (val > 999) return false;
-        val = val * 10 + (*p - '0');
-        p++;
-    }
-    *out_idx = val;
-    return true;
-}
-
-static int cmp_gpu_card(const void *a, const void *b) {
-    const GpuCard *ga = a;
-    const GpuCard *gb = b;
-    return (ga->card_num > gb->card_num) - (ga->card_num < gb->card_num);
-}
-
-static void probe_gpu_hwmon(GpuCard *g) {
-    char hdir_path[256];
-    snprintf(hdir_path, sizeof(hdir_path),
-             "/sys/class/drm/card%d/device/hwmon", g->card_num);
-    DIR *dir = opendir(hdir_path);
-    if (!dir) return;
-    struct dirent *de;
-    while ((de = readdir(dir))) {
-        if (de->d_name[0] == '.') continue;
-        if (strncmp(de->d_name, "hwmon", 5) != 0) continue;
-        snprintf(g->hwmon_name, sizeof(g->hwmon_name), "%.63s", de->d_name);
-
-        char first_path[384] = "";
-        int first_c = 0;
-        for (int i = 1; i <= 8; i++) {
-            char tp[384];
-            int wr = snprintf(tp, sizeof(tp), "%s/%.64s/temp%d_input",
-                              hdir_path, de->d_name, i);
-            if (wr < 0 || (size_t)wr >= sizeof(tp)) continue;
-            int milli = 0;
-            if (!read_int_file(tp, &milli)) continue;
-            int c = milli / 1000;
-            if (c <= 0 || c >= 150) continue;
-
-            if (!first_path[0]) {
-                snprintf(first_path, sizeof(first_path), "%s", tp);
-                first_c = c;
-            }
-            char lp[384], label[64];
-            wr = snprintf(lp, sizeof(lp), "%s/%.64s/temp%d_label",
-                          hdir_path, de->d_name, i);
-            if (wr < 0 || (size_t)wr >= sizeof(lp)) continue;
-            if (read_line_trimmed(lp, label, sizeof(label)) &&
-                strcasestr(label, "edge") != NULL) {
-                snprintf(g->temp_path, sizeof(g->temp_path), "%s", tp);
-                g->temp_c = c;
-                g->has_temp = true;
-                break;
-            }
-        }
-        if (!g->has_temp && first_path[0]) {
-            snprintf(g->temp_path, sizeof(g->temp_path), "%s", first_path);
-            g->temp_c = first_c;
-            g->has_temp = true;
-        }
-        break;
-    }
-    closedir(dir);
-}
-
-static void update_primary_gpu(SysmonStore *s) {
-    int best = -1;
-    for (int i = 0; i < s->ngpus; i++) {
-        const GpuCard *g = &s->gpus[i];
-        bool has_util = g->busy_path[0] || g->idle_path[0];
-        bool has_mem = g->vram_used_path[0] && g->vram_total > 0;
-        if (has_util && has_mem) {
-            best = i;
-            break;
-        }
-    }
-    if (best < 0) {
-        for (int i = 0; i < s->ngpus; i++) {
-            const GpuCard *g = &s->gpus[i];
-            if (g->busy_path[0] || g->idle_path[0]) {
-                best = i;
-                break;
-            }
-        }
-    }
-    if (best < 0) {
-        for (int i = 0; i < s->ngpus; i++) {
-            const GpuCard *g = &s->gpus[i];
-            if (g->vram_used_path[0] && g->vram_total > 0) {
-                best = i;
-                break;
-            }
-        }
-    }
-    if (best < 0 && s->ngpus > 0) best = 0;
-    s->primary_gpu = best;
-}
-
-static void sync_primary_gpu(SysmonStore *s) {
-    s->has_gpu = false;
-    s->gpu_pct = 0;
-    s->vram_used = 0;
-    s->vram_total = 0;
-    if (s->primary_gpu < 0 || s->primary_gpu >= s->ngpus) return;
-    const GpuCard *g = &s->gpus[s->primary_gpu];
-    if (g->has_busy) {
-        s->has_gpu = true;
-        s->gpu_pct = g->busy_pct;
-    }
-    if (g->has_vram && g->vram_total > 0) {
-        s->vram_used = g->vram_used;
-        s->vram_total = g->vram_total;
-    }
-}
-
-static void probe_drm_gpu(SysmonStore *s, long long now_ms) {
-    s->gpu_probed = true;
-    s->ngpus = 0;
-    s->primary_gpu = -1;
-    memset(s->gpus, 0, sizeof(s->gpus));
-
-    DIR *dir = opendir("/sys/class/drm");
-    if (!dir) {
-        sync_primary_gpu(s);
-        return;
-    }
-    struct dirent *de;
-    while ((de = readdir(dir)) && s->ngpus < MAX_GPUS) {
-        int card_num = -1;
-        if (!parse_drm_card_name(de->d_name, &card_num)) continue;
-
-        char vpath[256], lpath[256], linkbuf[256];
-        unsigned int vendor_id = 0;
-        snprintf(vpath, sizeof(vpath),
-                 "/sys/class/drm/card%d/device/vendor", card_num);
-        (void)read_hex_file(vpath, &vendor_id);
-
-        char drv[24] = "";
-        snprintf(lpath, sizeof(lpath),
-                 "/sys/class/drm/card%d/device/driver", card_num);
-        ssize_t n = readlink(lpath, linkbuf, sizeof(linkbuf) - 1);
-        if (n > 0) {
-            linkbuf[n] = '\0';
-            const char *slash = strrchr(linkbuf, '/');
-            snprintf(drv, sizeof(drv), "%.23s", slash ? slash + 1 : linkbuf);
-        }
-
-        GpuVendor vendor = GPU_VENDOR_UNKNOWN;
-        if (vendor_id == 0x1002 || strcmp(drv, "amdgpu") == 0)
-            vendor = GPU_VENDOR_AMD;
-        else if (vendor_id == 0x8086 || strcmp(drv, "i915") == 0 ||
-                 strcmp(drv, "xe") == 0)
-            vendor = GPU_VENDOR_INTEL;
-        else
-            continue;
-
-        GpuCard *g = &s->gpus[s->ngpus++];
-        g->card_num = card_num;
-        g->vendor = vendor;
-        snprintf(g->driver, sizeof(g->driver), "%s", drv);
-
-        char path[256];
-        int iv = 0;
-        snprintf(path, sizeof(path),
-                 "/sys/class/drm/card%d/device/gpu_busy_percent", card_num);
-        if (read_int_file(path, &iv)) {
-            snprintf(g->busy_path, sizeof(g->busy_path), "%s", path);
-            g->busy_pct = iv < 0 ? 0 : (iv > 100 ? 100 : iv);
-            g->has_busy = true;
-        }
-
-        unsigned long long used = 0, tot = 0;
-        snprintf(path, sizeof(path),
-                 "/sys/class/drm/card%d/device/mem_info_vram_used", card_num);
-        if (read_ull_file(path, &used)) {
-            char tpath[256];
-            snprintf(tpath, sizeof(tpath),
-                     "/sys/class/drm/card%d/device/mem_info_vram_total",
-                     card_num);
-            if (read_ull_file(tpath, &tot) && tot > 0) {
-                snprintf(g->vram_used_path, sizeof(g->vram_used_path), "%s", path);
-                snprintf(g->vram_total_path, sizeof(g->vram_total_path), "%s", tpath);
-                g->vram_used = used;
-                g->vram_total = tot;
-                g->has_vram = true;
-            }
-        }
-
-        if (vendor == GPU_VENDOR_INTEL && !g->busy_path[0]) {
-            static const char *const cur_fmts[] = {
-                "/sys/class/drm/card%d/gt/gt0/rps_cur_freq_mhz",
-                "/sys/class/drm/card%d/gt_cur_freq_mhz",
-                "/sys/class/drm/card%d/device/tile0/gt0/freq0/cur_freq",
-            };
-            static const char *const max_fmts[] = {
-                "/sys/class/drm/card%d/gt/gt0/rps_max_freq_mhz",
-                "/sys/class/drm/card%d/gt_max_freq_mhz",
-                "/sys/class/drm/card%d/device/tile0/gt0/freq0/max_freq",
-            };
-            for (size_t k = 0; k < sizeof(cur_fmts) / sizeof(cur_fmts[0]); k++) {
-                char cp[256], mp[256];
-                snprintf(cp, sizeof(cp), cur_fmts[k], card_num);
-                if (read_int_file(cp, &iv) && iv >= 0) {
-                    snprintf(g->freq_path, sizeof(g->freq_path), "%s", cp);
-                    g->freq_mhz = iv;
-                    g->has_freq = true;
-                    snprintf(mp, sizeof(mp), max_fmts[k], card_num);
-                    int mv = 0;
-                    if (read_int_file(mp, &mv) && mv > 0) {
-                        snprintf(g->freq_max_path, sizeof(g->freq_max_path),
-                                 "%s", mp);
-                        g->freq_max_mhz = mv;
-                    }
-                    break;
-                }
-            }
-
-            static const char *const idle_fmts[] = {
-                "/sys/class/drm/card%d/device/tile0/gt0/gtidle/idle_residency_ms",
-                "/sys/class/drm/card%d/gt/gt0/rc6_residency_ms",
-            };
-            for (size_t k = 0; k < sizeof(idle_fmts) / sizeof(idle_fmts[0]); k++) {
-                char ip[256];
-                unsigned long long idle_ms = 0;
-                snprintf(ip, sizeof(ip), idle_fmts[k], card_num);
-                if (read_ull_file(ip, &idle_ms)) {
-                    snprintf(g->idle_path, sizeof(g->idle_path), "%s", ip);
-                    g->prev_idle_ms = idle_ms;
-                    g->prev_idle_at_ms = now_ms;
-                    break;
-                }
-            }
-        }
-
-        probe_gpu_hwmon(g);
-    }
-    closedir(dir);
-
-    if (s->ngpus > 1)
-        qsort(s->gpus, (size_t)s->ngpus, sizeof(s->gpus[0]), cmp_gpu_card);
-    update_primary_gpu(s);
-    sync_primary_gpu(s);
-    /* Force hwmon re-probe on next temp read so GPU hwmon dirs stay excluded. */
-    s->hwmon_probed = false;
-}
-
-static bool read_drm_gpu_cached(SysmonStore *s, long long now_ms,
-                                bool want_gpu, bool want_vram, bool want_temp) {
-    bool ok = true;
-    for (int i = 0; i < s->ngpus; i++) {
-        GpuCard *g = &s->gpus[i];
-        if (want_gpu) {
-            if (g->busy_path[0]) {
-                int pct = 0;
-                if (read_int_file(g->busy_path, &pct)) {
-                    g->busy_pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
-                    g->has_busy = true;
-                } else {
-                    g->has_busy = false;
-                    ok = false;
-                }
-            } else if (g->idle_path[0]) {
-                unsigned long long idle_ms = 0;
-                if (read_ull_file(g->idle_path, &idle_ms)) {
-                    if (g->prev_idle_at_ms > 0 && now_ms > g->prev_idle_at_ms &&
-                        idle_ms >= g->prev_idle_ms) {
-                        long long wall_dt = now_ms - g->prev_idle_at_ms;
-                        unsigned long long idle_dt = idle_ms - g->prev_idle_ms;
-                        long long busy_dt = wall_dt - (long long)idle_dt;
-                        if (busy_dt < 0) busy_dt = 0;
-                        int pct = (int)(busy_dt * 100 / wall_dt);
-                        if (pct > 100) pct = 100;
-                        g->busy_pct = pct;
-                        g->has_busy = true;
-                    }
-                    g->prev_idle_ms = idle_ms;
-                    g->prev_idle_at_ms = now_ms;
-                } else {
-                    g->has_busy = false;
-                    ok = false;
-                }
-            }
-            if (g->freq_path[0]) {
-                int mhz = 0;
-                if (read_int_file(g->freq_path, &mhz) && mhz >= 0) {
-                    g->freq_mhz = mhz;
-                    g->has_freq = true;
-                } else {
-                    g->has_freq = false;
-                    ok = false;
-                }
-            }
-        }
-        if (want_vram && g->vram_used_path[0]) {
-            unsigned long long used = 0;
-            if (read_ull_file(g->vram_used_path, &used)) {
-                g->vram_used = used;
-                if (!g->vram_total && g->vram_total_path[0]) {
-                    unsigned long long tot = 0;
-                    if (read_ull_file(g->vram_total_path, &tot) && tot > 0)
-                        g->vram_total = tot;
-                    else
-                        ok = false;
-                }
-                g->has_vram = g->vram_total > 0;
-            } else {
-                g->has_vram = false;
-                ok = false;
-            }
-        }
-        if (want_temp && g->temp_path[0]) {
-            int milli = 0;
-            if (read_int_file(g->temp_path, &milli)) {
-                int c = milli / 1000;
-                g->has_temp = (c > 0 && c < 150);
-                if (g->has_temp) g->temp_c = c;
-            } else {
-                g->has_temp = false;
-                ok = false;
-            }
-        }
-    }
-    sync_primary_gpu(s);
-    return ok;
-}
-
-static void read_drm_gpu(SysmonStore *s, long long now_ms,
-                         bool want_gpu, bool want_vram, bool want_temp) {
-    if (!s->gpu_probed) {
-        probe_drm_gpu(s, now_ms);
-        return;
-    }
-    if (s->ngpus == 0) return;
-    if (!read_drm_gpu_cached(s, now_ms, want_gpu, want_vram, want_temp)) {
-        probe_drm_gpu(s, now_ms);
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* hwmon CPU & extra temperature sensors                              */
-/* ------------------------------------------------------------------ */
-
-static bool is_gpu_hwmon_name(const SysmonStore *s, const char *name) {
-    for (int i = 0; i < s->ngpus; i++) {
-        if (s->gpus[i].hwmon_name[0] &&
-            strcmp(s->gpus[i].hwmon_name, name) == 0)
-            return true;
-    }
-    return false;
-}
-
-static int cpu_hwmon_rank(const char *name) {
-    if (!strcmp(name, "k10temp") || !strcmp(name, "coretemp") ||
-        !strcmp(name, "zenpower"))
-        return 3;
-    if (!strcmp(name, "cpu_thermal") || !strcmp(name, "soc_thermal"))
-        return 2;
-    if (!strcmp(name, "acpitz"))
-        return 1;
-    return 0;
-}
-
-static int cpu_label_rank(const char *label) {
-    if (!label[0]) return 1;
-    if (strcasestr(label, "Package") || strcasestr(label, "Tctl") ||
-        strcasestr(label, "Tdie"))
-        return 3;
-    if (strcasestr(label, "Core 0") || strcasestr(label, "CPU"))
-        return 2;
-    return 1;
-}
-
-static void probe_hwmon_temps(SysmonStore *s) {
-    s->hwmon_probed = true;
-    s->nsensors = 0;
-    s->cpu_temp_path[0] = '\0';
-
-    DIR *dir = opendir("/sys/class/hwmon");
-    if (!dir) return;
-
-    int best_rank = 0;
-    int best_lrank = 0;
-    int best_c = 0;
-
-    /* Pass 1: select the primary CPU temperature sensor (skipping GPU hwmon). */
-    struct dirent *de;
-    while ((de = readdir(dir))) {
-        if (de->d_name[0] == '.') continue;
-        if (is_gpu_hwmon_name(s, de->d_name)) continue;
-
-        char namep[384], name[64] = "";
-        snprintf(namep, sizeof(namep), "/sys/class/hwmon/%.128s/name",
-                 de->d_name);
-        (void)read_line_trimmed(namep, name, sizeof(name));
-        int rank = cpu_hwmon_rank(name);
-        if (rank <= 0 || rank < best_rank) continue;
-
-        for (int i = 1; i <= 8; i++) {
-            char tp[384], lp[384], label[64] = "";
-            snprintf(tp, sizeof(tp), "/sys/class/hwmon/%.128s/temp%d_input",
-                     de->d_name, i);
-            int milli = 0;
-            if (!read_int_file(tp, &milli)) continue;
-            int c = milli / 1000;
-            if (c <= 0 || c >= 150) continue;
-
-            snprintf(lp, sizeof(lp), "/sys/class/hwmon/%.128s/temp%d_label",
-                     de->d_name, i);
-            (void)read_line_trimmed(lp, label, sizeof(label));
-            int lrank = cpu_label_rank(label);
-            if (rank > best_rank || (rank == best_rank && lrank > best_lrank)) {
-                best_rank = rank;
-                best_lrank = lrank;
-                best_c = c;
-                snprintf(s->cpu_temp_path, sizeof(s->cpu_temp_path), "%s", tp);
-            }
-        }
-    }
-    if (s->cpu_temp_path[0]) {
-        s->has_cpu_temp = true;
-        s->cpu_temp_c = best_c;
-    }
-
-    /* Pass 2: collect non-duplicate extra sensors (excluding CPU & GPU temps). */
-    rewinddir(dir);
-    while ((de = readdir(dir)) && s->nsensors < SYSMON_MAX_TEMPS) {
-        if (de->d_name[0] == '.') continue;
-        if (is_gpu_hwmon_name(s, de->d_name)) continue;
-
-        char namep[384], name[64] = "";
-        snprintf(namep, sizeof(namep), "/sys/class/hwmon/%.128s/name",
-                 de->d_name);
-        (void)read_line_trimmed(namep, name, sizeof(name));
-
-        for (int i = 1; i <= 4 && s->nsensors < SYSMON_MAX_TEMPS; i++) {
-            char tp[384], lp[384], label[64] = "";
-            snprintf(tp, sizeof(tp), "/sys/class/hwmon/%.128s/temp%d_input",
-                     de->d_name, i);
-            if (s->cpu_temp_path[0] && strcmp(tp, s->cpu_temp_path) == 0)
-                continue;
-            int milli = 0;
-            if (!read_int_file(tp, &milli)) continue;
-            int c = milli / 1000;
-            if (c <= 0 || c >= 150) continue;
-
-            snprintf(lp, sizeof(lp), "/sys/class/hwmon/%.128s/temp%d_label",
-                     de->d_name, i);
-            (void)read_line_trimmed(lp, label, sizeof(label));
-            TempSensor *ts = &s->sensors[s->nsensors++];
-            snprintf(ts->path, sizeof(ts->path), "%s", tp);
-            if (name[0] && label[0] && strcasecmp(name, label) != 0)
-                snprintf(ts->label, sizeof(ts->label), "%.20s %.24s", name, label);
-            else
-                snprintf(ts->label, sizeof(ts->label), "%s",
-                         name[0] ? name : (label[0] ? label : "temp"));
-        }
-    }
-    closedir(dir);
-}
-
-static bool read_hwmon_temps_cached(SysmonStore *s) {
-    s->has_temp = false;
-    s->temp_c = 0;
-    s->has_cpu_temp = false;
-    s->cpu_temp_c = 0;
-    s->ntemps = 0;
-    bool all_ok = true;
-
-    if (s->cpu_temp_path[0]) {
-        int milli = 0;
-        if (read_int_file(s->cpu_temp_path, &milli)) {
-            int c = milli / 1000;
-            if (c > 0 && c < 150) {
-                s->has_cpu_temp = true;
-                s->cpu_temp_c = c;
-                s->has_temp = true;
-                s->temp_c = c;
-            }
-        } else {
-            all_ok = false;
-        }
-    }
-
-    for (int i = 0; i < s->ngpus; i++) {
-        if (s->gpus[i].has_temp) {
-            int c = s->gpus[i].temp_c;
-            if (!s->has_temp || c > s->temp_c) s->temp_c = c;
-            s->has_temp = true;
-        }
-    }
-
-    for (int i = 0; i < s->nsensors; i++) {
-        int milli = 0;
-        if (!read_int_file(s->sensors[i].path, &milli)) {
-            all_ok = false;
-            continue;
-        }
-        int c = milli / 1000;
-        if (c > 0 && c < 150) {
-            if (!s->has_temp || c > s->temp_c) s->temp_c = c;
-            s->has_temp = true;
-            snprintf(s->temps[s->ntemps], sizeof(s->temps[0]),
-                     "%s %d°C", s->sensors[i].label, c);
-            s->ntemps++;
-        }
-    }
-    return all_ok;
-}
-
-static void read_hwmon_temps(SysmonStore *s) {
-    if (!s->hwmon_probed) probe_hwmon_temps(s);
-    if (!read_hwmon_temps_cached(s)) {
-        probe_hwmon_temps(s);
-        (void)read_hwmon_temps_cached(s);
-    }
-}
-
-static void sysmon_store_sample(long long now_ms, bool need_gpu, bool need_vram,
-                                bool need_hwmon, bool need_freq, bool force) {
-    SysmonStore *s = &g_sysmon;
-
-    if (force || !s->sampled_once ||
-        now_ms - s->last_sample_ms >= SYSMON_MIN_INTERVAL_MS) {
-        read_cpu(s);
-        read_mem(s);
-        s->sampled_once = true;
-        s->last_sample_ms = now_ms;
-    }
-
-    bool do_freq = need_freq && (force || !s->freq_sampled ||
-                                 now_ms - s->last_freq_ms >= SYSMON_MIN_INTERVAL_MS);
-    if (do_freq) {
-        read_cpu_freq(s);
-        s->freq_sampled = true;
-        s->last_freq_ms = now_ms;
-    }
-
-    bool do_gpu = need_gpu && (force || !s->gpu_sampled ||
-                               now_ms - s->last_gpu_ms >= SYSMON_MIN_INTERVAL_MS);
-    bool do_vram = need_vram && (force || !s->vram_sampled ||
-                                 now_ms - s->last_vram_ms >= SYSMON_MIN_INTERVAL_MS);
-    bool do_hwmon = need_hwmon && (force || !s->hwmon_sampled ||
-                                   now_ms - s->last_hwmon_ms >= SYSMON_MIN_INTERVAL_MS);
-
-    if (do_gpu || do_vram || do_hwmon) {
-        read_drm_gpu(s, now_ms, do_gpu, do_vram, do_hwmon);
-        if (do_gpu) {
-            s->gpu_sampled = true;
-            s->last_gpu_ms = now_ms;
-        }
-        if (do_vram) {
-            s->vram_sampled = true;
-            s->last_vram_ms = now_ms;
-        }
-    }
-
-    if (do_hwmon) {
-        read_hwmon_temps(s);
-        s->hwmon_sampled = true;
-        s->last_hwmon_ms = now_ms;
-    }
-}
 
 /* ------------------------------------------------------------------ */
 /* Task Manager lazy /proc scanner, filter, sort & signal helpers     */
@@ -1192,39 +324,16 @@ static int cmp_proc_row(const void *a, const void *b) {
 }
 
 static bool tm_push_proc(SysmonData *d, const ProcSample *ps) {
-    if (d->tm_nproc >= d->tm_procs_cap) {
-        int ncap = d->tm_procs_cap ? d->tm_procs_cap * 2 : 256;
-        ProcSample *np = realloc(d->tm_procs, (size_t)ncap * sizeof(*np));
-        if (!np) return false;
-        d->tm_procs = np;
-        d->tm_procs_cap = ncap;
-    }
-    d->tm_procs[d->tm_nproc++] = *ps;
-    return true;
+    return VEC_PUSH(d->tm_procs, d->tm_nproc, d->tm_procs_cap, 256, *ps);
 }
 
 static bool tm_push_row(SysmonData *d, const ProcRow *row) {
-    if (d->tm_nrow >= d->tm_rows_cap) {
-        int ncap = d->tm_rows_cap ? d->tm_rows_cap * 2 : 128;
-        ProcRow *nr = realloc(d->tm_rows, (size_t)ncap * sizeof(*nr));
-        if (!nr) return false;
-        d->tm_rows = nr;
-        d->tm_rows_cap = ncap;
-    }
-    d->tm_rows[d->tm_nrow++] = *row;
-    return true;
+    return VEC_PUSH(d->tm_rows, d->tm_nrow, d->tm_rows_cap, 128, *row);
 }
 
 static bool tm_push_view_pid(SysmonData *d, pid_t pid) {
-    if (d->tm_view_npids >= d->tm_view_pids_cap) {
-        int ncap = d->tm_view_pids_cap ? d->tm_view_pids_cap * 2 : 256;
-        pid_t *np = realloc(d->tm_view_pids, (size_t)ncap * sizeof(*np));
-        if (!np) return false;
-        d->tm_view_pids = np;
-        d->tm_view_pids_cap = ncap;
-    }
-    d->tm_view_pids[d->tm_view_npids++] = pid;
-    return true;
+    return VEC_PUSH(d->tm_view_pids, d->tm_view_npids, d->tm_view_pids_cap, 256,
+                    pid);
 }
 
 static void tm_rebuild_view(SysmonData *d) {
@@ -1308,7 +417,7 @@ static bool tm_read_proc_stat(pid_t pid, char *comm_out, size_t comm_cap,
 
     char cpath[64];
     snprintf(cpath, sizeof(cpath), "/proc/%d/comm", (int)pid);
-    if (!read_line_trimmed(cpath, comm_out, comm_cap)) {
+    if (!sysmon_read_line_trimmed(cpath, comm_out, comm_cap)) {
         size_t len = (size_t)(rp - (lp + 1));
         if (len >= comm_cap) len = comm_cap - 1;
         memcpy(comm_out, lp + 1, len);
@@ -1331,7 +440,7 @@ static unsigned long long tm_read_proc_rss_kb(pid_t pid,
 
 static void tm_sample(SysmonData *d, long long now_ms) {
     unsigned long long cpu_total = 0;
-    bool have_cpu = read_total_cpu_jiffies(&cpu_total);
+    bool have_cpu = sysmon_read_total_cpu_jiffies(&cpu_total);
     unsigned long long dt_total = 0;
     if (have_cpu && d->tm_has_prev && cpu_total > d->tm_prev_cpu_total)
         dt_total = cpu_total - d->tm_prev_cpu_total;
@@ -1359,13 +468,7 @@ static void tm_sample(SysmonData *d, long long now_ms) {
         ps.rss_kb = tm_read_proc_rss_kb(pid, page_kb);
         if (!tm_push_proc(d, &ps)) continue;
 
-        if (new_nticks >= new_cap) {
-            int ncap = new_cap ? new_cap * 2 : 256;
-            PidTick *nt = realloc(new_ticks, (size_t)ncap * sizeof(*nt));
-            if (!nt) break;
-            new_ticks = nt;
-            new_cap = ncap;
-        }
+        if (!VEC_GROW(new_ticks, new_cap, new_nticks + 1, 256)) break;
         new_ticks[new_nticks].pid = pid;
         new_ticks[new_nticks].ticks = ticks;
         new_ticks[new_nticks].cpu_pct = 0.0;
@@ -1496,13 +599,21 @@ static void sm_update(Widget *w, long long now_ms) {
     bool want_temp = d->show_temp || ov_open;
     bool want_freq = ov_open;
     sysmon_store_sample(now_ms, want_gpu, want_vram, want_temp, want_freq, false);
-    build_str(d, &g_sysmon);
+    build_str(d, sysmon_store_get());
 }
 
 static long long sm_next_tick(long long now_ms) {
-    long long next = g_sysmon.last_sample_ms + 1000;
+    long long next = sysmon_store_get()->last_sample_ms + 1000;
     if (next <= now_ms) next = now_ms + 1000;
     return next;
+}
+
+static int sm_copy_hist(const double *ring, int len, int pos, double *out) {
+    if (len <= 0) return 0;
+    int start = (len < SYSMON_HIST_LEN) ? 0 : pos;
+    for (int i = 0; i < len; i++)
+        out[i] = ring[(start + i) % SYSMON_HIST_LEN];
+    return len;
 }
 
 static void sm_tick(Widget *w, long long now_ms) {
@@ -1511,9 +622,66 @@ static void sm_tick(Widget *w, long long now_ms) {
     memcpy(prev_str, d->str, sizeof(prev_str));
     sm_update(w, now_ms);
     w->next_tick = sm_next_tick(now_ms);
-    if (strcmp(prev_str, d->str) != 0 ||
-        (sm_dropdown_open(w) && d->active_tab == SM_TAB_OVERVIEW))
+    bool dd_ov = sm_dropdown_open(w) && d->active_tab == SM_TAB_OVERVIEW;
+    if (strcmp(prev_str, d->str) != 0 || d->style != SM_STYLE_TEXT)
         bar_redraw(w->bar);
+    if (dd_ov)
+        bar_dropdown_redraw(w->bar);
+}
+
+typedef struct {
+    const char *label;
+    int pct;
+    const double *ring;
+    bool has_bar;
+    char text[32];
+} SmMetric;
+
+static int sm_collect_bar_metrics(const SysmonData *d, const SysmonStore *s,
+                                  SmMetric out[5]) {
+    int n = 0;
+    if (d->show_cpu) {
+        out[n].label = d->label_cpu;
+        out[n].pct = s->cpu_pct;
+        out[n].ring = s->cpu_hist;
+        out[n].has_bar = true;
+        out[n].text[0] = '\0';
+        n++;
+    }
+    if (d->show_ram) {
+        out[n].label = d->label_ram;
+        out[n].pct = s->ram_pct;
+        out[n].ring = s->ram_hist;
+        out[n].has_bar = true;
+        out[n].text[0] = '\0';
+        n++;
+    }
+    if (d->show_gpu && s->has_gpu) {
+        out[n].label = d->label_gpu;
+        out[n].pct = s->gpu_pct;
+        out[n].ring = s->gpu_hist;
+        out[n].has_bar = true;
+        out[n].text[0] = '\0';
+        n++;
+    }
+    if (d->show_vram && s->vram_total > 0) {
+        out[n].label = d->label_vram;
+        out[n].pct = (int)(s->vram_used * 100ULL / s->vram_total);
+        out[n].ring = NULL;
+        out[n].has_bar = true;
+        out[n].text[0] = '\0';
+        n++;
+    }
+    if (d->show_temp && s->has_temp) {
+        out[n].label = d->label_temp;
+        out[n].pct = 0;
+        out[n].ring = NULL;
+        out[n].has_bar = false;
+        snprintf(out[n].text, sizeof(out[n].text), "%s %dC",
+                 d->label_temp, s->temp_c);
+        n++;
+    }
+    return n;
 }
 
 static int sm_measure(Widget *w, int h) {
@@ -1525,10 +693,30 @@ static int sm_measure(Widget *w, int h) {
     PangoLayout *layout = bar_layout(w->bar);
     pango_layout_set_font_description(layout, bar_font(w->bar));
     pango_layout_set_width(layout, -1);
-    pango_layout_set_text(layout, d->str, -1);
-    int pw = 0, ph = 0;
-    pango_layout_get_pixel_size(layout, &pw, &ph);
-    return pw + d->padding * 2;
+
+    if (d->style == SM_STYLE_TEXT) {
+        pango_layout_set_text(layout, d->str, -1);
+        int pw = 0, ph = 0;
+        pango_layout_get_pixel_size(layout, &pw, &ph);
+        return pw + d->padding * 2;
+    }
+
+    const SysmonStore *s = sysmon_store_get();
+    SmMetric m[5];
+    int nm = sm_collect_bar_metrics(d, s, m);
+    if (nm <= 0) return 0;
+    int viz_w = (d->style == SM_STYLE_SPARKLINE) ? 34 : 28;
+    int total = d->padding * 2;
+    for (int i = 0; i < nm; i++) {
+        if (i > 0) total += 8;
+        int pw = 0, ph = 0;
+        const char *lbl = m[i].has_bar ? m[i].label : m[i].text;
+        pango_layout_set_text(layout, lbl, -1);
+        pango_layout_get_pixel_size(layout, &pw, &ph);
+        total += pw;
+        if (m[i].has_bar) total += 4 + viz_w;
+    }
+    return total;
 }
 
 static void sm_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
@@ -1536,13 +724,127 @@ static void sm_draw(Widget *w, cairo_t *cr, int x, int y, int h) {
     if (!d->str[0]) return;
     draw_widget_bg(cr, d->bg, widget_eff_bg_opacity(w), x, y, w->width, h,
                    d->radius);
-    draw_text(cr, bar_layout(w->bar), d->str, x, y, w->width, h, d->fg, true);
+    PangoLayout *layout = bar_layout(w->bar);
+    if (d->style == SM_STYLE_TEXT || w->upright) {
+        draw_text(cr, layout, d->str, x, y, w->width, h, d->fg, true);
+        return;
+    }
+    const SysmonStore *s = sysmon_store_get();
+    SmMetric m[5];
+    int nm = sm_collect_bar_metrics(d, s, m);
+    if (nm <= 0) return;
+    pango_layout_set_font_description(layout, bar_font(w->bar));
+    int viz_w = (d->style == SM_STYLE_SPARKLINE) ? 34 : 28;
+    int cx = x + d->padding;
+    double hist[SYSMON_HIST_LEN];
+    for (int i = 0; i < nm; i++) {
+        if (i > 0) cx += 8;
+        const char *lbl = m[i].has_bar ? m[i].label : m[i].text;
+        pango_layout_set_width(layout, -1);
+        pango_layout_set_text(layout, lbl, -1);
+        int pw = 0, ph = 0;
+        pango_layout_get_pixel_size(layout, &pw, &ph);
+        draw_text(cr, layout, lbl, cx, y, pw + 2, h, d->fg, false);
+        cx += pw;
+        if (m[i].has_bar) {
+            cx += 4;
+            const char *col = pct_color(m[i].pct);
+            if (d->style == SM_STYLE_SPARKLINE && m[i].ring && s->hist_len > 0) {
+                int hn = sm_copy_hist(m[i].ring, s->hist_len, s->hist_pos, hist);
+                double sh = h > 12 ? (double)(h - 10) : (double)h * 0.65;
+                if (sh > 16.0) sh = 16.0;
+                draw_sparkline(cr, cx, y + (h - sh) * 0.5, viz_w, sh,
+                               hist, hn, 0.0, 100.0, col, true);
+            } else {
+                double bh = 6.0;
+                draw_inline_progress(cr, cx, y + (h - bh) * 0.5, viz_w, bh,
+                                     (double)m[i].pct / 100.0, col, "@dd_track");
+            }
+            cx += viz_w;
+        }
+    }
 }
 
 static bool sm_click(Widget *w, uint32_t button, int x, int y) {
     (void)button; (void)x; (void)y;
     bar_dropdown_toggle(w->bar, w);
     return true;
+}
+
+static bool sm_tooltip(Widget *w, int x, int y, char *buf, size_t cap,
+                       bool *is_markup) {
+    (void)w;
+    (void)x;
+    (void)y;
+    if (!buf || cap == 0) return false;
+    if (is_markup) *is_markup = false;
+    buf[0] = '\0';
+
+    const SysmonStore *s = sysmon_store_get();
+    long long now_ms = render_now_ms();
+    if (!s->sampled_once || now_ms != s->last_sample_ms)
+        sysmon_store_sample(now_ms, true, true, true, true, false);
+    s = sysmon_store_get();
+
+    char *p = buf;
+    size_t left = cap;
+    int n = 0;
+    char tmp[48];
+#define TAPP(...) do { \
+    n = snprintf(p, left, __VA_ARGS__); \
+    if (n > 0) { \
+        size_t adv = (size_t)n < left ? (size_t)n : left - 1; \
+        p += adv; \
+        left -= adv; \
+    } \
+} while (0)
+
+    TAPP("CPU: %d%%", s->cpu_pct);
+    if (s->has_cpu_freq) {
+        fmt_mhz(tmp, sizeof(tmp), s->cpu_freq_avg_mhz);
+        TAPP("  %s", tmp);
+    }
+    if (s->has_cpu_temp)
+        TAPP("  %d°C", s->cpu_temp_c);
+
+    if (s->ram_total_kb > 0) {
+        TAPP("\nRAM: %.1f/%.1f GiB (%d%%)",
+             s->ram_used_kb / 1048576.0,
+             s->ram_total_kb / 1048576.0,
+             s->ram_pct);
+    } else {
+        TAPP("\nRAM: %d%%", s->ram_pct);
+    }
+
+    if (s->ngpus > 0) {
+        int gi = (s->primary_gpu >= 0 && s->primary_gpu < s->ngpus)
+                     ? s->primary_gpu
+                     : 0;
+        const GpuCard *g = &s->gpus[gi];
+        if (g->has_busy) {
+            TAPP("\nGPU: %d%%", g->busy_pct);
+        } else if (g->has_freq) {
+            fmt_mhz(tmp, sizeof(tmp), g->freq_mhz);
+            TAPP("\nGPU: %s", tmp);
+        } else {
+            TAPP("\nGPU: N/A");
+        }
+        if (g->has_vram && g->vram_total > 0) {
+            if (g->vram_total >= 1073741824ULL) {
+                TAPP("  VRAM %.1f/%.1f GiB",
+                     g->vram_used / 1073741824.0,
+                     g->vram_total / 1073741824.0);
+            } else {
+                TAPP("  VRAM %.0f/%.0f MiB",
+                     g->vram_used / 1048576.0,
+                     g->vram_total / 1048576.0);
+            }
+        }
+        if (g->has_temp)
+            TAPP("  %d°C", g->temp_c);
+    }
+#undef TAPP
+    return buf[0] != '\0';
 }
 
 /* ------------------------------------------------------------------ */
@@ -1718,13 +1020,13 @@ static int sm_ov_max_scroll(Widget *w) {
     SysmonData *d = w->data;
     int view_h = bar_dropdown_height(w->bar) - SM_CONTENT_Y - DD_PAD;
     if (view_h <= 0) return 0;
-    int content_h = sm_overview_content_height(d, &g_sysmon);
+    int content_h = sm_overview_content_height(d, sysmon_store_get());
     return content_h > view_h ? content_h - view_h : 0;
 }
 
 static void sm_dd_draw_overview(Widget *w, cairo_t *cr, int width, int height) {
     SysmonData *d = w->data;
-    const SysmonStore *s = &g_sysmon;
+    const SysmonStore *s = sysmon_store_get();
     PangoLayout *layout = bar_dd_layout(w->bar);
 
     int card_x = DD_PAD;
@@ -1753,6 +1055,14 @@ static void sm_dd_draw_overview(Widget *w, cairo_t *cr, int width, int height) {
     dd_draw_card(cr, card_x, y, card_w, cpu_h);
     int cy = y + DD_CARD_PAD_Y;
     dd_draw_card_title(cr, layout, "CPU", inner_x, cy, 80);
+    bool cpu_spark = (s->hist_len >= 2 && inner_w >= 260);
+    if (cpu_spark) {
+        double hist[SYSMON_HIST_LEN];
+        int hn = sm_copy_hist(s->cpu_hist, s->hist_len, s->hist_pos, hist);
+        draw_sparkline(cr, inner_x + 44, cy + (DD_CARD_HEADER_H - 14) * 0.5,
+                       80.0, 14.0, hist, hn, 0.0, 100.0,
+                       pct_color(s->cpu_pct), true);
+    }
 
     size_t pos = (size_t)snprintf(buf, sizeof(buf), "%d%%", s->cpu_pct);
     if (s->has_cpu_freq && pos < sizeof(buf)) {
@@ -1762,8 +1072,9 @@ static void sm_dd_draw_overview(Widget *w, cairo_t *cr, int width, int height) {
     if (s->has_cpu_temp && pos < sizeof(buf)) {
         snprintf(buf + pos, sizeof(buf) - pos, "  %d°C", s->cpu_temp_c);
     }
-    draw_text_right(cr, layout, buf, inner_x + 60, cy, inner_w - 60,
-                    DD_CARD_HEADER_H,
+    int cpu_stats_x = cpu_spark ? inner_x + 130 : inner_x + 60;
+    draw_text_right(cr, layout, buf, cpu_stats_x, cy,
+                    inner_x + inner_w - cpu_stats_x, DD_CARD_HEADER_H,
                     s->has_cpu_temp ? temp_color(s->cpu_temp_c) : "@dd_text");
     cy += DD_CARD_HEADER_H;
     draw_progress_bar(cr, inner_x, cy + 2, inner_w, SM_BAR_H,
@@ -1800,6 +1111,14 @@ static void sm_dd_draw_overview(Widget *w, cairo_t *cr, int width, int height) {
     dd_draw_card(cr, card_x, y, card_w, ram_h);
     cy = y + DD_CARD_PAD_Y;
     dd_draw_card_title(cr, layout, "Memory", inner_x, cy, 90);
+    bool ram_spark = (s->hist_len >= 2 && inner_w >= 280);
+    if (ram_spark) {
+        double hist[SYSMON_HIST_LEN];
+        int hn = sm_copy_hist(s->ram_hist, s->hist_len, s->hist_pos, hist);
+        draw_sparkline(cr, inner_x + 68, cy + (DD_CARD_HEADER_H - 14) * 0.5,
+                       80.0, 14.0, hist, hn, 0.0, 100.0,
+                       pct_color(s->ram_pct), true);
+    }
     if (s->ram_total_kb > 0) {
         snprintf(buf, sizeof(buf), "%.1f / %.1f GiB  %d%%",
                  s->ram_used_kb / 1048576.0, s->ram_total_kb / 1048576.0,
@@ -1807,8 +1126,10 @@ static void sm_dd_draw_overview(Widget *w, cairo_t *cr, int width, int height) {
     } else {
         snprintf(buf, sizeof(buf), "%d%%", s->ram_pct);
     }
-    draw_text_right(cr, layout, buf, inner_x + 80, cy, inner_w - 80,
-                    DD_CARD_HEADER_H, "@dd_text");
+    int ram_stats_x = ram_spark ? inner_x + 154 : inner_x + 80;
+    draw_text_right(cr, layout, buf, ram_stats_x, cy,
+                    inner_x + inner_w - ram_stats_x, DD_CARD_HEADER_H,
+                    "@dd_text");
     cy += DD_CARD_HEADER_H;
     draw_progress_bar(cr, inner_x, cy + 2, inner_w, SM_BAR_H,
                       s->ram_pct, pct_color(s->ram_pct));
@@ -2133,18 +1454,16 @@ static void sm_dd_size(Widget *w, int *width, int *height) {
     /* Ensure GPU/VRAM/temp/freq are populated when the drop-down opens even if
      * hidden from the bar label. */
     sysmon_store_sample(now_ms, true, true, true, true, false);
-    const SysmonStore *s = &g_sysmon;
+    const SysmonStore *s = sysmon_store_get();
 
     *width = sm_dd_popup_width(d, s);
     int max_h = bar_dropdown_max_height(w->bar);
-    if (d->active_tab == SM_TAB_TASKMGR) {
-        *height = SM_TM_HEIGHT;
-        if (*height > max_h) *height = max_h;
-    } else {
-        int h = SM_CONTENT_Y + sm_overview_content_height(d, s) + DD_PAD;
-        if (h > max_h) h = max_h;
-        *height = h;
-    }
+    /* Keep a unified height across Overview and Task Manager tabs so switching
+     * tabs repaints in place without resizing the Wayland layer surface. */
+    int ov_h = SM_CONTENT_Y + sm_overview_content_height(d, s) + DD_PAD;
+    int h = ov_h > SM_TM_HEIGHT ? ov_h : SM_TM_HEIGHT;
+    if (h > max_h) h = max_h;
+    *height = h;
 }
 
 static void sm_dd_draw(Widget *w, cairo_t *cr, int width, int height) {
@@ -2172,7 +1491,7 @@ static int sm_dd_hover_id(Widget *w, int x, int y) {
     SysmonData *d = w->data;
     int width = bar_dropdown_width(w->bar);
     int height = bar_dropdown_height(w->bar);
-    if (width <= 0) width = sm_dd_popup_width(d, &g_sysmon);
+    if (width <= 0) width = sm_dd_popup_width(d, sysmon_store_get());
 
     int tab_y, tab_h, t0x, t0w, t1x, t1w;
     sm_tab_layout(width, &tab_y, &tab_h, &t0x, &t0w, &t1x, &t1w);
@@ -2235,6 +1554,92 @@ static void sm_dd_switch_tab(Widget *w, int tab) {
     bar_dropdown_refresh_size(w->bar);
 }
 
+static int sm_tm_selected_row(const SysmonData *d) {
+    int idx = -1;
+    if (d->hover_id >= SM_HOVER_KILL_BASE)
+        idx = d->hover_id - SM_HOVER_KILL_BASE;
+    else if (d->hover_id >= SM_HOVER_ROW_BASE)
+        idx = d->hover_id - SM_HOVER_ROW_BASE;
+    if (idx < 0 || idx >= d->tm_nrow) return -1;
+    return idx;
+}
+
+static void sm_tm_ensure_visible(Widget *w, int idx) {
+    SysmonData *d = w->data;
+    if (idx < 0 || idx >= d->tm_nrow) return;
+    int dw = bar_dropdown_width(w->bar);
+    int dh = bar_dropdown_height(w->bar);
+    if (dw <= 0 || dh <= 0) return;
+    TmLayout l = sm_tm_layout(dw, dh);
+    if (l.list_h <= 0) return;
+    int row_top = idx * DD_ROW_H;
+    int row_bot = row_top + DD_ROW_H;
+    if (row_top < d->tm_scroll_y)
+        d->tm_scroll_y = row_top;
+    else if (row_bot > d->tm_scroll_y + l.list_h)
+        d->tm_scroll_y = row_bot - l.list_h;
+    int max_scroll = sm_tm_max_scroll(w);
+    if (d->tm_scroll_y < 0) d->tm_scroll_y = 0;
+    if (d->tm_scroll_y > max_scroll) d->tm_scroll_y = max_scroll;
+}
+
+static void sm_tm_select_row(Widget *w, int idx) {
+    SysmonData *d = w->data;
+    if (d->tm_nrow <= 0) {
+        d->hover_id = SM_HOVER_NONE;
+        return;
+    }
+    if (idx < 0) idx = 0;
+    if (idx >= d->tm_nrow) idx = d->tm_nrow - 1;
+    d->hover_id = SM_HOVER_ROW_BASE + idx;
+    sm_tm_ensure_visible(w, idx);
+}
+
+static void sm_ov_scroll_by(Widget *w, int delta_px) {
+    SysmonData *d = w->data;
+    int max_scroll = sm_ov_max_scroll(w);
+    d->ov_scroll_y += delta_px;
+    if (d->ov_scroll_y < 0) d->ov_scroll_y = 0;
+    if (d->ov_scroll_y > max_scroll) d->ov_scroll_y = max_scroll;
+}
+
+static bool sm_tm_kill_row(Widget *w, int idx, long long now_ms) {
+    SysmonData *d = w->data;
+    if (idx < 0 || idx >= d->tm_nrow) return false;
+    const ProcRow *row = &d->tm_rows[idx];
+    if (tm_row_is_armed(d, row, now_ms)) {
+        bool was_row_sel = (d->hover_id >= SM_HOVER_ROW_BASE);
+        tm_signal_row(d, row, SIGTERM);
+        tm_clear_confirm(d);
+        tm_sample(d, now_ms);
+        if (was_row_sel) {
+            if (d->tm_nrow <= 0) {
+                d->hover_id = SM_HOVER_NONE;
+            } else if (idx >= d->tm_nrow) {
+                sm_tm_select_row(w, d->tm_nrow - 1);
+            } else {
+                sm_tm_ensure_visible(w, idx);
+            }
+        }
+        return true;
+    }
+    d->confirm_until_ms = now_ms + SM_CONFIRM_MS;
+    d->confirm_is_group = d->group_procs;
+    if (d->group_procs) {
+        d->confirm_pid = 0;
+        snprintf(d->confirm_comm, sizeof(d->confirm_comm), "%s", row->comm);
+    } else if (row->count > 0 && row->pid_offset >= 0 &&
+               row->pid_offset < d->tm_view_npids) {
+        d->confirm_pid = d->tm_view_pids[row->pid_offset];
+        d->confirm_comm[0] = '\0';
+    } else {
+        tm_clear_confirm(d);
+        return false;
+    }
+    bar_dropdown_set_next_tick(w->bar, now_ms + SM_TM_TICK_MS);
+    return true;
+}
+
 static bool sm_dd_click(Widget *w, uint32_t button, int x, int y) {
     SysmonData *d = w->data;
     int hit = sm_dd_hover_id(w, x, y);
@@ -2292,31 +1697,7 @@ static bool sm_dd_click(Widget *w, uint32_t button, int x, int y) {
             return true;
         }
         if (hit >= SM_HOVER_KILL_BASE) {
-            int idx = hit - SM_HOVER_KILL_BASE;
-            if (idx < 0 || idx >= d->tm_nrow) return false;
-            const ProcRow *row = &d->tm_rows[idx];
-            if (tm_row_is_armed(d, row, now_ms)) {
-                tm_signal_row(d, row, SIGTERM);
-                tm_clear_confirm(d);
-                tm_sample(d, now_ms);
-            } else {
-                d->confirm_until_ms = now_ms + SM_CONFIRM_MS;
-                d->confirm_is_group = d->group_procs;
-                if (d->group_procs) {
-                    d->confirm_pid = 0;
-                    snprintf(d->confirm_comm, sizeof(d->confirm_comm),
-                             "%s", row->comm);
-                } else if (row->count > 0 && row->pid_offset >= 0 &&
-                           row->pid_offset < d->tm_view_npids) {
-                    d->confirm_pid = d->tm_view_pids[row->pid_offset];
-                    d->confirm_comm[0] = '\0';
-                } else {
-                    tm_clear_confirm(d);
-                    return false;
-                }
-                bar_dropdown_set_next_tick(w->bar, now_ms + SM_TM_TICK_MS);
-            }
-            return true;
+            return sm_tm_kill_row(w, hit - SM_HOVER_KILL_BASE, now_ms);
         }
         return true;
     }
@@ -2357,11 +1738,87 @@ static bool sm_dd_key(Widget *w, uint32_t key, uint32_t state,
                       const char *utf8, uint32_t sym, uint32_t mods) {
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return false;
     SysmonData *d = w->data;
-    if (d->active_tab != SM_TAB_TASKMGR || !d->search_focused) return false;
 
-    if (key == KEY_ESC) {
-        if (d->search_buf[0] != '\0') {
+    if (d->active_tab == SM_TAB_TASKMGR && d->search_focused) {
+        if (key == KEY_TAB && (mods & WL_MOD_CTRL)) {
+            sm_dd_switch_tab(w, SM_TAB_OVERVIEW);
+            return true;
+        }
+
+        if (key == KEY_DOWN) {
+            if (d->tm_nrow > 0) {
+                d->search_focused = false;
+                sm_tm_select_row(w, 0);
+                return true;
+            }
+            return false;
+        }
+
+        if (key == KEY_ESC) {
+            if (d->search_buf[0] != '\0') {
+                d->search_buf[0] = '\0';
+                d->tm_scroll_y = 0;
+                tm_rebuild_view(d);
+                return true;
+            }
+            d->search_focused = false;
+            return true;
+        }
+
+        if (key == KEY_BACKSPACE) {
+            if (mods & WL_MOD_CTRL) {
+                d->search_buf[0] = '\0';
+            } else {
+                size_t len = strlen(d->search_buf);
+                while (len > 0 && ((unsigned char)d->search_buf[len - 1] & 0xC0) == 0x80)
+                    len--;
+                if (len > 0) len--;
+                d->search_buf[len] = '\0';
+            }
+            d->tm_scroll_y = 0;
+            tm_rebuild_view(d);
+            return true;
+        }
+
+        if (key == KEY_DELETE) {
+            if ((mods & WL_MOD_CTRL) && d->search_buf[0] != '\0') {
+                d->search_buf[0] = '\0';
+                d->tm_scroll_y = 0;
+                tm_rebuild_view(d);
+            }
+            return true;
+        }
+
+        if ((mods & WL_MOD_CTRL) && (key == KEY_U || sym == 'u' || sym == 'U')) {
             d->search_buf[0] = '\0';
+            d->tm_scroll_y = 0;
+            tm_rebuild_view(d);
+            return true;
+        }
+
+        if ((mods & (WL_MOD_CTRL | WL_MOD_ALT | WL_MOD_SUPER)) || !utf8 || !utf8[0])
+            return false;
+
+        size_t cur = strlen(d->search_buf);
+        bool changed = false;
+        const char *p = utf8;
+        while (*p) {
+            unsigned char c = (unsigned char)*p;
+            if (c < 0x20 || c == 0x7f) {
+                p++;
+                continue;
+            }
+            size_t clen = utf8_char_len(c);
+            size_t avail = strlen(p);
+            if (clen > avail) break;
+            if (cur + clen >= sizeof(d->search_buf)) break;
+            memcpy(d->search_buf + cur, p, clen);
+            cur += clen;
+            d->search_buf[cur] = '\0';
+            p += clen;
+            changed = true;
+        }
+        if (changed) {
             d->tm_scroll_y = 0;
             tm_rebuild_view(d);
             return true;
@@ -2369,53 +1826,86 @@ static bool sm_dd_key(Widget *w, uint32_t key, uint32_t state,
         return false;
     }
 
-    if (key == KEY_BACKSPACE) {
-        if (mods & WL_MOD_CTRL) {
-            d->search_buf[0] = '\0';
-        } else {
-            size_t len = strlen(d->search_buf);
-            while (len > 0 && ((unsigned char)d->search_buf[len - 1] & 0xC0) == 0x80)
-                len--;
-            if (len > 0) len--;
-            d->search_buf[len] = '\0';
+    if (key == KEY_ESC) return false;
+
+    bool no_cmd = !(mods & (WL_MOD_CTRL | WL_MOD_ALT | WL_MOD_SUPER));
+    if ((key == KEY_TAB && !(mods & (WL_MOD_ALT | WL_MOD_SUPER))) ||
+        (no_cmd && (key == KEY_LEFT || key == KEY_RIGHT))) {
+        int next_tab = (d->active_tab == SM_TAB_OVERVIEW) ? SM_TAB_TASKMGR
+                                                          : SM_TAB_OVERVIEW;
+        sm_dd_switch_tab(w, next_tab);
+        return true;
+    }
+
+    if (!no_cmd) return false;
+
+    if (d->active_tab == SM_TAB_OVERVIEW) {
+        if (key == KEY_DOWN || key == KEY_J) {
+            sm_ov_scroll_by(w, 36);
+            return true;
         }
-        d->tm_scroll_y = 0;
-        tm_rebuild_view(d);
-        return true;
-    }
-
-    if ((mods & WL_MOD_CTRL) && (key == KEY_U || sym == 'u' || sym == 'U')) {
-        d->search_buf[0] = '\0';
-        d->tm_scroll_y = 0;
-        tm_rebuild_view(d);
-        return true;
-    }
-
-    if ((mods & (WL_MOD_CTRL | WL_MOD_ALT | WL_MOD_SUPER)) || !utf8 || !utf8[0])
+        if (key == KEY_UP || key == KEY_K) {
+            sm_ov_scroll_by(w, -36);
+            return true;
+        }
+        if (key == KEY_PAGEDOWN) {
+            sm_ov_scroll_by(w, 140);
+            return true;
+        }
+        if (key == KEY_PAGEUP) {
+            sm_ov_scroll_by(w, -140);
+            return true;
+        }
         return false;
-
-    size_t cur = strlen(d->search_buf);
-    bool changed = false;
-    const char *p = utf8;
-    while (*p) {
-        unsigned char c = (unsigned char)*p;
-        if (c < 0x20 || c == 0x7f) {
-            p++;
-            continue;
-        }
-        size_t clen = utf8_char_len(c);
-        size_t avail = strlen(p);
-        if (clen > avail) break;
-        if (cur + clen >= sizeof(d->search_buf)) break;
-        memcpy(d->search_buf + cur, p, clen);
-        cur += clen;
-        d->search_buf[cur] = '\0';
-        p += clen;
-        changed = true;
     }
-    if (changed) {
+
+    /* Task Manager keyboard navigation (search unfocused). */
+    if ((key == KEY_SLASH && !(mods & WL_MOD_SHIFT)) || sym == '/') {
+        d->search_focused = true;
+        return true;
+    }
+    if (key == KEY_DOWN || key == KEY_J) {
+        if (d->tm_nrow > 0) {
+            int cur = sm_tm_selected_row(d);
+            int next = (cur < 0) ? 0 : cur + 1;
+            sm_tm_select_row(w, next);
+        }
+        return true;
+    }
+    if (key == KEY_UP || key == KEY_K) {
+        if (d->tm_nrow > 0) {
+            int cur = sm_tm_selected_row(d);
+            int next = (cur <= 0) ? 0 : cur - 1;
+            sm_tm_select_row(w, next);
+        }
+        return true;
+    }
+    if (key == KEY_PAGEDOWN || key == KEY_PAGEUP) {
+        if (d->tm_nrow > 0) {
+            TmLayout l = sm_tm_layout(bar_dropdown_width(w->bar),
+                                      bar_dropdown_height(w->bar));
+            int page = l.list_h > DD_ROW_H ? l.list_h / DD_ROW_H : 1;
+            int cur = sm_tm_selected_row(d);
+            int next = (cur < 0) ? 0
+                     : (key == KEY_PAGEDOWN ? cur + page : cur - page);
+            sm_tm_select_row(w, next);
+        }
+        return true;
+    }
+    if (key == KEY_ENTER || key == KEY_KPENTER) {
+        int sel = sm_tm_selected_row(d);
+        if (sel >= 0 && sel < d->tm_nrow)
+            return sm_tm_kill_row(w, sel, render_now_ms());
+        return false;
+    }
+    if (key == KEY_G) {
+        bool had_sel = (d->hover_id >= SM_HOVER_ROW_BASE);
+        d->group_procs = !d->group_procs;
         d->tm_scroll_y = 0;
+        tm_clear_confirm(d);
         tm_rebuild_view(d);
+        if (had_sel)
+            d->hover_id = d->tm_nrow > 0 ? SM_HOVER_ROW_BASE : SM_HOVER_NONE;
         return true;
     }
     return false;
@@ -2474,15 +1964,14 @@ static void sm_destroy(Widget *w) {
         tm_free(d);
         free(d);
     }
-    if (g_sysmon.refcount > 0 && --g_sysmon.refcount == 0)
-        memset(&g_sysmon, 0, sizeof(g_sysmon));
+    sysmon_store_release();
 }
 
 Widget *sysmon_widget_create(Bar *bar, const Config *cfg) {
     Widget *w = calloc(1, sizeof(*w));
     SysmonData *d = calloc(1, sizeof(*d));
     if (!w || !d) { free(w); free(d); return NULL; }
-    g_sysmon.refcount++;
+    sysmon_store_acquire();
     snprintf(w->name, sizeof(w->name), "sysmon");
     w->bar = bar;
     w->data = d;
@@ -2492,6 +1981,10 @@ Widget *sysmon_widget_create(Bar *bar, const Config *cfg) {
     d->show_gpu = strstr(show, "gpu") != NULL;
     d->show_vram = strstr(show, "vram") != NULL;
     d->show_temp = strstr(show, "temp") != NULL;
+    const char *style = widget_opt_str(cfg, "sysmon", "style", "text");
+    if (strcmp(style, "bars") == 0) d->style = SM_STYLE_BARS;
+    else if (strcmp(style, "sparkline") == 0) d->style = SM_STYLE_SPARKLINE;
+    else d->style = SM_STYLE_TEXT;
     d->padding = widget_opt_int(cfg, "sysmon", "padding", 10);
     d->radius = widget_opt_int(cfg, "sysmon", "radius", 4);
     d->dd_columns = widget_opt_int(cfg, "sysmon", "dd_columns", 0);
@@ -2521,6 +2014,7 @@ Widget *sysmon_widget_create(Bar *bar, const Config *cfg) {
         .measure = sm_measure,
         .draw = sm_draw,
         .click = sm_click,
+        .tooltip = sm_tooltip,
         .tick = sm_tick,
         .dropdown_size = sm_dd_size,
         .dropdown_draw = sm_dd_draw,

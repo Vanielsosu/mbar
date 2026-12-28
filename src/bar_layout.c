@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "bar.h" /* bar_center_start inline */
+#include "core/vec.h"
 
 static int layout_measure(Widget *w, int height) {
     int mw = w->ops && w->ops->measure ? w->ops->measure(w, height) : 0;
@@ -14,14 +15,7 @@ static int layout_measure(Widget *w, int height) {
 }
 
 static int layout_reserve(BarLayout *l, int n) {
-    if (n <= l->cap) return 0;
-    int nc = l->cap ? l->cap : 8;
-    while (nc < n) nc *= 2;
-    LayoutBox *nb = realloc(l->boxes, (size_t)nc * sizeof(*nb));
-    if (!nb) return -1;
-    l->boxes = nb;
-    l->cap = nc;
-    return 0;
+    return VEC_GROW(l->boxes, l->cap, n, 8) ? 0 : -1;
 }
 
 int bar_layout_compute(BarLayout *layout, const BarLayoutSpec *spec,

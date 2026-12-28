@@ -13,19 +13,56 @@ local U = require("_util")
 
 local M = {}
 
-local function battery_capacity()
-    local out = U.exec(panel, "cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n1")
-    if not out then return nil end
-    local n = tonumber(out:match("(%d+)"))
+local cached_bat_path = nil
+local probed_bat = false
+
+local function read_capacity_file(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local s = f:read("*l")
+    f:close()
+    if not s then return nil end
+    local n = tonumber(s:match("(%d+)"))
     if n == nil or n < 0 or n > 100 then return nil end
     return n
+end
+
+local function probe_battery_path()
+    for i = 0, 3 do
+        local path = "/sys/class/power_supply/BAT" .. i .. "/capacity"
+        if read_capacity_file(path) ~= nil then
+            return path
+        end
+    end
+    return nil
+end
+
+local function battery_capacity(opts)
+    if opts and opts.battery_path then
+        return read_capacity_file(opts.battery_path)
+    end
+    if cached_bat_path then
+        local n = read_capacity_file(cached_bat_path)
+        if n ~= nil then return n end
+        -- Cached battery disappeared (e.g. hot-swap); re-probe once.
+        cached_bat_path = nil
+        probed_bat = false
+    end
+    if not probed_bat then
+        probed_bat = true
+        cached_bat_path = probe_battery_path()
+        if cached_bat_path then
+            return read_capacity_file(cached_bat_path)
+        end
+    end
+    return nil
 end
 
 function M.text(opts)
     opts = opts or {}
     local max_chars = U.opt_num(opts.max_chars, 16)
     if U.opt_bool(opts.show_battery, false) then
-        local n = battery_capacity()
+        local n = battery_capacity(opts)
         if n then
             local s = tostring(n) .. "%"
             if opts.label then s = opts.label .. " " .. s end

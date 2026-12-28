@@ -16,15 +16,19 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "bar.h"
 #include "bar_autohide.h"
 #include "bar_layout.h"
+#include "art_cache.h"
 #include "capture_cache.h"
+#include "core/reactor.h"
 #include "core/statebus.h"
 #include "config.h"
+#include "ctl.h"
 #include "icon.h"
 #include "platform/backend.h"
 #include "platform/mango_ipc.h"
@@ -4357,6 +4361,516 @@ static void test_default_layout_and_sound(void) {
 
 /* ------------------------------------------------------------------ */
 
+
+static void test_art_cache(void) {
+    /* Valid 1x1 red PNG (67 bytes), base64-encoded. */
+    static const char *png_b64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    char small_uri[256];
+    snprintf(small_uri, sizeof(small_uri), "data:image/png;base64,%s", png_b64);
+
+    cairo_surface_t *s1 = art_cache_get(small_uri, 32, 32, NULL, NULL);
+    CHECK(s1 != NULL, "art_cache: decodes valid data:image/png;base64 URI");
+    if (s1) {
+        CHECK(cairo_image_surface_get_width(s1) == 32 &&
+              cairo_image_surface_get_height(s1) == 32,
+              "art_cache: data:image surface scaled to 32x32");
+        cairo_surface_t *s2 = art_cache_get(small_uri, 32, 32, NULL, NULL);
+        CHECK(s2 == s1, "art_cache: second lookup hits LRU cache");
+        if (s2) cairo_surface_destroy(s2);
+        cairo_surface_destroy(s1);
+    }
+
+    /* Large (>1024 bytes) data:image URI with whitespace padding verifies the
+     * 1024-byte URI cap has been lifted. */
+    char big_uri[2048];
+    size_t pos = (size_t)snprintf(big_uri, sizeof(big_uri), "data:image/png;base64,");
+    memset(big_uri + pos, ' ', 1200);
+    pos += 1200;
+    snprintf(big_uri + pos, sizeof(big_uri) - pos, "%s", png_b64);
+    CHECK(strlen(big_uri) > 1024, "art_cache: test data URI exceeds 1024 bytes");
+    cairo_surface_t *s_big = art_cache_get(big_uri, 48, 48, NULL, NULL);
+    CHECK(s_big != NULL && cairo_image_surface_get_width(s_big) == 48,
+          "art_cache: decodes >1024-byte data:image URI");
+    if (s_big) cairo_surface_destroy(s_big);
+
+    /* Malformed base64 and non-image data URIs must fail cleanly. */
+    CHECK(art_cache_get("data:image/png;base64,!!!not-base64!!!", 32, 32, NULL, NULL) == NULL,
+          "art_cache: rejects invalid base64 payload");
+    CHECK(art_cache_get("data:text/plain;base64,SGVsbG8=", 32, 32, NULL, NULL) == NULL,
+          "art_cache: rejects non-image data URI");
+    CHECK(render_image_load_bytes((const unsigned char *)"not-an-image", 12, 32, 32, RENDER_MODE_FILL) == NULL,
+          "render_image_load_bytes: rejects corrupt image bytes");
+
+    art_cache_shutdown();
+}
+
+/* ------------------------------------------------------------------ */
+/* v0.10.1: config keys, easing, markup, inline visuals, ctl socket   */
+/* ------------------------------------------------------------------ */
+
+static void test_v010_config_keys(void) {
+    char err[MAX_ERROR];
+
+    /* 1. Default values on a minimal config. */
+    ConfigArena ca_def;
+    config_arena_init(&ca_def);
+    bool ok = config_load_str_keep(&ca_def, "[general]\nfont = \"Sans 10\"\n",
+                                   err, sizeof(err));
+    CHECK(ok, "v0.10.1 config: minimal config loads (%s)", err);
+    if (ok) {
+        CHECK(ca_def.cfg.animations == false &&
+              ca_def.cfg.animation_ms == 150 &&
+              ca_def.cfg.tooltip_delay_ms == 400 &&
+              ca_def.cfg.lua_hot_reload == true,
+              "v0.10.1 config: defaults (animations=%d animation_ms=%d "
+              "tooltip_delay_ms=%d lua_hot_reload=%d)",
+              ca_def.cfg.animations, ca_def.cfg.animation_ms,
+              ca_def.cfg.tooltip_delay_ms, ca_def.cfg.lua_hot_reload);
+    }
+
+    /* 2. Parsing explicit values. */
+    ConfigArena ca_exp;
+    config_arena_init(&ca_exp);
+    const char *explicit_toml =
+        "[general]\n"
+        "font = \"Sans 10\"\n"
+        "animations = true\n"
+        "animation_ms = 250\n"
+        "tooltip_delay_ms = 0\n"
+        "[lua]\n"
+        "hot_reload = false\n";
+    bool ok_exp = config_load_str_keep(&ca_exp, explicit_toml, err, sizeof(err));
+    CHECK(ok_exp, "v0.10.1 config: explicit config loads (%s)", err);
+    if (ok_exp) {
+        CHECK(ca_exp.cfg.animations == true &&
+              ca_exp.cfg.animation_ms == 250 &&
+              ca_exp.cfg.tooltip_delay_ms == 0 &&
+              ca_exp.cfg.lua_hot_reload == false,
+              "v0.10.1 config: explicit values parsed");
+    }
+
+    /* 3. Clamping for animation_ms (50..1000). */
+    ConfigArena ca_lo, ca_hi;
+    config_arena_init(&ca_lo);
+    config_arena_init(&ca_hi);
+    bool ok_lo = config_load_str_keep(&ca_lo,
+        "[general]\nfont = \"Sans 10\"\nanimation_ms = 10\n",
+        err, sizeof(err));
+    bool ok_hi = config_load_str_keep(&ca_hi,
+        "[general]\nfont = \"Sans 10\"\nanimation_ms = 5000\n",
+        err, sizeof(err));
+    CHECK(ok_lo && ca_lo.cfg.animation_ms == 50,
+          "v0.10.1 config: animation_ms=10 clamps to 50 (got %d)",
+          ca_lo.cfg.animation_ms);
+    CHECK(ok_hi && ca_hi.cfg.animation_ms == 1000,
+          "v0.10.1 config: animation_ms=5000 clamps to 1000 (got %d)",
+          ca_hi.cfg.animation_ms);
+    config_arena_destroy(&ca_lo);
+    config_arena_destroy(&ca_hi);
+
+    /* 4. Range validation rejects out-of-range tooltip_delay_ms. */
+    CHECK(!config_load_str("[general]\nfont = \"Sans 10\"\ntooltip_delay_ms = -1\n",
+                           err, sizeof(err)),
+          "v0.10.1 config: tooltip_delay_ms=-1 rejected (%s)", err);
+    CHECK(!config_load_str("[general]\nfont = \"Sans 10\"\ntooltip_delay_ms = 9999\n",
+                           err, sizeof(err)),
+          "v0.10.1 config: tooltip_delay_ms=9999 rejected (%s)", err);
+    if (ok) {
+        Config bad = ca_def.cfg;
+        bad.tooltip_delay_ms = -1;
+        CHECK(!config_validate(&bad, err, sizeof(err)),
+              "v0.10.1 config: config_validate rejects tooltip_delay_ms=-1");
+        bad = ca_def.cfg;
+        bad.tooltip_delay_ms = 9999;
+        CHECK(!config_validate(&bad, err, sizeof(err)),
+              "v0.10.1 config: config_validate rejects tooltip_delay_ms=9999");
+
+        /* 5. config_diff detects animations (GENERAL) and lua_hot_reload (LUA). */
+        Config mod = ca_def.cfg;
+        mod.animations = true;
+        unsigned d_anim = config_diff(&ca_def.cfg, &mod);
+        CHECK((d_anim & CONFIG_DIFF_GENERAL) != 0 &&
+              (d_anim & CONFIG_DIFF_LUA) == 0,
+              "v0.10.1 config: animations change sets CONFIG_DIFF_GENERAL (0x%x)", d_anim);
+
+        mod = ca_def.cfg;
+        mod.lua_hot_reload = false;
+        unsigned d_lua = config_diff(&ca_def.cfg, &mod);
+        CHECK((d_lua & CONFIG_DIFF_LUA) != 0 &&
+              (d_lua & CONFIG_DIFF_GENERAL) == 0,
+              "v0.10.1 config: [lua] hot_reload change sets CONFIG_DIFF_LUA (0x%x)", d_lua);
+    }
+
+    config_arena_destroy(&ca_exp);
+    config_arena_destroy(&ca_def);
+}
+
+static void test_anim_ease_out(void) {
+    CHECK(anim_ease_out(-0.5) == 0.0, "anim_ease_out(-0.5) == 0.0");
+    CHECK(anim_ease_out(0.0) == 0.0, "anim_ease_out(0.0) == 0.0");
+    CHECK(anim_ease_out(1.0) == 1.0, "anim_ease_out(1.0) == 1.0");
+    CHECK(anim_ease_out(1.5) == 1.0, "anim_ease_out(1.5) == 1.0");
+    double mid = anim_ease_out(0.5);
+    CHECK(mid > 0.5 && mid < 1.0 && fabs(mid - 0.875) < 1e-9,
+          "anim_ease_out(0.5) in (0.5, 1.0) and equals 0.875 (got %.6f)", mid);
+
+    bool monotonic = true;
+    double prev = anim_ease_out(0.0);
+    for (int i = 1; i <= 100; i++) {
+        double cur = anim_ease_out((double)i / 100.0);
+        if (!(cur > prev) || cur < 0.0 || cur > 1.0) {
+            monotonic = false;
+            break;
+        }
+        prev = cur;
+    }
+    CHECK(monotonic, "anim_ease_out strictly increasing on [0, 1]");
+}
+
+static void test_pango_markup(void) {
+    /* Test render_set_text_markup() directly on a standalone PangoContext
+     * (no FontConfig initialization, so LSan checks every allocation). */
+    PangoContext *ctx = pango_context_new();
+    PangoLayout *layout = pango_layout_new(ctx);
+
+    bool used = render_set_text_markup(layout, "<b>hello</b>", false);
+    CHECK(!used && strcmp(pango_layout_get_text(layout), "<b>hello</b>") == 0,
+          "markup: markup=false keeps literal '<b>hello</b>'");
+
+    used = render_set_text_markup(layout, "<b>hello</b>", true);
+    CHECK(used && strcmp(pango_layout_get_text(layout), "hello") == 0 &&
+          pango_layout_get_attributes(layout) != NULL,
+          "markup: markup=true parses '<b>hello</b>' to 'hello' with attrs");
+
+    used = render_set_text_markup(layout,
+        "<span foreground='#ff0000'>red</span>", true);
+    CHECK(used && strcmp(pango_layout_get_text(layout), "red") == 0 &&
+          pango_layout_get_attributes(layout) != NULL,
+          "markup: markup=true parses <span foreground> to 'red'");
+
+    used = render_set_text_markup(layout, "<b>unclosed & raw", true);
+    CHECK(!used &&
+          strcmp(pango_layout_get_text(layout), "<b>unclosed & raw") == 0 &&
+          pango_layout_get_attributes(layout) == NULL,
+          "markup: invalid XML falls back to plain text with NULL attributes");
+
+    used = render_set_text_markup(layout, "plain", false);
+    CHECK(!used && strcmp(pango_layout_get_text(layout), "plain") == 0 &&
+          pango_layout_get_attributes(layout) == NULL,
+          "markup: markup=false clears prior attributes");
+
+    g_object_unref(layout);
+    g_object_unref(ctx);
+
+    /* Run Cairo/Pango draw_text_ex() shaping in a child process so ASan/UBSan
+     * verifies the full render path without libfontconfig's process-global
+     * cache tripping LSan in the parent test binary. */
+    fflush(NULL);
+    pid_t pid = fork();
+    CHECK(pid >= 0, "markup: fork for draw_text_ex succeeds");
+    if (pid == 0) {
+        cairo_surface_t *sur =
+            cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 200, 40);
+        cairo_t *cr = cairo_create(sur);
+        PangoLayout *cl = pango_cairo_create_layout(cr);
+        PangoFontDescription *desc =
+            pango_font_description_from_string("Sans 10");
+        pango_layout_set_font_description(cl, desc);
+
+        draw_text_ex(cr, cl, "<span foreground='#00ff00'><b>bold</b></span>",
+                     4, 4, 180, 32, "#ffffff", false, true);
+        int ok = (pango_layout_get_attributes(cl) == NULL);
+
+        draw_text(cr, cl, "plain", 4, 4, 180, 32, "#ffffff", false);
+        ok = ok && (pango_layout_get_attributes(cl) == NULL) &&
+             (strcmp(pango_layout_get_text(cl), "plain") == 0);
+
+        pango_font_description_free(desc);
+        g_object_unref(cl);
+        cairo_destroy(cr);
+        cairo_surface_destroy(sur);
+        _exit(ok ? 0 : 1);
+    } else if (pid > 0) {
+        int st = 0;
+        CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+              WEXITSTATUS(st) == 0,
+              "markup: draw_text_ex(..., true) clears attrs and subsequent draw_text stays plain");
+    }
+}
+
+static void surface_clear_transparent(cairo_t *cr) {
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+}
+
+static int count_nonzero_pixels(cairo_surface_t *sur, int rx, int ry, int rw, int rh) {
+    cairo_surface_flush(sur);
+    const unsigned char *data = cairo_image_surface_get_data(sur);
+    int stride = cairo_image_surface_get_stride(sur);
+    int w = cairo_image_surface_get_width(sur);
+    int h = cairo_image_surface_get_height(sur);
+    int x0 = rx < 0 ? 0 : rx;
+    int y0 = ry < 0 ? 0 : ry;
+    int x1 = rx + rw > w ? w : rx + rw;
+    int y1 = ry + rh > h ? h : ry + rh;
+    int count = 0;
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            uint32_t px = 0;
+            memcpy(&px, data + y * stride + x * 4, sizeof(px));
+            if (px != 0) count++;
+        }
+    }
+    return count;
+}
+
+static int count_red_pixels(cairo_surface_t *sur, int rx, int ry, int rw, int rh) {
+    cairo_surface_flush(sur);
+    const unsigned char *data = cairo_image_surface_get_data(sur);
+    int stride = cairo_image_surface_get_stride(sur);
+    int w = cairo_image_surface_get_width(sur);
+    int h = cairo_image_surface_get_height(sur);
+    int x0 = rx < 0 ? 0 : rx;
+    int y0 = ry < 0 ? 0 : ry;
+    int x1 = rx + rw > w ? w : rx + rw;
+    int y1 = ry + rh > h ? h : ry + rh;
+    int count = 0;
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            uint32_t px = 0;
+            memcpy(&px, data + y * stride + x * 4, sizeof(px));
+            unsigned r = (px >> 16) & 0xffu;
+            if (r > 0) count++;
+        }
+    }
+    return count;
+}
+
+static void test_inline_progress_and_sparkline(void) {
+    cairo_surface_t *sur = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 160, 48);
+    cairo_t *cr = cairo_create(sur);
+
+    /* draw_inline_progress: frac = 0.0, 0.5, 1.0, -0.5, 2.0 */
+    surface_clear_transparent(cr);
+    draw_inline_progress(cr, 10, 16, 100, 10, 0.0, "#ff0000", "#0000ff80");
+    CHECK(count_nonzero_pixels(sur, 10, 16, 100, 10) > 0 &&
+          count_red_pixels(sur, 10, 16, 100, 10) == 0,
+          "inline_progress: frac=0.0 paints track only");
+
+    surface_clear_transparent(cr);
+    draw_inline_progress(cr, 10, 16, 100, 10, 0.5, "#ff0000", "#0000ff80");
+    CHECK(count_nonzero_pixels(sur, 10, 16, 100, 10) > 0 &&
+          count_red_pixels(sur, 10, 16, 50, 10) > 0 &&
+          count_red_pixels(sur, 70, 16, 40, 10) == 0,
+          "inline_progress: frac=0.5 paints fill in left half and track in right");
+
+    surface_clear_transparent(cr);
+    draw_inline_progress(cr, 10, 16, 100, 10, 1.0, "#ff0000", "#0000ff80");
+    CHECK(count_nonzero_pixels(sur, 10, 16, 100, 10) > 0 &&
+          count_red_pixels(sur, 70, 16, 40, 10) > 0,
+          "inline_progress: frac=1.0 fills entire track");
+
+    surface_clear_transparent(cr);
+    draw_inline_progress(cr, 10, 16, 100, 10, -0.5, "#ff0000", "#0000ff80");
+    CHECK(count_nonzero_pixels(sur, 10, 16, 100, 10) > 0 &&
+          count_red_pixels(sur, 10, 16, 100, 10) == 0,
+          "inline_progress: frac=-0.5 clamps to 0.0");
+
+    surface_clear_transparent(cr);
+    draw_inline_progress(cr, 10, 16, 100, 10, 2.0, "#ff0000", "#0000ff80");
+    CHECK(count_nonzero_pixels(sur, 10, 16, 100, 10) > 0 &&
+          count_red_pixels(sur, 70, 16, 40, 10) > 0 &&
+          count_nonzero_pixels(sur, 115, 0, 45, 48) == 0,
+          "inline_progress: frac=2.0 clamps to 1.0 without overflowing");
+
+    /* draw_sparkline: n=0 (no-op), n=1, n=8 auto-scaled, n=8 constant, explicit [0,100] fill/nofill */
+    static const double vals_var[8] = { 10, 40, 25, 80, 60, 95, 30, 55 };
+    static const double vals_const[8] = { 42, 42, 42, 42, 42, 42, 42, 42 };
+
+    surface_clear_transparent(cr);
+    draw_sparkline(cr, 10, 8, 120, 32, vals_var, 0, 0.0, 0.0, "#00ff88", true);
+    draw_sparkline(cr, 10, 8, 120, 32, NULL, 0, 0.0, 0.0, "#00ff88", false);
+    CHECK(count_nonzero_pixels(sur, 0, 0, 160, 48) == 0,
+          "sparkline: n=0 is a safe no-op");
+
+    surface_clear_transparent(cr);
+    draw_sparkline(cr, 10, 8, 120, 32, vals_var, 1, 0.0, 0.0, "#00ff88", true);
+    CHECK(count_nonzero_pixels(sur, 10, 8, 120, 32) > 0,
+          "sparkline: n=1 paints non-zero pixels");
+
+    surface_clear_transparent(cr);
+    draw_sparkline(cr, 10, 8, 120, 32, vals_var, 8, 0.0, 0.0, "#00ff88", true);
+    CHECK(count_nonzero_pixels(sur, 10, 8, 120, 32) > 0,
+          "sparkline: n=8 auto-scaled (min=0, max=0) paints non-zero pixels");
+
+    surface_clear_transparent(cr);
+    draw_sparkline(cr, 10, 8, 120, 32, vals_const, 8, 0.0, 0.0, "#00ff88", false);
+    CHECK(count_nonzero_pixels(sur, 10, 8, 120, 32) > 0,
+          "sparkline: n=8 constant values paints non-zero pixels");
+
+    surface_clear_transparent(cr);
+    draw_sparkline(cr, 10, 8, 120, 32, vals_var, 8, 0.0, 100.0, "#00ff88", false);
+    int px_nofill = count_nonzero_pixels(sur, 10, 8, 120, 32);
+
+    surface_clear_transparent(cr);
+    draw_sparkline(cr, 10, 8, 120, 32, vals_var, 8, 0.0, 100.0, "#00ff88", true);
+    int px_fill = count_nonzero_pixels(sur, 10, 8, 120, 32);
+
+    CHECK(px_nofill > 0 && px_fill > px_nofill,
+          "sparkline: explicit [0,100] renders both fill=false (%d px) and fill=true (%d px)",
+          px_nofill, px_fill);
+
+    cairo_destroy(cr);
+    cairo_surface_destroy(sur);
+}
+
+typedef struct {
+    Reactor *reactor;
+    bool ping_seen;
+    bool fail_seen;
+    bool stop_seen;
+    bool timed_out;
+} CtlTestCtx;
+
+static bool test_ctl_on_command(void *ud, const char *cmd, char *out, size_t out_cap) {
+    CtlTestCtx *ctx = ud;
+    if (strcmp(cmd, "ping") == 0) {
+        ctx->ping_seen = true;
+        snprintf(out, out_cap, "pong");
+        return true;
+    }
+    if (strcmp(cmd, "fail") == 0) {
+        ctx->fail_seen = true;
+        snprintf(out, out_cap, "nope");
+        return false;
+    }
+    if (strcmp(cmd, "stop") == 0) {
+        ctx->stop_seen = true;
+        snprintf(out, out_cap, "stopping");
+        reactor_stop(ctx->reactor);
+        return true;
+    }
+    snprintf(out, out_cap, "unknown");
+    return false;
+}
+
+static void test_ctl_safety_timeout(void *ud, int timer_id) {
+    (void)timer_id;
+    CtlTestCtx *ctx = ud;
+    ctx->timed_out = true;
+    reactor_stop(ctx->reactor);
+}
+
+static void test_ctl_socket_and_roundtrip(void) {
+    /* 1. ctl_default_socket_path() respects MBAR_CTL_SOCKET and falls back cleanly. */
+    SavedEnv old_ctl = env_save("MBAR_CTL_SOCKET");
+    SavedEnv old_xdg = env_save("XDG_RUNTIME_DIR");
+    SavedEnv old_wld = env_save("WAYLAND_DISPLAY");
+
+    char path[256];
+    setenv("MBAR_CTL_SOCKET", "/tmp/mbar-override-unit.sock", 1);
+    CHECK(ctl_default_socket_path(path, sizeof(path)) &&
+          strcmp(path, "/tmp/mbar-override-unit.sock") == 0,
+          "ctl: MBAR_CTL_SOCKET override honoured (got '%s')", path);
+
+    unsetenv("MBAR_CTL_SOCKET");
+    setenv("XDG_RUNTIME_DIR", "/tmp/mbar-xdg-unit", 1);
+    setenv("WAYLAND_DISPLAY", "wayland-7", 1);
+    CHECK(ctl_default_socket_path(path, sizeof(path)) &&
+          strcmp(path, "/tmp/mbar-xdg-unit/mbar-wayland-7.sock") == 0,
+          "ctl: fallback uses XDG_RUNTIME_DIR + WAYLAND_DISPLAY (got '%s')", path);
+
+    unsetenv("XDG_RUNTIME_DIR");
+    unsetenv("WAYLAND_DISPLAY");
+    CHECK(ctl_default_socket_path(path, sizeof(path)) &&
+          strncmp(path, "/tmp/mbar-", 10) == 0 &&
+          strstr(path, ".sock") != NULL,
+          "ctl: fallback uses /tmp when XDG_RUNTIME_DIR unset (got '%s')", path);
+
+    env_restore(&old_ctl);
+    env_restore(&old_xdg);
+    env_restore(&old_wld);
+
+    /* 2. ctl_send() against a nonexistent socket returns 1 and fills resp_out. */
+    char missing_sock[128];
+    snprintf(missing_sock, sizeof(missing_sock),
+             "/tmp/mbar-unit-missing-%ld.sock", (long)getpid());
+    unlink(missing_sock);
+    char resp[256] = "";
+    int rc = ctl_send(missing_sock, "ping", resp, sizeof(resp));
+    CHECK(rc == 1 && strncmp(resp, "err ", 4) == 0,
+          "ctl: nonexistent socket returns 1 with error resp ('%s')", resp);
+
+    /* 3. Full Unix socket server + client round-trip with fork(). */
+    char sock_path[128];
+    snprintf(sock_path, sizeof(sock_path),
+             "/tmp/mbar-unit-ctl-%ld.sock", (long)getpid());
+    unlink(sock_path);
+
+    Reactor *r = reactor_new();
+    CHECK(r != NULL, "ctl: reactor_new succeeds");
+    if (!r) return;
+
+    CtlTestCtx ctx = { .reactor = r };
+    CtlCallbacks cb = { .on_command = test_ctl_on_command };
+    CtlServer *srv = ctl_server_create(r, sock_path, &cb, &ctx);
+    CHECK(srv != NULL && strcmp(ctl_server_path(srv), sock_path) == 0,
+          "ctl: ctl_server_create binds '%s'", sock_path);
+    if (!srv) {
+        reactor_destroy(r);
+        unlink(sock_path);
+        return;
+    }
+
+    int safety_tid = reactor_add_timer(r, 3000, false, test_ctl_safety_timeout, &ctx);
+    CHECK(safety_tid > 0, "ctl: safety timer registered");
+
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        char r1[128] = "", r2[128] = "", r3[128] = "";
+        int c1 = ctl_send(sock_path, "ping", r1, sizeof(r1));
+        int c2 = ctl_send(sock_path, "fail", r2, sizeof(r2));
+        int c3 = ctl_send(sock_path, "stop", r3, sizeof(r3));
+        bool child_ok = (c1 == 0 && strcmp(r1, "ok pong") == 0) &&
+                        (c2 == 1 && strcmp(r2, "err nope") == 0) &&
+                        (c3 == 0 && strcmp(r3, "ok stopping") == 0);
+        _exit(child_ok ? 0 : 1);
+    }
+
+    CHECK(pid > 0, "ctl: fork succeeded");
+    if (pid > 0) {
+        int rr = reactor_run(r);
+        int status = 0;
+        pid_t w;
+        do {
+            w = waitpid(pid, &status, 0);
+        } while (w < 0 && errno == EINTR);
+
+        CHECK(rr == 0 && !ctx.timed_out,
+              "ctl: reactor exited cleanly without safety timeout (rr=%d timed_out=%d)",
+              rr, ctx.timed_out);
+        CHECK(ctx.ping_seen && ctx.fail_seen && ctx.stop_seen,
+              "ctl: server processed ping, fail, and stop");
+        CHECK(w == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+              "ctl: child client verified all 3 replies (exit=%d)",
+              WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+    }
+
+    if (safety_tid > 0 && !ctx.timed_out)
+        reactor_cancel_timer(r, safety_tid);
+    ctl_server_destroy(srv);
+    reactor_destroy(r);
+
+    struct stat st;
+    CHECK(lstat(sock_path, &st) != 0 && errno == ENOENT,
+          "ctl: ctl_server_destroy unlinked socket file");
+}
+
 int main(void) {
     test_parse_color();
     test_config();
@@ -4394,6 +4908,12 @@ int main(void) {
     test_bar_round_margin_border();
     test_capture_cache_and_shm();
     test_default_layout_and_sound();
+    test_art_cache();
+    test_v010_config_keys();
+    test_anim_ease_out();
+    test_pango_markup();
+    test_inline_progress_and_sparkline();
+    test_ctl_socket_and_roundtrip();
 
     icon_clear_cache();
 

@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.10.0
+Version:        0.10.1
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -25,6 +25,7 @@ Requires:       dbus-libs
 Requires:       lua
 Recommends:     grim
 Recommends:     librsvg2
+Recommends:     webp-pixbuf-loader
 Recommends:     NetworkManager
 Recommends:     curl
 Suggests:       pipewire-utils
@@ -55,6 +56,14 @@ engine.
 /usr/share/mbar
 
 %changelog
+* Mon Dec 28 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.10.1-1
+- Bar hover tooltips (`tooltip_delay_ms`), universal drop-down keyboard navigation, and opt-in micro-animations (`animations`, `animation_ms`).
+- Lua: opt-in Pango markup, inline progress bars/sparklines and sysmon styles; targeted inotify hot-reload (`[lua] hot_reload`, `reload-lua`); shared `_ipc`/`_util` async helpers.
+- Runtime control CLI: `mbar --ctl status/reload/reload-lua/bar/dnd/publish/quit`.
+- Fixed drop-down flicker/SHM buffer retirement and trimmed oversized black/transparent padding from toplevel previews.
+- Wayland protocol sources generated at build time via `wayland-scanner`; sysmon split into store/UI; docs consolidated into Bundled Lua Widgets and CONTRIBUTING added.
+- Tests: C 993, core 108, bytebuf 100, Lua 438; warning-free, ASan/UBSan clean. Packaging, guides and example `config.toml` updated for 0.10.1.
+
 * Sat Dec 26 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.10.0-1
 - Grouped-card drop-down overhaul with shared palette tokens, sliders, images, action rows, scrolling and hover styling across built-in widgets.
 - Sysmon: Overview and Task Manager tabs (search, sorting, grouping, one-second refresh, lazy `/proc` sampling and SIGTERM/SIGKILL actions); up to 256 CPUs with automatic 1–4 core columns.

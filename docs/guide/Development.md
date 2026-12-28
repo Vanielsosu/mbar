@@ -1,10 +1,10 @@
 # Development
 
-The 0.9.x architecture (Reactor, StateBus, ConfigArena, bar split, Lua host,
-static archives, `CompositorBackend` seam, pill containers, native capture
-cache, notification sounds) is described in
-[Architecture](../ARCHITECTURE.md), with the phased change history in
-[SPEC sections 12.16–12.22](../SPEC.md).
+mbar 0.10.1 is a C11 Wayland client built around a small Reactor/StateBus
+core with static archives, a `CompositorBackend` seam, a native capture cache
+and an embedded Lua widget host. The architecture is described in
+[Architecture](../ARCHITECTURE.md); release history and verification notes
+live in [CHANGELOG.md](../../CHANGELOG.md).
 
 ## Layout
 
@@ -13,15 +13,15 @@ for the complete file-by-file tree and static-archive breakdown:
 
 | Path | Contents |
 |---|---|
-| `src/main.c`, `src/version.h` | thin CLI entry point (flags documented in [Installation](Installation.md#configuration)) and `MBAR_VERSION` (`0.10.0`) |
+| `src/main.c`, `src/version.h` | thin CLI entry point (flags documented in [Installation](Installation.md#configuration)) and `MBAR_VERSION` (`0.10.1`) |
 | `src/core/` | `app`, `reactor` event loop, `arena` allocator, `statebus`, `bytebuf`, `dbus_glue` |
 | `src/platform/` | `CompositorBackend` vtable seam (`backend.h`) and MangoWM IPC socket backend (`mango_ipc.{c,h}`) |
-| `src/bar*.c`, `src/widget.{c,h}` | bar coordinator, pure layout/autohide engines, `src/bar_dropdown.c` (declarations in `src/bar_internal.h`), widget factory |
-| `src/widgets/` | built-in widgets (`taglist`, `taskbar`, `tray`, `clock`, `pill`, `weather`, `sysmon`, `notifications`, `caffeine`, `keyboard` + `keyboard_parse.c`) |
-| `src/lua_*.c` | Lua host, per-widget environments, drop-down rows, StateBus API, child processes (`exec`/`watch`/`exec_async`) |
-| `src/` (services & gfx) | `config`, `log`, `wayland`, `render`, `theme`, `icon`, `capture`, `capture_cache`, `notify`, `toast`, `tray`/`dbusmenu`, `wallpaper`, generated Wayland protocols |
-| `protocols/` | bundled `wlr-layer-shell-unstable-v1`, `idle-inhibit-unstable-v1`, `cursor-shape-v1` (MIT), `ext-foreign-toplevel-list-v1` (HPND), `ext-image-capture-source-v1` and `ext-image-copy-capture-v1` (Expat/MIT) protocol XMLs |
-| `modules/` | shared helpers (`_util.lua`, `_pactl.lua`) and 12 bundled Lua widget modules |
+| `src/bar*.c`, `src/widget.{c,h}` | bar coordinator, pure layout/autohide engines, `src/bar_dropdown.c` and `src/bar_tooltip.c` (declarations in `src/bar_internal.h`), widget factory |
+| `src/widgets/` | built-in widgets (`taglist`, `taskbar`, `tray`, `clock`, `pill`, `weather`, `sysmon_store`/`sysmon_ui`, `notifications`, `caffeine`, `keyboard` + `keyboard_parse.c`) |
+| `src/lua_*.c` | Lua host, per-widget environments, `lua_dropdown.c` drop-down model, `lua_reload.{h,c}` inotify hot-reload, StateBus API, child processes (`exec`/`watch`/`exec_async`) |
+| `src/` (services & gfx) | `config`, `ctl.{h,c}` runtime control socket, `log`, `wayland`, `render`, `theme`, `icon`, `capture`, `capture_cache`, `art_cache`, `notify`, `toast`, `tray`/`dbusmenu`, `wallpaper` |
+| `protocols/` | bundled `wlr-layer-shell-unstable-v1`, `idle-inhibit-unstable-v1`, `cursor-shape-v1` (MIT), `ext-foreign-toplevel-list-v1` (HPND), `ext-image-capture-source-v1` and `ext-image-copy-capture-v1` (Expat/MIT) protocol XMLs, compiled at build time into `src/generated/` |
+| `modules/` | shared helpers (`_ipc.lua`, `_util.lua`, `_pactl.lua`) and 12 bundled Lua widget modules |
 | `icons/`, `sounds/`, `config/` | 23 bundled PNG icons, 5 synthesized notification WAV presets, and the minimal example `config/config.toml` |
 | `tests/` | C unit tests (`test_unit.c`), `core_selftest.c`, `bytebuf_selftest.c`, fixtures and offline Lua tests (`lua/test_modules.lua`) |
 | `docs/` | implementation specification ([SPEC.md](../SPEC.md)), [Architecture](../ARCHITECTURE.md) and this user guide (`docs/guide/`) |
@@ -39,14 +39,20 @@ make test               # C unit, core/bytebuf selftests + offline Lua module te
 ```
 
 The build produces four internal static archives — `libmbar_core.a`
-(`src/core/*`, `src/config.c`, `src/log.c`), `libmbar_gfx.a` (`render`,
-`theme`, `icon`, `capture`, `capture_cache`), `libmbar_wayland.a` (`wayland`,
-`mango_ipc`, `xdg-popup-stub`, generated layer-shell, idle-inhibit,
-cursor-shape and `ext-*` capture/toplevel protocols), `libmbar_services.a`
-(`notify`, `toast`, `tray`, `tray_icon`, `dbusmenu`, `wallpaper`) — and links
-the UI objects (`src/main.c`, `bar*`, `widget`, `lua*`, `widgets/*` including
-`pill.c`) against them with `-Wl,--start-group … -Wl,--end-group`. `make clean`
-removes the archives and object files.
+(`src/core/*`, `src/config.c`, `src/ctl.c`, `src/log.c`), `libmbar_gfx.a`
+(`render`, `theme`, `icon`, `capture`, `capture_cache`, `art_cache`),
+`libmbar_wayland.a` (`wayland`, `mango_ipc`, `xdg-popup-stub`, generated
+layer-shell, idle-inhibit, cursor-shape and `ext-*` capture/toplevel
+protocols), `libmbar_services.a` (`notify`, `toast`, `tray`, `tray_icon`,
+`dbusmenu`, `wallpaper`) — and links the UI objects (`src/main.c`, `bar*`
+including `bar_tooltip.c`, `widget`, `lua*`, `widgets/*` including `pill.c`)
+against them with `-Wl,--start-group … -Wl,--end-group`. `make clean` removes
+the archives, generated protocols and object files.
+
+Wayland protocol C/H sources are generated at build time with `wayland-scanner`
+(provided by the Wayland development package — e.g. `libwayland-dev` pulls
+`libwayland-bin` on Debian/Ubuntu, and Arch's `wayland` package provides the
+tool) from `protocols/*.xml` into the gitignored `src/generated/` directory.
 
 Header dependencies are generated per object with `-MMD -MP` and included with
 `-include $(DEPS)`, so editing a header rebuilds only the objects that include
@@ -56,7 +62,7 @@ it (the old full-rebuild `HDR` variable is gone). `.gitignore` ignores `*.d` and
 `make test` builds and runs all four suites (`tests/test_unit`,
 `tests/core_selftest`, `tests/bytebuf_selftest`, and
 `tests/lua/test_modules.lua`); release check counts are recorded in
-[README.md](../../README.md) and [SPEC](../SPEC.md).
+[CHANGELOG.md](../../CHANGELOG.md) and [README.md](../../README.md).
 
 Live smoke test inside a MangoWM session (`mmsg` below is MangoWM's optional CLI
 helper for inspecting compositor state; mbar itself talks to MangoWM over
@@ -95,8 +101,8 @@ checks the pin against the tag's tarball. For end-user installation steps, see
 Version lives in `Makefile` (`VERSION`), `PKGBUILD` (`pkgver`), `rpm/mbar.spec`
 (`Version`), `packaging/nfpm.yaml` (`version`), `debian/changelog`,
 `src/version.h` (`MBAR_VERSION`) and the `config/config.toml` header comment
-(currently `0.10.0`); release docs (README, Installation, Backends, SPEC
-changelog) use the same version in sections and artifact names.
+(currently `0.10.1`); release docs (README, Installation, Backends, CHANGELOG)
+use the same version in sections and artifact names.
 
 ## Continuous integration
 
@@ -122,7 +128,7 @@ make SANITIZE=1 test
 ```
 
 Release verification notes and per-release test counts live in
-[SPEC sections 12.16–12.22](../SPEC.md) and [README.md](../../README.md).
+[CHANGELOG.md](../../CHANGELOG.md) and [README.md](../../README.md).
 
 Runtime diagnostics: see [Installation](Installation.md#configuration) for CLI
 flags (`--log FILE`, `-p`, etc.),

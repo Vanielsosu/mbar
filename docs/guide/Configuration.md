@@ -32,7 +32,7 @@ default and accepted value is documented in [Widget-Options](Widget-Options.md).
 `FILE`:
 
 ```text
-2026-12-16 02:40:23 [INFO] [startup] mbar 0.10.0 starting (log opened)
+2026-12-16 02:40:23 [INFO] [startup] mbar 0.10.1 starting (log opened)
 2026-12-16 02:40:23 [WARN] mbar: warning: IPC watch 'watch all-clients' unavailable, falling back to polling
 2026-12-16 03:10:23 [MEM] periodic: rss=18240 kB data=9024 kB
 2026-12-16 03:10:23 [INFO] [cache] icons=42 lua=310 kB
@@ -90,6 +90,42 @@ kill -HUP "$(pidof mbar)"
   exit cleanly. Bars are recreated only for outputs that currently exist; a
   monitor that is gone gets no bar from that reload.
 
+## Runtime control (`mbar --ctl`)
+
+A running mbar instance listens on a per-session Unix domain socket so scripts,
+keybindings and compositors can query or control the panel at runtime without
+signals:
+
+```sh
+mbar [--ctl-socket PATH] --ctl <command> [args...]
+```
+
+- `--ctl-socket PATH` overrides the socket path on both the running daemon and
+  `--ctl` client invocations (also accepted as `--ctl-socket=PATH`).
+- When omitted, mbar checks `$MBAR_CTL_SOCKET`, then defaults to
+  `$XDG_RUNTIME_DIR/mbar-$WAYLAND_DISPLAY.sock` (falling back to
+  `/tmp/mbar-<uid>-$WAYLAND_DISPLAY.sock` when `XDG_RUNTIME_DIR` is unset).
+- Every command returns a single-line reply: `ok` or `ok <detail>` on stdout
+  with exit status `0`, or `err <detail>` on stderr with exit status `1`.
+
+| Command | Description |
+|---|---|
+| `status` | print runtime summary (`version`, bar/output counts, DND state, active theme, Lua heap) |
+| `reload` | reload the configuration file and Lua modules in place (same as `SIGHUP`) |
+| `reload-lua [name]` | reload only `lua:<name>` widgets (dashes normalised to `_`), or all Lua widgets when `name` is omitted |
+| `bar show\|hide\|toggle [output]` | show, hide or toggle all bars, or only bars matching `output` (e.g. `DP-1`) |
+| `dnd on\|off\|toggle` | set or toggle notification Do Not Disturb (omitting the argument or passing `status` queries current state) |
+| `publish <topic> [payload]` | publish a built-in or custom StateBus topic with an optional string payload to Lua subscribers |
+| `quit` | shut down the running mbar instance cleanly |
+
+```sh
+mbar --ctl status
+mbar --ctl bar toggle DP-1
+mbar --ctl dnd toggle
+mbar --ctl reload-lua audio
+mbar --ctl publish my_topic "hello"
+```
+
 ## [general]
 
 | Key | Default | Description |
@@ -99,6 +135,9 @@ kill -HUP "$(pidof mbar)"
 | `refresh_interval_ms` | `1000` | fallback polling interval, used only while a MangoWM IPC socket watch stream (`all-monitors`, `all-clients`, `keyboardlayout`) is unavailable; with the streams open, state changes arrive as events |
 | `autohide` | `false` | global default used by bars without their own `autohide` |
 | `hide_delay_ms` | `600` | delay before an autohide bar hides |
+| `animations` | `false` | opt-in micro-animations (bar hover pill fade, drop-down/tooltip fade-in, toast fade-in/fade-out, autohide slide) with zero idle timers when settled |
+| `animation_ms` | `150` | duration in milliseconds for micro-animations (`50..1000`) |
+| `tooltip_delay_ms` | `400` | hover delay in milliseconds before showing bar tooltips (`0..5000`; `0` disables tooltips) |
 | `theme` | `none` | colour palette: `none`, `auto`, `gtk` or `qt` |
 | `icons-path` | `""` | folder with custom icon files used by `icon = "name"` options and Lua `M.icon()`; also accepted as `icons_path` |
 | `opacity` | `100` | global whole-element opacity percentage (`0`..`100`, optional `%`); inherited by bars, drop-downs and toasts |
@@ -431,6 +470,16 @@ padding = 8
 spacing = 6
 ```
 
+## [lua]
+
+Configures custom Lua widget discovery and live reloading (see
+[Lua Widgets](Lua-Widgets.md)).
+
+| Key | Default | Description |
+|---|---|---|
+| `dir` | `$XDG_CONFIG_HOME/mbar/widgets` (else `~/.config/mbar/widgets`) | folder searched first for custom `lua:<name>` modules (`<modname>.lua` or `<modname>/init.lua`) |
+| `hot_reload` | `true` | automatically hot-reload edited Lua modules via `inotify` (150 ms debounce; reloads only affected `lua:<name>` widgets, or all Lua widgets when a shared `_*.lua` helper changes) |
+
 ## [notifications]
 
 Configures the built-in `org.freedesktop.Notifications` server, history ring
@@ -492,6 +541,7 @@ items = [
 
 Built-in widgets read `[widget.<type>]`; Lua widgets read
 `[widget.lua.<name>]`. Every option, default and accepted value is listed in
-[Widget-Options](Widget-Options.md); interactions live on the
-[Widgets](Widgets.md), [Lua Widgets](Lua-Widgets.md) and per-module pages. The
-bar section above covers the shared bar/pill options.
+[Widget-Options](Widget-Options.md); interactions live in
+[Widgets](Widgets.md), [Lua Widgets](Lua-Widgets.md),
+[Bundled Lua Widgets](Bundled-Lua-Widgets.md), and
+[Custom IPC (Lua)](Custom-IPC-Lua.md).

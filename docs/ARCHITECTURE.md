@@ -1,6 +1,6 @@
 # mbar architecture
 
-This page describes how mbar 0.9.x is put together: the runtime layers, the
+This page describes how mbar 0.10.1 is put together: the runtime layers, the
 event/reload model, the widget and Lua hosts, the compositor backend seam, the
 internal build archives and the test strategy. It is meant for contributors
 who need to change the internals or reuse pieces of mbar.
@@ -18,14 +18,18 @@ src/main.c                 thin CLI entry point (flags in guide/Installation.md)
     ├── src/core/reactor.{h,c}     single-poll event loop, timer heap, signalfd
     ├── src/core/statebus.{h,c}    topic fan-out for state changes
     ├── src/config.{h,c}           transactional arena-backed config + diff
+    ├── src/ctl.{h,c}              Unix socket control server + `--ctl` CLI client
     ├── src/platform/backend.h     CompositorBackend vtable + NULL-safe wrappers
     │   └── src/platform/mango_ipc.{h,c}  first backend ("mango")
-    ├── src/bar.{h,c} + bar_layout / bar_autohide / bar_dropdown
+    ├── src/bar.{h,c} + bar_layout / bar_autohide / bar_dropdown / bar_tooltip
     │   ├── src/widget.{h,c}       widget factory and lifecycle
     │   └── src/widgets/*.c        built-in widgets
-    ├── src/lua_widget.{h,c}       Lua host, module envs, drop-down model
-    │   └── src/lua_children.c     panel.exec / watch / exec_async plumbing
-    ├── src/wayland.{h,c}          wl_display, layer-shell, shm, input
+    ├── src/lua_widget.{h,c}       Lua host, module envs, StateBus API
+    │   ├── src/lua_dropdown.c     declarative card drop-down layout, draw & input
+    │   ├── src/lua_children.c     panel.exec / watch / exec_async plumbing (posix_spawn)
+    │   ├── src/lua_reload.{h,c}   inotify debounced Lua hot-reload watcher
+    │   └── src/art_cache.{h,c}    async artwork fetch + data:image decode + LRU cache
+    ├── src/wayland.{h,c}          wl_display, layer-shell, shm, pointer + libxkbcommon input
     └── src/notify / toast / tray / wallpaper  (self-contained services)
 ```
 
@@ -205,7 +209,7 @@ sub-rectangles such as `(230,0,428,34)` for a taskbar focus change and
 ## Bar: coordinator over pure components
 
 `src/bar_internal.h` holds `struct Bar` and internal prototypes. `bar.c` is now
-a thin coordinator (surface, widget layout, render, event routing) over three
+a thin coordinator (surface, widget layout, render, event routing) over four
 explicitly split components:
 
 - **`src/bar_layout.{h,c}`** — pure layout engine. `BarLayoutSpec { width, height,
@@ -223,6 +227,10 @@ explicitly split components:
   extracted from `bar.c`; placement accounts for floating bar margins and
   exclusive zones via `bar_dropdown_place_margined()` in `src/bar.h`, and
   rendering helpers draw unified Lua rows.
+- **`src/bar_tooltip.c`** — lightweight non-interactive overlay surface
+  (`mbar-tooltip`, `keyboard = false`) armed after `[general] tooltip_delay_ms`
+  when hovering a widget implementing `WidgetOps.tooltip()`, suppressed during
+  open drop-downs or pointer grabs.
 
 `Bar` also owns active pointer grab state (`grab_widget` / `grab_button`) so
 drag gestures keep receiving `drag_motion()` and `release()` even outside the
@@ -380,12 +388,13 @@ widgets subscribe to with `mbar.subscribe()`.
 
 | Archive | Sources |
 |---|---|
-| `libmbar_core.a` | `src/core/*` (`arena`, `bytebuf`, `reactor`, `statebus`, `dbus_glue`, `app`), `src/config.c`, `src/log.c` |
-| `libmbar_gfx.a` | `src/render.c`, `src/theme.c`, `src/icon.c`, `src/capture.c`, `src/capture_cache.c` |
-| `libmbar_wayland.a` | `src/wayland.c`, `src/platform/mango_ipc.c`, `src/xdg-popup-stub.c`, generated `wlr-layer-shell-unstable-v1`, `idle-inhibit-unstable-v1`, `cursor-shape-v1`, `ext-foreign-toplevel-list-v1`, `ext-image-capture-source-v1` and `ext-image-copy-capture-v1` protocols |
+| `libmbar_core.a` | `src/core/*` (`arena`, `bytebuf`, `vec.h`, `reactor`, `statebus`, `dbus_glue`, `app`), `src/config.c`, `src/ctl.c`, `src/log.c` |
+| `libmbar_gfx.a` | `src/render.c`, `src/theme.c`, `src/icon.c`, `src/capture.c`, `src/capture_cache.c`, `src/art_cache.c` |
+| `libmbar_wayland.a` | `src/wayland.c`, `src/platform/mango_ipc.c`, `src/xdg-popup-stub.c`, build-time `src/generated/*-protocol.c` generated via `wayland-scanner` from `protocols/*.xml` |
 | `libmbar_services.a` | `src/notify.c`, `src/toast.c`, `src/tray.c`, `src/tray_icon.c`, `src/dbusmenu.c`, `src/wallpaper.c` |
 
-UI objects (`main`, `bar*`, `widget`, `lua*`, `widgets/*` including `pill.c`)
+UI objects (`main`, `bar*` including `bar_tooltip.c`, `widget`, `lua*`
+including `lua_reload.c`, `widgets/*` including `pill.c`)
 link against the archives with `-Wl,--start-group ... -Wl,--end-group` so the
 archives can refer to each other. `make clean` removes the archives, and
 `make dist` copies `src/` (including `src/platform/`), `protocols/` and
@@ -430,11 +439,13 @@ src/
 ├── main.c                CLI entry point
 ├── version.h             MBAR_VERSION
 ├── config.{c,h}          arena-backed TOML parser, validation, config_diff
+├── ctl.{c,h}             Unix domain socket control server and `--ctl` CLI client
 ├── log.{c,h}             optional timestamped file logging with rotation
 ├── core/
 │   ├── app.{c,h}         App ownership, run loop, SIGHUP reload
 │   ├── arena.{c,h}       bump/arena allocator
 │   ├── bytebuf.{c,h}     growable capped byte buffer
+│   ├── vec.h             overflow-checked dynamic array growth (`vec_grow` / `VEC_PUSH`)
 │   ├── reactor.{c,h}     single-poll event loop, timer heap, signalfd
 │   ├── statebus.{c,h}    topic subscriptions and publication
 │   └── dbus_glue.{c,h}   libdbus watch/timeout → Reactor bridge
@@ -446,12 +457,17 @@ src/
 ├── bar_layout.{c,h}      pure widget layout engine
 ├── bar_autohide.{c,h}    pure autohide state machine
 ├── bar_dropdown.c        drop-down popup surface lifecycle
+├── bar_tooltip.c         non-interactive bar hover tooltip overlay surface
 ├── widget.{c,h}          widget factory and lifecycle
 ├── widgets/              taglist, taskbar, tray, clock, pill, weather,
-│                         sysmon, notifications, caffeine, keyboard, keyboard_parse.c
-├── lua_widget.{c,h}      Lua host, module envs, drop-down rows, StateBus API
+│                         sysmon_store.c, sysmon_ui.c, sysmon_internal.h,
+│                         notifications, caffeine, keyboard, keyboard_parse.c
+├── lua_widget.{c,h}      Lua host, module envs, bar rendering, StateBus API
+├── lua_dropdown.c        Lua declarative card drop-down engine
 ├── lua_widget_internal.h shared Lua widget structs/constants
-├── lua_children.c        panel.exec/watch/exec_async children
+├── lua_children.c        panel.exec/watch/exec_async children (`posix_spawn`)
+├── lua_reload.{c,h}      inotify debounced Lua module hot-reload watcher
+├── art_cache.{c,h}       async HTTP(S)/file/data:image artwork cache
 ├── wayland.{c,h}         wl_display, layer-shell, shm, input, cursor shapes,
 │                         ext-foreign-toplevel-list, ext-image-copy-capture
 ├── render/theme/icon/capture  drawing, palettes, icon lookup, async capture
@@ -461,15 +477,14 @@ src/
 ├── tray.{c,h}, tray_icon.c, tray_internal.h, dbusmenu.{c,h}
 ├── wallpaper.{c,h}       per-output wallpaper surfaces
 ├── xdg-popup-stub.c      xdg-popup protocol stub
-└── wlr-layer-shell-…, idle-inhibit-…, cursor-shape-v1-…,
-    ext-foreign-toplevel-list-v1-…, ext-image-capture-source-v1-…,
-    ext-image-copy-capture-v1-…   generated protocol C/H files
+└── generated/            build-time `wayland-scanner` protocol C/H files (gitignored)
 sounds/
 └── default, pop, chime, bell, alert (.wav)  synthesized notification presets
 modules/
-├── _util.lua             shared Lua helpers (quoting, trim, opt_bool/num, UTF-8 truncate, exec/exec_async/exec_detached)
+├── _util.lua             shared Lua helpers (quoting, trim, opt_bool/num, UTF-8 truncate, exec/exec_async/exec_detached, make_async_state)
 ├── _pactl.lua            shared PulseAudio/PipeWire factory for audio & audio_mic
-└── *.lua                 12 bundled Lua widget modules
+├── _ipc.lua              shared compositor detection, watch/refresh poller (`make_poller`) & IPC helpers
+└── *.lua                 12 bundled + 5 custom-IPC Lua widget modules
 tests/
 ├── test_unit.c           C unit tests
 ├── core_selftest.c       arena + reactor self-tests

@@ -1,6 +1,6 @@
 # Maintainer: mbar contributors
 pkgname=mbar
-pkgver=0.10.1
+pkgver=0.10.2
 pkgrel=1
 pkgdesc='Lightweight Wayland status bar for MangoWM, written in C'
 arch=('x86_64' 'aarch64')

@@ -42,9 +42,13 @@ All interactive drop-downs share consistent keyboard navigation once opened:
 - `Esc` — close the drop-down (or clear/unfocus the Task Manager search box
   first when active).
 
-Hover previews (`taglist` workspace minimaps and `taskbar` `preview = "hover"`
-popups) open without requesting keyboard interactivity so hovering the bar
-never steals keyboard focus from the active window.
+Click- or keyboard-opened drop-downs stay open when the pointer leaves and
+close only on `Esc`, clicking outside, or selecting an action. Hover previews
+(`taglist` workspace minimaps and `taskbar` `preview = "hover"` popups) are the
+exception: they open without requesting keyboard interactivity so hovering the
+bar never steals keyboard focus from the active window, and they close after
+`preview-autohide-delay` once the pointer leaves (set it to `0` to disable
+auto-close).
 
 ### Bar hover tooltips
 
@@ -89,9 +93,9 @@ click. Right click opens a preview menu with a live window snapshot, the title
 and **Close** (`killclient`) and **Hide**/**Restore** (`minimized` /
 `restore_minimized`); middle click toggles minimise/restore. With
 `preview = "hover"` the menu opens after the configured delay, closes after
-`preview-autohide-delay` once the pointer leaves the button and menu, and
-switches immediately when the pointer moves to another taskbar button. Clicking
-the preview closes it.
+`preview-autohide-delay` once the pointer leaves the button and menu (`0`
+disables auto-close), and switches immediately when the pointer moves to
+another taskbar button. Clicking the preview closes it.
 
 Snapshots prefer native Wayland capture via `ext-image-copy-capture-v1`
 (foreign-toplevel handle from `ext-foreign-toplevel-list-v1`, falling back to

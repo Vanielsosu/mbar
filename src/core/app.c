@@ -758,17 +758,20 @@ static void app_schedule_tick(App *a, long long now) {
 }
 
 static int app_extra_fill(void *ud, struct pollfd *fds, int start, int max) {
-    (void)ud;
+    App *a = ud;
     int n = lua_widget_watch_fds(fds, start, max);
     if (n < max) n += art_cache_poll_fds(fds, start + n, max - n);
+    if (n < max && a)
+        n += wallpaper_poll_fds(a->wallpaper, fds, start + n, max - n);
     return n;
 }
 
 static void app_extra_handle(void *ud, int fd, short revents) {
-    (void)ud;
+    App *a = ud;
     if (revents & (POLLIN | POLLHUP | POLLERR)) {
         if (!art_cache_handle_fd(fd, revents))
             lua_widget_watch_handle(fd, revents);
+        if (a) wallpaper_handle_fd(a->wallpaper, fd, revents);
     }
 }
 

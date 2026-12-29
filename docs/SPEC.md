@@ -1,7 +1,7 @@
 # mbar 0.2 redesign specification
 
 Implementation contract for the widget/bar rewrite. Read this fully before coding.
-Repository root: current directory. Build: `make` (current 0.10.1 deps — see
+Repository root: current directory. Build: `make` (current 0.10.2 deps — see
 §12.20–§12.23: wayland-client wayland-cursor cairo pangocairo gdk-pixbuf-2.0
 xkbcommon dbus-1 lua5.3/lua; optional runtime `curl` for weather and remote
 artwork, `grim` fallback for previews, and `pw-play`/`paplay`/`aplay` for

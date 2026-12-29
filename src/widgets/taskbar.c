@@ -749,7 +749,10 @@ static void tb_open_preview(Widget *w, int client_id, bool hover) {
         d->dd_client_id = 0;
         return;
     }
-    bar_dropdown_set_autohide_delay(bar, d->preview_autohide_delay_ms);
+    /* Hover previews auto-hide after the pointer leaves; click-opened preview
+     * cards behave like normal dropdowns and stay open until dismissed. */
+    bar_dropdown_set_autohide_delay(bar, hover ? d->preview_autohide_delay_ms
+                                                : 0);
 }
 
 static void tb_dropdown_size(Widget *w, int *width, int *height) {

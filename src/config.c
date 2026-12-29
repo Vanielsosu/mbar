@@ -395,7 +395,8 @@ static const FieldSpec wallpaper_fields[] = {
     { "effect",       FT_STR,  MEM(WallpaperCfg, effect),       .choices = "fade|slide-left|slide-up|wipe|none", .dflt_str = "fade" },
     { "mode",         FT_STR,  MEM(WallpaperCfg, mode),         .choices = "fill|fit|stretch", .dflt_str = "fill" },
     { "order",        FT_STR,  MEM(WallpaperCfg, order),        .choices = "shuffle|sequential", .dflt_str = "shuffle" },
-    { "animation_ms", FT_INT,  MEM(WallpaperCfg, animation_ms), .flags = FF_RANGE, .min = 0, .max = 10000, .dflt_int = 600 },
+    { "animation_ms",     FT_INT,  MEM(WallpaperCfg, animation_ms),     .flags = FF_RANGE, .min = 0, .max = 10000, .dflt_int = 600 },
+    { "drag-n-drop-icon", FT_STR,  MEM(WallpaperCfg, drag_n_drop_icon), .alias = "drag_n_drop_icon" },
 };
 
 static const FieldSpec wallpaper_mon_fields[] = {
@@ -408,8 +409,10 @@ static const FieldSpec wallpaper_mon_fields[] = {
       .min = 0, .max = 10000 },
     { "order",        FT_STR,  MEM(WallpaperMonitorCfg, order),        .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, order_set),
       .choices = "shuffle|sequential" },
-    { "mode",         FT_STR,  MEM(WallpaperMonitorCfg, mode),         .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, mode_set),
+    { "mode",             FT_STR,  MEM(WallpaperMonitorCfg, mode),             .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, mode_set),
       .choices = "fill|fit|stretch" },
+    { "drag-n-drop-icon", FT_STR,  MEM(WallpaperMonitorCfg, drag_n_drop_icon), .alias = "drag_n_drop_icon",
+      .flags = FF_HAS_SET, .set_off = offsetof(WallpaperMonitorCfg, drag_n_drop_icon_set) },
 };
 
 static const FieldSpec notifications_fields[] = {

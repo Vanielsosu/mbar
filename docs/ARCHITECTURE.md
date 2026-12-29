@@ -1,6 +1,6 @@
 # mbar architecture
 
-This page describes how mbar 0.10.1 is put together: the runtime layers, the
+This page describes how mbar 0.10.2 is put together: the runtime layers, the
 event/reload model, the widget and Lua hosts, the compositor backend seam, the
 internal build archives and the test strategy. It is meant for contributors
 who need to change the internals or reuse pieces of mbar.
@@ -114,10 +114,16 @@ handlers are not used. Lua child processes reset the signal mask before `exec`
 - **Icon cache** — `src/icon.c` keeps positive/negative LRU caches (256 entries
   each) plus desktop/Steam icon caches and the theme-directory chain; caches are
   invalidated when `icon_set_path()` reloads configuration.
-- **Wallpaper SHM** — `src/wallpaper.c` uses single-buffered Wayland SHM and
-  drops the decoded Cairo copy for static images (single image, cycling off or
-  instant cut), while transitions keep double-buffered SHM and the current image
-  resident; up to 512 wallpaper files and 8 monitor slots are tracked.
+- **Wallpaper SHM and drag-and-drop** — `src/wallpaper.c` uses single-buffered
+  Wayland SHM and drops the decoded Cairo copy for static images (single image,
+  cycling off or instant cut), while transitions and an active drag-and-drop
+  overlay keep double-buffered SHM and the current image resident. Drags are
+  received through `wl_data_device_manager` (`text/uri-list`) in
+  `src/wayland.c`; an async forked worker validates file magic bytes only
+  (never GdkPixbuf/Cairo in the child), and the parent copies PNG/JPEG/WebP or
+  converts other formats with `ffmpeg`. The overlay caches a quarter-resolution
+  blurred snapshot and an optional `drag-n-drop-icon` (global or per monitor);
+  up to 512 wallpaper files and 8 monitor slots are tracked.
 - **Renders and shared state** — `src/render.c` caches resolved Rgba colours by
   theme generation; sysmon and weather keep shared sample/response stores so
   multiple widgets do not duplicate work; compositor IPC JSON parsing is
@@ -226,7 +232,9 @@ explicitly split components:
   resizing (`bar_dropdown_resize()` for async previews) and deferred close,
   extracted from `bar.c`; placement accounts for floating bar margins and
   exclusive zones via `bar_dropdown_place_margined()` in `src/bar.h`, and
-  rendering helpers draw unified Lua rows.
+  rendering helpers draw unified Lua rows. Click- and keyboard-opened popups
+  keep `autohide_delay_ms = 0` and stay open until dismissed; only hover
+  previews opt into deferred close via `bar_dropdown_set_autohide_delay()`.
 - **`src/bar_tooltip.c`** — lightweight non-interactive overlay surface
   (`mbar-tooltip`, `keyboard = false`) armed after `[general] tooltip_delay_ms`
   when hovering a widget implementing `WidgetOps.tooltip()`, suppressed during

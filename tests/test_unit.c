@@ -3446,6 +3446,8 @@ static void test_wallpaper_monitor_validation(void) {
 
     const char *valid_toml =
         "[bar-1]\nheight = 32\n"
+        "[wallpaper]\n"
+        "drag-n-drop-icon = \"drop.png\"\n"
         "[wallpaper.DP-1]\n"
         "enabled = true\n"
         "folder = \"/tmp/wp\"\n"
@@ -3454,6 +3456,7 @@ static void test_wallpaper_monitor_validation(void) {
         "animation_ms = 500\n"
         "order = \"sequential\"\n"
         "mode = \"fit\"\n"
+        "drag_n_drop_icon = \"mon.png\"\n"
         "[wallpaper.HDMI-A-1]\n"
         "effect = \"wipe\"\n";
     bool ok = config_load_str_keep(&ca, valid_toml, err, sizeof(err));
@@ -3464,6 +3467,8 @@ static void test_wallpaper_monitor_validation(void) {
               ca.cfg.nwallpaper_monitors);
         const WallpaperMonitorCfg *m0 = &ca.cfg.wallpaper_monitors[0];
         const WallpaperMonitorCfg *m1 = &ca.cfg.wallpaper_monitors[1];
+        CHECK(strcmp(ca.cfg.wallpaper.drag_n_drop_icon, "drop.png") == 0,
+              "wallpaper: global drag-n-drop-icon parsed");
         CHECK(strcmp(m0->name, "DP-1") == 0 &&
               m0->enabled && m0->enabled_set &&
               strcmp(m0->folder, "/tmp/wp") == 0 && m0->folder_set &&
@@ -3471,12 +3476,15 @@ static void test_wallpaper_monitor_validation(void) {
               strcmp(m0->effect, "fade") == 0 && m0->effect_set &&
               m0->animation_ms == 500 && m0->animation_ms_set &&
               strcmp(m0->order, "sequential") == 0 && m0->order_set &&
-              strcmp(m0->mode, "fit") == 0 && m0->mode_set,
+              strcmp(m0->mode, "fit") == 0 && m0->mode_set &&
+              strcmp(m0->drag_n_drop_icon, "mon.png") == 0 &&
+              m0->drag_n_drop_icon_set,
               "wallpaper.DP-1: all override fields and *_set flags populated");
         CHECK(strcmp(m1->name, "HDMI-A-1") == 0 &&
               strcmp(m1->effect, "wipe") == 0 && m1->effect_set &&
               !m1->enabled_set && !m1->folder_set && !m1->interval_sec_set &&
-              !m1->animation_ms_set && !m1->order_set && !m1->mode_set,
+              !m1->animation_ms_set && !m1->order_set && !m1->mode_set &&
+              !m1->drag_n_drop_icon_set && !m1->drag_n_drop_icon[0],
               "wallpaper.HDMI-A-1: unset fields remain unset and valid");
     }
     config_arena_destroy(&ca);

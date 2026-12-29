@@ -3,6 +3,7 @@
 #define MP_WAYLAND_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct wl_buffer;
@@ -53,6 +54,10 @@ typedef struct {
                      const char *utf8, uint32_t sym, uint32_t mods, void *ud);
     void (*key_leave)(WlSurface *s, void *ud);
     void (*frame)(WlSurface *s, void *ud);
+    /* Called when files (RFC 2483 text/uri-list) are dragged over / dropped onto the surface. */
+    void (*drag_enter)(WlSurface *s, void *ud);
+    void (*drag_leave)(WlSurface *s, void *ud);
+    void (*drop_uris)(WlSurface *s, const char *uri_list, void *ud);
     void *ud;
 } WlCallbacks;
 
@@ -118,6 +123,12 @@ void wayland_surface_set_single_buffer(WlSurface *s, bool single);
 struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
                                           uint32_t height, void **pixels,
                                           int32_t *stride);
+/* Copy the contents of the most recently committed SHM frame into `dst`
+ * (row stride `dst_stride`). Used to snapshot the displayed static wallpaper
+ * for drag-and-drop overlays without decoding the image file again. Returns
+ * false when no matching frame is available. */
+bool wayland_surface_copy_current(WlSurface *s, void *dst, size_t dst_stride,
+                                  uint32_t width, uint32_t height);
 void wayland_surface_commit(WlSurface *s, struct wl_buffer *buf);
 /* Commit `buf` with damage restricted to the given surface rectangle. */
 void wayland_surface_commit_damage(WlSurface *s, struct wl_buffer *buf,

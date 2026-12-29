@@ -1,6 +1,6 @@
 # Development
 
-mbar 0.10.1 is a C11 Wayland client built around a small Reactor/StateBus
+mbar 0.10.2 is a C11 Wayland client built around a small Reactor/StateBus
 core with static archives, a `CompositorBackend` seam, a native capture cache
 and an embedded Lua widget host. The architecture is described in
 [Architecture](../ARCHITECTURE.md); release history and verification notes
@@ -13,7 +13,7 @@ for the complete file-by-file tree and static-archive breakdown:
 
 | Path | Contents |
 |---|---|
-| `src/main.c`, `src/version.h` | thin CLI entry point (flags documented in [Installation](Installation.md#configuration)) and `MBAR_VERSION` (`0.10.1`) |
+| `src/main.c`, `src/version.h` | thin CLI entry point (flags documented in [Installation](Installation.md#configuration)) and `MBAR_VERSION` (`0.10.2`) |
 | `src/core/` | `app`, `reactor` event loop, `arena` allocator, `statebus`, `bytebuf`, `dbus_glue` |
 | `src/platform/` | `CompositorBackend` vtable seam (`backend.h`) and MangoWM IPC socket backend (`mango_ipc.{c,h}`) |
 | `src/bar*.c`, `src/widget.{c,h}` | bar coordinator, pure layout/autohide engines, `src/bar_dropdown.c` and `src/bar_tooltip.c` (declarations in `src/bar_internal.h`), widget factory |
@@ -101,7 +101,7 @@ checks the pin against the tag's tarball. For end-user installation steps, see
 Version lives in `Makefile` (`VERSION`), `PKGBUILD` (`pkgver`), `rpm/mbar.spec`
 (`Version`), `packaging/nfpm.yaml` (`version`), `debian/changelog`,
 `src/version.h` (`MBAR_VERSION`) and the `config/config.toml` header comment
-(currently `0.10.1`); release docs (README, Installation, Backends, CHANGELOG)
+(currently `0.10.2`); release docs (README, Installation, Backends, CHANGELOG)
 use the same version in sections and artifact names.
 
 ## Continuous integration

@@ -128,6 +128,7 @@ typedef struct {
     int  animation_ms;
     char order[16];                 /* shuffle | sequential */
     char mode[16];                  /* fill | fit | stretch */
+    char drag_n_drop_icon[MAX_STRING];
 } WallpaperCfg;
 
 typedef struct {
@@ -145,6 +146,8 @@ typedef struct {
     bool mode_set;
     int  interval_sec;
     bool interval_sec_set;
+    char drag_n_drop_icon[MAX_STRING];
+    bool drag_n_drop_icon_set;
 } WallpaperMonitorCfg;
 
 typedef struct {

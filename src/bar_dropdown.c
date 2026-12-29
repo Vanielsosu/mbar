@@ -67,7 +67,10 @@ void bar_dropdown_defer_close(Bar *bar, int delay_ms) {
         bar->dd.close_at = 0;
         return;
     }
-    if (delay_ms < 0) delay_ms = 0;
+    if (delay_ms <= 0) {
+        bar->dd.close_at = 0;
+        return;
+    }
     bar->dd.close_at = render_now_ms() + delay_ms;
 }
 
@@ -359,10 +362,10 @@ static void dd_button(WlSurface *s, uint32_t button, uint32_t state,
             bar->dd.hover_row = dd_compute_hover(bar, owner, x, y);
             bar->dd.dirty = true;
             bar->dd.motion_dirty = false;
-            if (!bar->dd.ptr_inside && !bar_dd_busy(bar)) {
-                int delay = bar->dd.autohide_delay_ms;
-                if (delay < 0) delay = 0;
-                bar->dd.close_at = render_now_ms() + delay;
+            if (!bar->dd.ptr_inside && !bar_dd_busy(bar) &&
+                bar->dd.autohide_delay_ms > 0) {
+                bar->dd.close_at =
+                    render_now_ms() + bar->dd.autohide_delay_ms;
             }
         }
         return;
@@ -451,9 +454,11 @@ static void dd_leave(WlSurface *s, void *ud) {
         bar->dd.close_at = 0;
         return;
     }
-    int delay = bar->dd.autohide_delay_ms;
-    if (delay < 0) delay = 0;
-    bar->dd.close_at = render_now_ms() + delay;
+    if (bar->dd.autohide_delay_ms > 0)
+        bar->dd.close_at =
+            render_now_ms() + bar->dd.autohide_delay_ms;
+    else
+        bar->dd.close_at = 0;
 }
 
 static bool dd_is_repeatable(uint32_t key, const char *utf8) {
@@ -734,7 +739,9 @@ static void bar_dropdown_open_internal(Bar *bar, Widget *owner, int anchor_x,
         bar->dd.anim_alpha = 1.0;
     }
     bar->dd.close_at = 0;
-    bar->dd.autohide_delay_ms = 300;
+    /* Regular dropdowns stay open until explicitly dismissed. Hover previews
+     * (taskbar/taglist) opt back in via bar_dropdown_set_autohide_delay(). */
+    bar->dd.autohide_delay_ms = 0;
     bar->dd.px = -1;
     bar->dd.py = -1;
     bar->dd.ptr_inside = false;

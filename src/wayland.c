@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <wayland-client.h>
@@ -71,6 +72,15 @@ struct WlSurface {
     struct WlSurface *next_surface;
 };
 
+typedef struct WlDataOffer {
+    Wl *wl;
+    struct wl_data_offer *offer;
+    bool has_uri_list;
+    uint32_t source_actions;
+    uint32_t dnd_action;
+    struct WlDataOffer *next;
+} WlDataOffer;
+
 typedef struct WlToplevel {
     Wl *wl;
     struct ext_foreign_toplevel_handle_v1 *handle;
@@ -129,6 +139,16 @@ struct Wl {
     int noutputs;
     void (*outputs_cb)(void *ud);
     void *outputs_ud;
+
+    struct wl_data_device_manager *data_device_mgr;
+    uint32_t data_device_mgr_name;
+    uint32_t data_device_mgr_version;
+    struct wl_data_device *data_device;
+    WlDataOffer *offers;
+    WlDataOffer *dnd_offer;
+    struct WlSurface *dnd_surface;
+    uint32_t dnd_serial;
+    bool dnd_active;
 
     struct WlSurface *surfaces;
     struct WlSurface *pointer_surface;
@@ -335,6 +355,265 @@ static WlSurface *surface_from_wl_surface(Wl *wl, struct wl_surface *ws) {
     return NULL;
 }
 
+/* ------------------------------------------------------------------ */
+/* Drag and drop (wl_data_device_manager)                              */
+/* ------------------------------------------------------------------ */
+
+static void data_offer_destroy(Wl *wl, WlDataOffer *o) {
+    if (!wl || !o) return;
+    if (wl->dnd_offer == o) {
+        wl->dnd_offer = NULL;
+        wl->dnd_surface = NULL;
+    }
+    if (wl->offers == o) {
+        wl->offers = o->next;
+    } else {
+        for (WlDataOffer *p = wl->offers; p; p = p->next) {
+            if (p->next == o) {
+                p->next = o->next;
+                break;
+            }
+        }
+    }
+    if (o->offer) {
+        wl_data_offer_destroy(o->offer);
+        o->offer = NULL;
+    }
+    free(o);
+}
+
+static void data_offers_clear_all(Wl *wl) {
+    while (wl->offers)
+        data_offer_destroy(wl, wl->offers);
+}
+
+static WlDataOffer *data_offer_find(Wl *wl, struct wl_data_offer *offer) {
+    if (!wl || !offer) return NULL;
+    for (WlDataOffer *o = wl->offers; o; o = o->next)
+        if (o->offer == offer) return o;
+    return NULL;
+}
+
+static void data_offer_offer(void *data, struct wl_data_offer *offer,
+                             const char *mime_type) {
+    (void)offer;
+    WlDataOffer *o = data;
+    if (mime_type && strcmp(mime_type, "text/uri-list") == 0)
+        o->has_uri_list = true;
+}
+
+static void data_offer_source_actions(void *data, struct wl_data_offer *offer,
+                                      uint32_t source_actions) {
+    (void)offer;
+    WlDataOffer *o = data;
+    o->source_actions = source_actions;
+}
+
+static void data_offer_action(void *data, struct wl_data_offer *offer,
+                              uint32_t dnd_action) {
+    (void)offer;
+    WlDataOffer *o = data;
+    o->dnd_action = dnd_action;
+}
+
+static const struct wl_data_offer_listener data_offer_listener = {
+    .offer = data_offer_offer,
+    .source_actions = data_offer_source_actions,
+    .action = data_offer_action,
+};
+
+static void data_device_data_offer(void *data, struct wl_data_device *dev,
+                                   struct wl_data_offer *offer) {
+    (void)dev;
+    Wl *wl = data;
+    if (!offer) return;
+    WlDataOffer *o = calloc(1, sizeof(*o));
+    if (!o) {
+        wl_data_offer_destroy(offer);
+        return;
+    }
+    o->wl = wl;
+    o->offer = offer;
+    o->next = wl->offers;
+    wl->offers = o;
+    wl_data_offer_add_listener(offer, &data_offer_listener, o);
+}
+
+static void data_device_enter(void *data, struct wl_data_device *dev,
+                              uint32_t serial, struct wl_surface *surface,
+                              wl_fixed_t x, wl_fixed_t y,
+                              struct wl_data_offer *offer) {
+    (void)dev; (void)x; (void)y;
+    Wl *wl = data;
+    if (wl->dnd_active && wl->dnd_surface) {
+        WlSurface *prev = wl->dnd_surface;
+        wl->dnd_active = false;
+        wl->dnd_surface = NULL;
+        if (prev->cb.drag_leave) prev->cb.drag_leave(prev, prev->cb.ud);
+    }
+    if (wl->dnd_offer)
+        data_offer_destroy(wl, wl->dnd_offer);
+    WlSurface *s = surface_from_wl_surface(wl, surface);
+    WlDataOffer *o = data_offer_find(wl, offer);
+    wl->dnd_surface = s;
+    wl->dnd_offer = o;
+    wl->dnd_serial = serial;
+    wl->dnd_active = false;
+    if (!o) return;
+
+    bool accept = s && s->cb.drop_uris && o->has_uri_list;
+    wl_data_offer_accept(o->offer, serial, accept ? "text/uri-list" : NULL);
+    if (wl->data_device_mgr_version >= 3) {
+        uint32_t actions = accept ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY
+                                  : WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
+        wl_data_offer_set_actions(o->offer, actions, actions);
+    }
+    if (accept) {
+        wl->dnd_active = true;
+        if (s->cb.drag_enter) s->cb.drag_enter(s, s->cb.ud);
+    }
+}
+
+static void data_device_leave(void *data, struct wl_data_device *dev) {
+    (void)dev;
+    Wl *wl = data;
+    WlSurface *s = wl->dnd_surface;
+    bool was_active = wl->dnd_active;
+    wl->dnd_active = false;
+    if (wl->dnd_offer)
+        data_offer_destroy(wl, wl->dnd_offer);
+    wl->dnd_surface = NULL;
+    if (was_active && s && s->cb.drag_leave)
+        s->cb.drag_leave(s, s->cb.ud);
+}
+
+static void data_device_motion(void *data, struct wl_data_device *dev,
+                               uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    (void)dev; (void)time; (void)x; (void)y;
+    Wl *wl = data;
+    if (!wl->dnd_offer) return;
+    bool accept = wl->dnd_surface && wl->dnd_surface->cb.drop_uris &&
+                  wl->dnd_offer->has_uri_list;
+    wl_data_offer_accept(wl->dnd_offer->offer, wl->dnd_serial,
+                         accept ? "text/uri-list" : NULL);
+}
+
+static char *read_fd_with_timeout(int fd, int timeout_ms, size_t max_bytes) {
+    char *buf = malloc(max_bytes + 1);
+    if (!buf) return NULL;
+    size_t len = 0;
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
+    while (len < max_bytes) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed = (long)((now.tv_sec - start.tv_sec) * 1000 +
+                              (now.tv_nsec - start.tv_nsec) / 1000000);
+        int rem = timeout_ms - (int)elapsed;
+        if (rem <= 0) break;
+
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        int r = poll(&pfd, 1, rem);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        if (pfd.revents & (POLLIN | POLLHUP)) {
+            ssize_t n = read(fd, buf + len, max_bytes - len);
+            if (n > 0) {
+                len += (size_t)n;
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        break;
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
+static void data_device_drop(void *data, struct wl_data_device *dev) {
+    (void)dev;
+    Wl *wl = data;
+    WlSurface *s = wl->dnd_surface;
+    WlDataOffer *o = wl->dnd_offer;
+    bool was_active = wl->dnd_active;
+    wl->dnd_surface = NULL;
+    wl->dnd_offer = NULL;
+    wl->dnd_active = false;
+
+    if (!o) {
+        if (was_active && s && s->cb.drag_leave)
+            s->cb.drag_leave(s, s->cb.ud);
+        return;
+    }
+    if (!s || !s->cb.drop_uris || !o->has_uri_list) {
+        data_offer_destroy(wl, o);
+        if (was_active && s && s->cb.drag_leave)
+            s->cb.drag_leave(s, s->cb.ud);
+        return;
+    }
+
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) != 0) {
+        data_offer_destroy(wl, o);
+        return;
+    }
+
+    wl_data_offer_receive(o->offer, "text/uri-list", pfd[1]);
+    close(pfd[1]);
+    wl_display_flush(wl->display);
+
+    char *uri_list = read_fd_with_timeout(pfd[0], 1000, 65536);
+    close(pfd[0]);
+
+    if (wl->data_device_mgr_version >= 3 &&
+        (o->dnd_action == WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY ||
+         o->dnd_action == WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE)) {
+        wl_data_offer_finish(o->offer);
+        wl_display_flush(wl->display);
+    }
+    data_offer_destroy(wl, o);
+
+    if (was_active && s->cb.drag_leave)
+        s->cb.drag_leave(s, s->cb.ud);
+    if (uri_list && uri_list[0])
+        s->cb.drop_uris(s, uri_list, s->cb.ud);
+    free(uri_list);
+}
+
+static void data_device_selection(void *data, struct wl_data_device *dev,
+                                  struct wl_data_offer *offer) {
+    (void)dev;
+    Wl *wl = data;
+    if (!offer) return;
+    WlDataOffer *o = data_offer_find(wl, offer);
+    if (o)
+        data_offer_destroy(wl, o);
+    else
+        wl_data_offer_destroy(offer);
+}
+
+static const struct wl_data_device_listener data_device_listener = {
+    .data_offer = data_device_data_offer,
+    .enter = data_device_enter,
+    .leave = data_device_leave,
+    .motion = data_device_motion,
+    .drop = data_device_drop,
+    .selection = data_device_selection,
+};
+
+static void ensure_data_device(Wl *wl) {
+    if (!wl || wl->data_device || !wl->data_device_mgr || !wl->seat) return;
+    wl->data_device = wl_data_device_manager_get_data_device(
+        wl->data_device_mgr, wl->seat);
+    if (wl->data_device)
+        wl_data_device_add_listener(wl->data_device, &data_device_listener, wl);
+}
+
 static void shm_format(void *data, struct wl_shm *shm, uint32_t format) {
     (void)data; (void)shm; (void)format;
 }
@@ -364,6 +643,15 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         wl->seat = wl_registry_bind(reg, name, &wl_seat_interface,
                                     version < 7 ? version : 7);
         wl_seat_add_listener(wl->seat, &seat_listener, wl);
+        ensure_data_device(wl);
+    } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0 &&
+               !wl->data_device_mgr) {
+        uint32_t ver = version < 3 ? version : 3;
+        wl->data_device_mgr_name = name;
+        wl->data_device_mgr_version = ver;
+        wl->data_device_mgr = wl_registry_bind(reg, name,
+                                  &wl_data_device_manager_interface, ver);
+        ensure_data_device(wl);
     } else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         wl->layer_shell = wl_registry_bind(reg, name,
                                   &zwlr_layer_shell_v1_interface,
@@ -421,6 +709,24 @@ static void registry_global_remove(void *data, struct wl_registry *reg,
                                    uint32_t name) {
     (void)reg;
     Wl *wl = data;
+    if (wl->data_device_mgr && wl->data_device_mgr_name == name) {
+        if (wl->dnd_active && wl->dnd_surface && wl->dnd_surface->cb.drag_leave)
+            wl->dnd_surface->cb.drag_leave(wl->dnd_surface, wl->dnd_surface->cb.ud);
+        wl->dnd_active = false;
+        data_offers_clear_all(wl);
+        if (wl->data_device) {
+            if (wl->data_device_mgr_version >= 2)
+                wl_data_device_release(wl->data_device);
+            else
+                wl_data_device_destroy(wl->data_device);
+            wl->data_device = NULL;
+        }
+        wl_data_device_manager_destroy(wl->data_device_mgr);
+        wl->data_device_mgr = NULL;
+        wl->data_device_mgr_name = 0;
+        wl->data_device_mgr_version = 0;
+        return;
+    }
     if (wl->cursor_shape_mgr && wl->cursor_shape_mgr_name == name) {
         if (wl->cursor_shape_device) {
             wp_cursor_shape_device_v1_destroy(wl->cursor_shape_device);
@@ -988,6 +1294,15 @@ void wayland_destroy(Wl *wl) {
     if (wl->xkb_state) xkb_state_unref(wl->xkb_state);
     if (wl->xkb_keymap) xkb_keymap_unref(wl->xkb_keymap);
     if (wl->xkb_ctx) xkb_context_unref(wl->xkb_ctx);
+    data_offers_clear_all(wl);
+    if (wl->data_device) {
+        if (wl->data_device_mgr_version >= 2)
+            wl_data_device_release(wl->data_device);
+        else
+            wl_data_device_destroy(wl->data_device);
+    }
+    if (wl->data_device_mgr)
+        wl_data_device_manager_destroy(wl->data_device_mgr);
     if (wl->pointer) wl_pointer_destroy(wl->pointer);
     if (wl->seat) wl_seat_destroy(wl->seat);
     if (wl->shm) wl_shm_destroy(wl->shm);
@@ -1298,6 +1613,21 @@ struct wl_buffer *wayland_surface_acquire(WlSurface *s, uint32_t width,
     return NULL;
 }
 
+bool wayland_surface_copy_current(WlSurface *s, void *dst, size_t dst_stride,
+                                  uint32_t width, uint32_t height) {
+    if (!s || !dst || !s->buffer_data) return false;
+    if (s->buffer_w != width || s->buffer_h != height || s->buffer_count < 1)
+        return false;
+    size_t src_stride = (size_t)s->buffer_w * 4;
+    if (dst_stride < src_stride) return false;
+    const unsigned char *src = (const unsigned char *)s->buffer_data;
+    unsigned char *out = dst;
+    for (uint32_t y = 0; y < height; y++)
+        memcpy(out + (size_t)y * dst_stride, src + (size_t)y * src_stride,
+               src_stride);
+    return true;
+}
+
 void wayland_surface_commit_damage(WlSurface *s, struct wl_buffer *buf,
                                    int32_t x, int32_t y, int32_t w, int32_t h) {
     if (!s || !buf) return;
@@ -1470,6 +1800,10 @@ void wayland_surface_destroy(WlSurface *s) {
         wl->has_applied_cursor = false;
     }
     if (wl->keyboard_surface == s) wl->keyboard_surface = NULL;
+    if (wl->dnd_surface == s) {
+        wl->dnd_surface = NULL;
+        wl->dnd_active = false;
+    }
     if (s->frame_cb) { wl_callback_destroy(s->frame_cb); s->frame_cb = NULL; }
     if (s->inhibitor) { zwp_idle_inhibitor_v1_destroy(s->inhibitor); s->inhibitor = NULL; }
     free_buffers_now(s);

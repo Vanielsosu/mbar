@@ -15,61 +15,39 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 > please review the code before deploying it in sensitive environments and
 > report any bugs or edge cases you run into.
 
-## What's new in 0.10.1
+## What's new in 0.10.2
 
-`v0.10.1` is the interaction and runtime-control release: hover tooltips,
-keyboard-navigable drop-downs, opt-in micro-animations and markup, the
-`mbar --ctl` control socket, and targeted Lua hot-reload. Full notes live in
+`v0.10.2` adds file drag-and-drop to the wallpaper engine and keeps regular
+drop-downs open when the pointer leaves. Full notes live in
 [CHANGELOG.md](CHANGELOG.md).
 
 ### Features
 
-- **Bar hover tooltips** — tray, taskbar, sysmon, clock, weather, keyboard,
-  caffeine and notifications show a hover overlay after
-  `[general] tooltip_delay_ms` (default 400 ms; `0` disables), delegated
-  through `pill-NAME` containers; Lua widgets can provide `M.tooltip(opts)`.
-- **Universal drop-down keyboard navigation** — consistent
-  `Up`/`Down`/`j`/`k`/`Tab`/`Shift+Tab`, `Enter`/`Space`, `Left`/`Right`, `m`
-  mute, `/` search (sysmon Task Manager) and `Esc` across built-in and Lua
-  drop-downs, with hover previews never stealing keyboard focus.
-- **Opt-in micro-animations** — `[general] animations = true` and
-  `animation_ms` (50–1000, default 150) animate bar hover pill fades,
-  drop-down/tooltip fade-in, toast fade-in/out and autohide slides, with zero
-  idle timers once settled.
-- **Markup, progress bars and sparklines** — Lua widgets can opt into Pango
-  markup (`markup = true`) and render inline progress bars/sparklines in
-  `M.text()`, `type = "sparkline"` drop-down items, and
-  `style = "text" | "bars" | "sparkline"` with Overview CPU/Memory sparklines
-  for `[widget.sysmon]`.
-- **Runtime control CLI (`mbar --ctl`)** — a Unix socket server
-  (`--ctl-socket` / `$MBAR_CTL_SOCKET`) to query `status`, `reload` config,
-  `reload-lua [name]`, `bar show|hide|toggle [output]`, `dnd on|off|toggle`,
-  `publish <topic> [payload]` and `quit` from scripts or keybindings.
-- **Targeted Lua hot-reload** — `[lua] hot_reload = true` (default) watches the
-  Lua module directory with inotify (150 ms debounce) and reloads only the
-  affected `lua:<name>` widgets in place; `reload-lua` triggers it on demand.
-- **Bundled Lua async clean-up** — network, MPRIS, power, CPU temperature and
-  the shared-IPC widgets share `_ipc.lua`/`_util.lua` coalesced refresh helpers
-  and cached sysfs probes; docs are consolidated into
-  [Bundled Lua Widgets](docs/guide/Bundled-Lua-Widgets.md).
+- **Wallpaper drag-and-drop** — drop image files from a file manager onto the
+  desktop to import and display them. PNG/JPEG/WebP files are copied directly,
+  other convertible formats are converted to PNG with `ffmpeg`, imports run in
+  a background worker with unique atomic names, and unreadable files are
+  ignored. While dragging, the wallpaper shows a blurred backdrop, scrim and a
+  centered icon badge configured with `[wallpaper] drag-n-drop-icon` (also
+  per-monitor, alias `drag_n_drop_icon`).
+- **Drop-downs stay open** — click- and keyboard-opened drop-downs no longer
+  auto-close when the pointer leaves; dismiss with `Esc`, clicking outside or
+  selecting an action. Hover previews (taglist minimaps, taskbar
+  `preview = "hover"`) still auto-close after `preview-autohide-delay`
+  (`0` disables) and the taskbar opts in explicitly.
 
 ### Fixes & housekeeping
 
-- Drop-down blinking fixed: SHM resize buffers are retired once released by
-  the compositor, geometry updates commit atomically, redraws coalesce on
-  frame pacing, and Lua drop-down heights use a short shrink-hold debounce.
-- Toplevel window previews now trim oversized pure-black/transparent edge
-  padding (rotation-aware, capped to buffer-over-window excess) before
-  downscaling, fixing Firefox CSD/subsurface captures with black bars or
-  shadow margins.
-- Wayland protocol sources are generated at build time with `wayland-scanner`
-  into `src/generated/`; sysmon is split into `sysmon_store.c`/`sysmon_ui.c`;
-  [CONTRIBUTING.md](CONTRIBUTING.md) documents the PR checklist.
-- Tests: **C 993** (new config, easing, markup, ctl socket, art-cache and
-  preview-padding checks), core 108, bytebuf 100, **Lua 438**; warning-free and
-  ASan/UBSan clean.
+- Wallpaper drop workers validate files by magic bytes instead of decoding with
+  GdkPixbuf/Cairo in the forked child, avoiding a deadlock in the multithreaded
+  bar; decoding happens in the parent with the `ffmpeg` fallback.
+- Wallpaper, Widgets, Widget Options and Architecture guides updated for
+  drag-and-drop and drop-down behavior.
+- Tests: **C 994** (including `drag-n-drop-icon` global/per-monitor config
+  checks), core 108, bytebuf 100, **Lua 438**; warning-free and ASan/UBSan
+  clean.
 
-Older release notes (`0.10.0` and earlier): [GitHub Releases](https://github.com/Vanielsosu/mbar/releases).
+Older release notes (`0.10.1` and earlier): [GitHub Releases](https://github.com/Vanielsosu/mbar/releases).
 
 ## Install
 
@@ -82,8 +60,8 @@ makepkg -si
 ```
 
 Prebuilt packages on the [releases page](https://github.com/Vanielsosu/mbar/releases):
-`mbar-0.10.1-1-x86_64.pkg.tar.zst`, `mbar_0.10.1_amd64.deb` and
-`mbar-0.10.1-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
+`mbar-0.10.2-1-x86_64.pkg.tar.zst`, `mbar_0.10.2_amd64.deb` and
+`mbar-0.10.2-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
 
 Debian / Ubuntu, Fedora, dependencies and autostart are covered in
 [Installation](docs/guide/Installation.md); maintainer package builds live in

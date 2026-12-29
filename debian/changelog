@@ -1,3 +1,21 @@
+mbar (0.10.2-1) unstable; urgency=medium
+
+  * Wallpaper drag-and-drop: accept PNG/JPEG/WebP and ffmpeg-convertible
+    images dropped from file managers, with async worker imports, unique
+    atomic copies, drag overlay blur/scrim/icon badge and
+    [wallpaper] drag-n-drop-icon (global and per-monitor).
+  * Drop-downs no longer auto-close when the pointer leaves; click- and
+    keyboard-opened popups stay open until dismissed, while hover previews
+    keep preview-autohide-delay (0 disables).
+  * Avoid GLib/GdkPixbuf decoding in forked drop workers to prevent
+    deadlocks in the multithreaded bar; validate magic bytes and decode in
+    the parent with ffmpeg fallback.
+  * Docs updated for drag-and-drop, drop-down behavior and architecture.
+  * Tests: C 994, core 108, bytebuf 100, Lua 438; warning-free and ASan/UBSan
+    clean. Packaging, guides and example config updated for 0.10.2.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Tue, 29 Dec 2026 21:45:00 +0500
+
 mbar (0.10.1-1) unstable; urgency=medium
 
   * Bar hover tooltips ([general] tooltip_delay_ms), universal drop-down

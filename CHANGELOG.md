@@ -3,6 +3,37 @@
 Release history for mbar (0.8.0 and later). Earlier design notes and historical
 milestones (0.1.0–0.7.0) remain in [docs/SPEC.md](docs/SPEC.md).
 
+## 0.10.2 — wallpaper drag-and-drop, calmer drop-downs and reliability fixes
+
+Release `0.10.2` adds file drag-and-drop to the wallpaper engine and makes
+regular drop-down menus stay open after the pointer leaves. `make test` passes
+at **C 994**, core 108, bytebuf 100 and **Lua 438** (warning-free and
+ASan/UBSan clean).
+
+- **Wallpaper drag-and-drop**: drop image files from a file manager onto a
+  wallpaper surface to import and display them. PNG, JPEG and WebP files are
+  validated by magic bytes and copied directly; other convertible formats are
+  converted to PNG with `ffmpeg`. Imports run in a background worker with
+  collision-safe unique names and atomic copies, and unreadable files are
+  ignored with a warning. While dragging, the surface shows a blurred backdrop,
+  scrim and a centered icon badge with fade/zoom animation; configure the badge
+  with `[wallpaper] drag-n-drop-icon` or per-monitor `drag-n-drop-icon` (alias
+  `drag_n_drop_icon`; default built-in picture badge).
+- **Drop-downs stay open**: click- and keyboard-opened drop-downs no longer
+  auto-close when the pointer leaves; dismiss them with `Esc`, clicking outside
+  or selecting an action. Hover previews (taglist workspace minimaps and
+  taskbar `preview = "hover"`) still auto-close after `preview-autohide-delay`
+  (`0` disables auto-close), and the taskbar opts in explicitly.
+- **Async drop reliability**: drop workers avoid GdkPixbuf/Cairo in the forked
+  child, which could deadlock in the multithreaded bar; they validate file magic
+  bytes only, with parent-side decoding and the `ffmpeg` fallback.
+- **Docs, tests and packaging**: Wallpaper, Widgets, Widget Options and
+  Architecture guides updated; `drag-n-drop-icon` global/per-monitor config
+  checks added; version, packaging metadata and example config bumped to
+  0.10.2.
+
+---
+
 ## 0.10.1 — hover tooltips, runtime control CLI, micro-animations and Lua hot-reload
 
 Release `0.10.1` layers interaction and runtime-control polish on top of the

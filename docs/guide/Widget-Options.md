@@ -81,7 +81,7 @@ section.
 | `pill_margin_y` | int | bar's `pill_margin_y` | 0..31 px; inset of the active tag pill from its top/bottom edges |
 | `preview` | string | `false` | `true`, `1`, `yes`, `hover` or `hover-open` enables the hover preview; any other value disables it |
 | `preview_delay_ms` | int | `350` | hover delay before the preview opens in ms (clamped >= 0) |
-| `preview-autohide-delay` | int | `300` | delay before the preview closes after the pointer leaves in ms (clamped >= 0); aliases `preview_autohide_delay` and `preview_autohide_delay_ms` |
+| `preview-autohide-delay` | int | `300` | delay before the preview closes after the pointer leaves in ms (clamped >= 0); `0` disables auto-close; aliases `preview_autohide_delay` and `preview_autohide_delay_ms` |
 | `preview_width` | int | `240` | preview width in px (clamped 140..640); height follows the monitor aspect ratio |
 
 The tag count comes from the compositor; there is no `count` option. The hover
@@ -103,7 +103,7 @@ switches to that tag and focuses the window.
 | `icon` | string | `"app"` | fallback icon file name from `icons-path` |
 | `preview` | string | `"click"` | `click` (right click opens the preview menu) or `hover` (alias `hover-open`; opens after `preview_delay_ms` without a click); other values act as `click` |
 | `preview_delay_ms` | int | `350` | hover delay in ms (clamped >= 0); only used with `preview = "hover"` |
-| `preview-autohide-delay` | int | `300` | delay before the preview closes after the pointer leaves in ms (clamped >= 0); aliases `preview_autohide_delay` and `preview_autohide_delay_ms` |
+| `preview-autohide-delay` | int | `300` | delay before the preview closes after the pointer leaves in ms (clamped >= 0); `0` disables auto-close; aliases `preview_autohide_delay` and `preview_autohide_delay_ms` |
 | `bg` | colour | `#3a3a3aff` | normal button fill |
 | `active_bg` | colour | `#4a4a4aff` | focused window's button fill |
 | `fg` | colour | `#ffffff` | normal button text |

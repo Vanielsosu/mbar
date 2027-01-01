@@ -25,6 +25,9 @@ is installed as `/usr/share/mbar/config.toml`. Copy it to
 `~/.config/mbar/config.toml` and edit: it shows a top bar with tag list,
 taskbar, clock and tray, plus notification popups (toasts). Every option,
 default and accepted value is documented in [Widget-Options](Widget-Options.md).
+Ready-to-use presets (`minimal`, `telemetry`, `dual-monitor`) are installed in
+`/usr/share/mbar/presets/` (source: `config/presets/`); copy one over
+`~/.config/mbar/config.toml` to start from a working configuration.
 
 ## Diagnostics and file logging (`--log`)
 
@@ -32,7 +35,7 @@ default and accepted value is documented in [Widget-Options](Widget-Options.md).
 `FILE`:
 
 ```text
-2026-12-16 02:40:23 [INFO] [startup] mbar 0.10.2 starting (log opened)
+2026-12-16 02:40:23 [INFO] [startup] mbar 0.10.3 starting (log opened)
 2026-12-16 02:40:23 [WARN] mbar: warning: IPC watch 'watch all-clients' unavailable, falling back to polling
 2026-12-16 03:10:23 [MEM] periodic: rss=18240 kB data=9024 kB
 2026-12-16 03:10:23 [INFO] [cache] icons=42 lua=310 kB
@@ -65,6 +68,9 @@ kill -HUP "$(pidof mbar)"
 
 - The new config is parsed and validated first; if invalid, the error is logged
   (`mbar: reload: ... (keeping current config)`) and the running config stays.
+  Reload errors are also pushed as a local `Config reload failed` toast
+  notification with the config path and error, so a failed `SIGHUP` is visible
+  without opening the log.
 - Reloading is **diff-based**: `config_diff` compares old and new config and
   only touches subsystems whose bits changed (bars, general, theme, Lua, toast,
   wallpaper, notifications, quick menu). Bars and Lua are always rebuilt;
@@ -85,7 +91,9 @@ kill -HUP "$(pidof mbar)"
   or a wallpaper override is active. Services no longer hold pointers into the
   config arena, so swapping the arena is safe.
 - Lua modules are re-read from disk into fresh per-widget environments; watches
-  and `exec_async` children from the old widget are stopped.
+  and `exec_async` children from the old widget are stopped. A failing module
+  pushes a `Lua widget reload failed` local notification; repeated identical
+  errors are deduplicated within the reload pass.
 - `SIGUSR1` remains the on-demand memory report (see above); `SIGINT`/`SIGTERM`
   exit cleanly. Bars are recreated only for outputs that currently exist; a
   monitor that is gone gets no bar from that reload.

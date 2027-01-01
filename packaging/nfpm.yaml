@@ -4,7 +4,7 @@
 name: mbar
 arch: amd64
 platform: linux
-version: 0.10.2
+version: 0.10.3
 section: utils
 priority: optional
 maintainer: mbar contributors <vanielsosu@users.noreply.github.com>
@@ -50,6 +50,9 @@ overrides:
       - src: ./config/config.toml
         dst: /usr/share/mbar/config.toml
         file_info: {mode: 0644}
+      - src: ./config/presets
+        dst: /usr/share/mbar/presets
+        file_info: {mode: 0644}
       - src: ./modules
         dst: /usr/share/mbar/modules
         file_info: {mode: 0644}
@@ -88,6 +91,9 @@ overrides:
       - src: ./config/config.toml
         dst: /usr/share/mbar/config.toml
         file_info: {mode: 0644}
+      - src: ./config/presets
+        dst: /usr/share/mbar/presets
+        file_info: {mode: 0644}
       - src: ./modules
         dst: /usr/share/mbar/modules
         file_info: {mode: 0644}
@@ -106,6 +112,9 @@ contents:
     file_info: {mode: 0755}
   - src: ./config/config.toml
     dst: /usr/share/mbar/config.toml
+    file_info: {mode: 0644}
+  - src: ./config/presets
+    dst: /usr/share/mbar/presets
     file_info: {mode: 0644}
   - src: ./modules
     dst: /usr/share/mbar/modules

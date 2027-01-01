@@ -3,6 +3,32 @@
 Release history for mbar (0.8.0 and later). Earlier design notes and historical
 milestones (0.1.0–0.7.0) remain in [docs/SPEC.md](docs/SPEC.md).
 
+## 0.10.3 — starter presets, reload notifications and generic compositor mode
+
+Release `0.10.3` adds ready-to-use starter configs, makes reload failures
+visible as local toasts, and lets mbar run cleanly on non-Mango wlroots
+compositors through generic wlr-layer-shell mode. `make test` passes at
+**C 1003**, core 108, bytebuf 100 and **Lua 438** (warning-free and
+ASan/UBSan clean).
+
+- **Starter config presets**: `minimal`, `telemetry` and `dual-monitor` presets
+  live in `config/presets/`, install to `/usr/share/mbar/presets/`, and are
+  covered by config load/validate unit tests and packaging metadata.
+- **Reload error toasts**: failed config reloads push a `Config reload failed`
+  local notification with the config path and error; failed Lua module reloads
+  push a `Lua widget reload failed` notification, deduplicated per reload pass.
+  Both preserve the previous valid configuration and go through
+  `notify_push_local()` without a D-Bus round-trip.
+- **Generic wlr-layer-shell mode**: when the MangoWM IPC socket is missing,
+  mbar logs an info line, skips backend polling and compositor watches instead
+  of warning, and continues on Sway, Hyprland, Niri and River with the bundled
+  `lua:ipc_*` widgets.
+- **Docs, tests and packaging**: README widget overview, compatibility matrix,
+  presets and reload notes expanded; guides and architecture updated; version,
+  packaging metadata and example config bumped to 0.10.3.
+
+---
+
 ## 0.10.2 — wallpaper drag-and-drop, calmer drop-downs and reliability fixes
 
 Release `0.10.2` adds file drag-and-drop to the wallpaper engine and makes

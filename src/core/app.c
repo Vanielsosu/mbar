@@ -631,6 +631,16 @@ static void app_reload(App *a) {
     config_arena_init(&newcfg);
     if (!config_load(&newcfg, app_cfg_path(a), err, sizeof(err))) {
         log_warn("mbar: reload: %s (keeping current config)\n", err);
+        if (a->notify) {
+            const char *cfg_path = app_cfg_path(a);
+            char body[768];
+            snprintf(body, sizeof(body), "%s: %s (keeping previous config)",
+                     cfg_path ? cfg_path : "config.toml", err);
+            notify_push_local(a->notify, "mbar", "Config reload failed",
+                              body, 2, 8000);
+            if (a->toast)
+                toast_sync(a->toast, app_now());
+        }
         config_arena_destroy(&newcfg);
         return;
     }
@@ -722,7 +732,7 @@ static void app_schedule_tick(App *a, long long now) {
         long long d_ = (d);                                                    \
         if (d_ > 0 && (!target || d_ < target)) target = d_;                   \
     } while (0)
-    if (a->polling) {
+    if (a->backend && a->polling) {
         CONSIDER(a->next_refresh);
         if (!a->watch_mon || !a->watch_cli || !a->watch_kb)
             CONSIDER(a->watch_retry_at);
@@ -878,7 +888,7 @@ static void app_after(void *ud) {
     }
 
     const Config *cfg = app_cfg(a);
-    if (a->polling) {
+    if (a->backend && a->polling) {
         if (now >= a->next_refresh) {
             for (int i = 0; i < a->nbars; i++)
                 bar_refresh(a->bars[i], now);
@@ -1096,8 +1106,9 @@ int app_run(ConfigArena *config, const char *config_path,
     capture_set_wayland(a.wl);
     a.backend = mango_backend_create(err, sizeof(err));
     if (!a.backend)
-        log_warn("mbar: warning: mango IPC unavailable, "
-                 "widgets will show no window state (%s)\n", err);
+        log_info("mbar: MangoWM IPC socket not found (%s); running in "
+                 "generic wlr-layer-shell mode (use lua:ipc_* widgets for "
+                 "workspaces/taskbar)", err);
 
     /* Lua state is created lazily by the first lua:<name> widget. */
     lua_widget_set_backend(a.backend);
@@ -1183,13 +1194,18 @@ int app_run(ConfigArena *config, const char *config_path,
      * streams keep the state fresh on every compositor change. */
     for (int i = 0; i < a.nbars; i++) bar_refresh(a.bars[i], now);
 
-    a.polling = true;
-    app_open_watch(&a, WATCH_MON);
-    app_open_watch(&a, WATCH_CLI);
-    app_open_watch(&a, WATCH_KB);
-    keyboard_watch_set_active(a.watch_kb != NULL);
-    a.polling = (a.watch_mon == NULL || a.watch_cli == NULL ||
-                 a.watch_kb == NULL);
+    if (a.backend) {
+        a.polling = true;
+        app_open_watch(&a, WATCH_MON);
+        app_open_watch(&a, WATCH_CLI);
+        app_open_watch(&a, WATCH_KB);
+        keyboard_watch_set_active(a.watch_kb != NULL);
+        a.polling = (a.watch_mon == NULL || a.watch_cli == NULL ||
+                     a.watch_kb == NULL);
+    } else {
+        keyboard_watch_set_active(false);
+        a.polling = false;
+    }
     a.watch_retry_at = 0;
     a.next_refresh = now + app_cfg(&a)->refresh_interval_ms;
     a.next_mem_log = now + 30LL * 60LL * 1000LL;

@@ -21,7 +21,10 @@
   the bundled Lua audio widgets, `nmcli` for the NetworkManager Lua module,
   `playerctl` (or `gdbus`) for the MPRIS media module, `rofi` and `gtk-launch`
   for the launcher module, `loginctl` and `systemctl` for the power module
-- a MangoWM session (mbar speaks MangoWM's IPC protocol)
+- a Wayland compositor with `wlr-layer-shell`: MangoWM gets native
+  taglist/taskbar/layout/keyboard state over its IPC socket, while Sway,
+  Hyprland, Niri and River work in generic mode using the bundled `lua:ipc_*`
+  widgets; mbar also starts cleanly when no MangoWM IPC socket is present
 
 See [Credits](Credits.md) for the licenses of mbar and of everything it uses.
 
@@ -38,20 +41,21 @@ makepkg -si
 Or install the release package (`.pkg.tar.zst` from the releases page):
 
 ```sh
-sudo pacman -U mbar-0.10.2-1-x86_64.pkg.tar.zst
+sudo pacman -U mbar-0.10.3-1-x86_64.pkg.tar.zst
 ```
 
 The package installs `/usr/bin/mbar`, `/usr/share/mbar/config.toml`,
 `/usr/share/mbar/modules/*.lua`, `/usr/share/mbar/icons/*.png` (default icon
 set), `/usr/share/mbar/sounds/*.wav` (notification sound presets) and the
-license.
+license. Starter configs are installed in `/usr/share/mbar/presets/`
+(`minimal.toml`, `telemetry.toml`, `dual-monitor.toml`).
 
 ## Debian / Ubuntu
 
 Install the release package:
 
 ```sh
-sudo apt install ./mbar_0.10.2_amd64.deb
+sudo apt install ./mbar_0.10.3_amd64.deb
 ```
 
 Or build from a checkout (the `debian/` directory is standard Debian
@@ -60,20 +64,20 @@ packaging):
 ```sh
 sudo apt build-dep .
 dpkg-buildpackage -b -uc -us
-sudo apt install ../mbar_0.10.2_amd64.deb
+sudo apt install ../mbar_0.10.3_amd64.deb
 ```
 
 ## Fedora / RHEL / openSUSE
 
 ```sh
-sudo dnf install ./mbar-0.10.2-1.x86_64.rpm
+sudo dnf install ./mbar-0.10.3-1.x86_64.rpm
 ```
 
 Or build from a checkout:
 
 ```sh
 sudo dnf builddep rpm/mbar.spec
-make rpm          # produces mbar-0.10.2-1.x86_64.rpm
+make rpm          # produces mbar-0.10.3-1.x86_64.rpm
 ```
 
 ## Manual build (any distribution)
@@ -85,8 +89,9 @@ sudo make install PREFIX=/usr
 
 `make install` accepts `PREFIX` (default `/usr/local`) and `DESTDIR` and also
 installs the default icon set to `/usr/share/mbar/icons/` and the built-in
-notification WAV presets to `/usr/share/mbar/sounds/`; `make uninstall` removes
-the files again.
+notification WAV presets to `/usr/share/mbar/sounds/`, plus starter config
+presets to `/usr/share/mbar/presets/`; `make uninstall` removes the files
+again.
 
 ## Building packages
 
@@ -101,6 +106,10 @@ mkdir -p ~/.config/mbar
 cp /usr/share/mbar/config.toml ~/.config/mbar/config.toml
 $EDITOR ~/.config/mbar/config.toml
 ```
+
+Alternatively start from a ready-to-use preset in `/usr/share/mbar/presets/`
+(`minimal.toml`, `telemetry.toml` or `dual-monitor.toml`), copy it to
+`~/.config/mbar/config.toml`, and edit from there.
 
 Run it manually first:
 

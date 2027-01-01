@@ -1,0 +1,90 @@
+# mbar preset: Dual-Monitor
+#
+# Primary monitor (bar-1) gets the full widget set (tags, taskbar, telemetry,
+# audio, clock, tray, notifications); secondary monitor (bar-2) stays lean
+# with per-monitor tags, taskbar and clock.
+#
+# Replace "DP-1" and "HDMI-A-1" with your Wayland output names (check with
+# `wlr-randr` or `mbar --log -`). On Sway, Hyprland, Niri or River, swap
+# "taglist"/"taskbar" for "lua:ipc_workspaces"/"lua:ipc_taskbar".
+
+[general]
+font = "JetBrainsMono Nerd Font 11"
+font_icon = "Symbols Nerd Font 12"
+theme = "none"
+animations = true
+animation_ms = 150
+dropdown_bg_opacity = 92
+
+[bar-1]
+output = "DP-1"
+position = "top"
+height = 32
+background = "#181825e6"
+padding = 8
+spacing = 6
+border_bottom = true
+border_color = "#ffffff1c"
+border_width = 1
+exclusive = true
+left = ["taglist", "lua:layout"]
+center = ["taskbar"]
+right = ["sysmon", "lua:audio", "clock", "tray", "notifications"]
+
+[bar-2]
+output = "HDMI-A-1"
+position = "top"
+height = 28
+background = "#181825e6"
+padding = 8
+spacing = 6
+border_bottom = true
+border_color = "#ffffff1c"
+border_width = 1
+exclusive = true
+left = ["taglist"]
+center = ["taskbar"]
+right = ["clock"]
+
+[widget.taglist]
+active_bg = "#83e0f2"
+active_fg = "#11111b"
+preview = "hover"
+
+[widget.taskbar]
+clients = "monitor"
+show = "both"
+
+[widget.sysmon]
+show = "cpu,ram"
+style = "sparkline"
+
+[widget.clock]
+format = "%a %d %b %H:%M"
+calendar = true
+padding = 8
+
+[widget.tray]
+icon_size = 16
+hide_empty = true
+
+[widget.notifications]
+icon_size = 16
+badge_fg = "#f38ba8"
+
+[widget.lua.audio]
+show_icon = true
+
+[notifications]
+enabled = true
+history = 100
+max_items = 10
+
+[toast]
+enabled = true
+position = "top-right"
+max_visible = 4
+bg_opacity = 92
+
+[lua]
+hot_reload = true

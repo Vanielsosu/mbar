@@ -1,0 +1,129 @@
+# mbar preset: Power-User Telemetry
+#
+# Pill-grouped translucent top bar featuring rolling CPU/RAM/GPU sparklines,
+# hardware temperature, network, audio, MPRIS media controls, tray and
+# notification center with unified dark popover surfaces.
+# Copy to ~/.config/mbar/config.toml or run: mbar -c config/presets/telemetry.toml
+
+[general]
+font = "JetBrainsMono Nerd Font 11"
+font_icon = "Symbols Nerd Font 12"
+theme = "none"
+animations = true
+animation_ms = 150
+tooltip_delay_ms = 300
+dropdown_bg_opacity = 92
+
+[bar-1]
+output = ""
+position = "top"
+height = 34
+background = "#11111bd9"
+padding = 8
+spacing = 6
+round = 12
+margin_x = 8
+margin_y = 6
+border = true
+border_color = "#ffffff1a"
+border_width = 1
+exclusive = true
+left = ["pill-1"]
+center = ["taskbar"]
+right = ["pill-2", "pill-3"]
+
+[pill-1]
+widgets = ["taglist", "lua:layout"]
+background = "#1e1e2ee6"
+round = 9
+padding = 6
+spacing = 4
+margin_y = 3
+border_color = "#ffffff1a"
+border_width = 1
+
+[pill-2]
+widgets = ["sysmon", "lua:cpu_temp", "lua:network", "lua:audio", "lua:mpris"]
+background = "#1e1e2ee6"
+round = 9
+padding = 8
+spacing = 8
+margin_y = 3
+border_color = "#ffffff1a"
+border_width = 1
+
+[pill-3]
+widgets = ["clock", "tray", "notifications", "lua:power"]
+background = "#1e1e2ee6"
+round = 9
+padding = 8
+spacing = 6
+margin_y = 3
+border_color = "#ffffff1a"
+border_width = 1
+
+[widget.taglist]
+active_bg = "#83e0f2"
+active_fg = "#11111b"
+preview = "hover"
+radius = 6
+
+[widget.taskbar]
+clients = "monitor"
+show = "both"
+preview = "hover"
+
+[widget.sysmon]
+show = "cpu,ram,gpu,temp"
+style = "sparkline"
+padding = 6
+
+[widget.clock]
+format = "%a %d %b %H:%M"
+alt_format = "%H:%M:%S"
+calendar = true
+padding = 6
+
+[widget.tray]
+icon_size = 16
+collapsible = true
+collapsed = false
+hide_empty = true
+
+[widget.notifications]
+icon_size = 16
+badge_fg = "#f38ba8"
+
+[widget.lua.cpu_temp]
+label = "T"
+
+[widget.lua.audio]
+show_icon = true
+
+[widget.lua.network]
+show_icon = true
+
+[widget.lua.mpris]
+show_icon = true
+hide_empty = true
+max_chars = 24
+
+[widget.lua.power]
+show_icon = true
+show_battery = true
+
+[notifications]
+enabled = true
+history = 100
+max_items = 10
+sound = "default"
+sound_critical = "alert"
+
+[toast]
+enabled = true
+position = "top-right"
+max_visible = 4
+bg_opacity = 92
+
+[lua]
+hot_reload = true

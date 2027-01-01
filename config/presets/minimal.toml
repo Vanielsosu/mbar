@@ -1,0 +1,63 @@
+# mbar preset: Minimal
+#
+# A clean, distraction-free floating top bar with rounded corners, subtle
+# translucent dark surface, workspace tags, clock, tray and notifications.
+# Copy to ~/.config/mbar/config.toml or run: mbar -c config/presets/minimal.toml
+
+[general]
+font = "JetBrainsMono Nerd Font 11"
+font_icon = "Symbols Nerd Font 12"
+theme = "none"
+animations = true
+animation_ms = 140
+dropdown_bg_opacity = 92
+
+[bar-1]
+output = ""
+position = "top"
+height = 30
+background = "#181825e6"
+padding = 10
+spacing = 8
+round = 10
+margin_x = 8
+margin_y = 6
+border = true
+border_color = "#ffffff1c"
+border_width = 1
+exclusive = true
+left = ["taglist"]
+center = ["clock"]
+right = ["tray", "notifications"]
+
+[widget.taglist]
+active_bg = "#89b4fa"
+active_fg = "#11111b"
+padding = 8
+radius = 6
+
+[widget.clock]
+format = "%a %d %b  %H:%M"
+calendar = true
+padding = 10
+
+[widget.tray]
+icon_size = 16
+collapsible = true
+collapsed = true
+hide_empty = true
+
+[widget.notifications]
+icon_size = 16
+badge_fg = "#f38ba8"
+
+[notifications]
+enabled = true
+history = 100
+max_items = 10
+
+[toast]
+enabled = true
+position = "top-right"
+max_visible = 4
+bg_opacity = 92

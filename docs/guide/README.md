@@ -1,9 +1,11 @@
 # mbar
 
-**mbar** is a lightweight status bar for [MangoWM](https://github.com/mangowm/mango),
-written in C on top of Wayland layer-shell. It talks to MangoWM over its IPC
-socket, so it shows real compositor state and needs no GUI toolkit (only
-wayland, cairo, pango, gdk-pixbuf, libdbus and lua at runtime).
+**mbar** is a lightweight status bar for [MangoWM](https://github.com/mangowm/mango)
+and other Wayland compositors, written in C on top of `wlr-layer-shell`. It
+talks to MangoWM over its IPC socket for native compositor state, runs in
+generic layer-shell mode with bundled `lua:ipc_*` widgets on Sway, Hyprland,
+Niri and River, and needs no GUI toolkit (only wayland, cairo, pango,
+gdk-pixbuf, libdbus and lua at runtime).
 
 ![screenshot](https://raw.githubusercontent.com/Vanielsosu/mbar/main/docs/screenshot.png)
 
@@ -17,6 +19,8 @@ mbar -c ~/.config/mbar/config.toml
 ```
 
 Other distributions, building and autostart: [Installation](Installation.md).
+Starter configs (`minimal`, `telemetry`, `dual-monitor`) are installed in
+`/usr/share/mbar/presets/`.
 
 ## What it does
 
@@ -32,7 +36,9 @@ Other distributions, building and autostart: [Installation](Installation.md).
   (autohide, theme, wallpaper, edit config) and your own commands from
   `[quick_menu]`.
 - **Compositor integration** — event-driven tag/client/keyboard streams and a
-  single Reactor event loop; selective redraw with partial-damage commits.
+  single Reactor event loop; selective redraw with partial-damage commits;
+  generic wlr-layer-shell mode with `lua:ipc_*` widgets when no MangoWM IPC
+  socket is present.
 - **Desktop services** — a StatusNotifierItem tray host with app menus, a
   built-in `org.freedesktop.Notifications` server with toasts and a notification
   centre, and a wallpaper engine with per-monitor folders.

@@ -1,4 +1,4 @@
-# Backends (MangoWM IPC and Wayland-standard scope)
+# Backends (MangoWM IPC, generic wlr-layer-shell mode and Wayland-standard scope)
 
 mbar needs a compositor data source for:
 
@@ -8,10 +8,14 @@ mbar needs a compositor data source for:
 - keyboard layout (current layout name)
 - actions (select tag, focus client, set layout, focus monitor)
 
-This page explains which backend 0.10.2 ships, why, and what a Wayland-standard
-backend would need. **The only implemented backend in 0.10.2 is MangoWM IPC,
-behind the `CompositorBackend` seam introduced in 0.8.0.** Alternative backends
-are documented scope, not shipped code.
+This page explains which backend 0.10.3 ships, why, and what a Wayland-standard
+backend would need. **The only compiled-in backend in 0.10.3 is MangoWM IPC,
+behind the `CompositorBackend` seam introduced in 0.8.0.** Since 0.10.3, when
+the MangoWM IPC socket is unavailable, mbar starts in **generic
+wlr-layer-shell mode**: bars, tray, wallpaper, built-in desktop widgets and
+the bundled `lua:ipc_*` widgets keep working, while backend polling and
+compositor watches are skipped with an info log instead of a warning.
+Alternative C backends are documented scope, not shipped code.
 
 ## Current backend: MangoWM IPC
 
@@ -58,7 +62,7 @@ MangoWM-specific semantics: up to 32 tags per monitor (`IpcTag`: `index`,
 `IpcMonitor`), and dispatch commands such as `view,`, `setlayout,` and
 `focusmon,`.
 
-## Why 0.10.2 still ships only MangoWM IPC
+## Why 0.10.3 still ships only MangoWM IPC
 
 Implementing another backend is not just a different JSON parser:
 
@@ -72,6 +76,14 @@ Implementing another backend is not just a different JSON parser:
   release, which documented the scope instead of shipping a half-tested
   backend. Since 0.8.0, mbar has had the seam that makes such a backend
   pluggable without touching widgets, while still shipping only MangoWM IPC.
+
+For other compositors, the shipped path in 0.10.3 is generic wlr-layer-shell
+mode plus the bundled `lua:ipc_*` widgets (`modules/ipc_workspaces.lua`,
+`ipc_taskbar.lua`, `ipc_layout.lua`, `ipc_keyboard.lua` and `ipc_tray.lua`),
+which query Sway, Hyprland, Niri and River IPC through `panel.watch` /
+`panel.exec_async` and publish the same StateBus topics. A C backend would
+still need a probe, protocol bindings, a dispatch loop and live compositor
+testing, so the Wayland-standard C backend scope below remains future work.
 
 ## What a Wayland-standard backend would map
 
@@ -131,9 +143,12 @@ stays in `src/platform/mango_ipc.h` and is shared by all backends: a backend
 maps its own protocol state onto these records. Widgets still consume that
 model, so implementing a backend never touches widget code.
 
-`mango_backend_create(err, sizeof err)` is the first and only implementation.
-`src/core/app.c` creates it at startup into `App.backend` and destroys it on
-shutdown; `bar_create` receives the same pointer and exposes `bar_backend()`.
+`mango_backend_create(err, sizeof err)` is the first and only compiled-in
+implementation. `src/core/app.c` creates it at startup into `App.backend` and
+destroys it on shutdown; `bar_create` receives the same pointer and exposes
+`bar_backend()`. If creation returns `NULL` (no MangoWM IPC socket), mbar runs
+in generic wlr-layer-shell mode: backend wrappers are NULL-safe, the app skips
+backend watches and polling, and logs an info line instead of a warning.
 Core code never talks to the MangoWM socket directly: queries go through `backend_query`,
 actions through `backend_dispatch`, streams through
 `backend_watch_open`/`_fd`/`_drain`/`_close`, and state payloads through
@@ -148,21 +163,24 @@ implementation is compiled in and hard-wired in `app_create`. The Lua API
 
 ## Compatibility matrix
 
-| Compositor | 0.10.2 backend | Tags / workspaces | Taskbar | Layout actions |
+| Compositor | 0.10.3 backend | Tags / workspaces | Taskbar | Layout actions |
 | --- | --- | --- | --- | --- |
 | MangoWM | MangoWM IPC | yes | yes | yes (`setlayout`) |
-| Compositors with `wlr-foreign-toplevel` | not implemented | no | taskbar only (future) | no |
-| Compositors with `ext-workspace-v1` | not implemented | taglist only, experimental (future) | no | no |
+| Sway / Hyprland / Niri / River | generic wlr-layer-shell + `lua:ipc_*` widgets | `lua:ipc_workspaces` | `lua:ipc_taskbar` | `lua:ipc_layout` |
+| Compositors with `wlr-foreign-toplevel` (C backend scope) | not implemented | no | taskbar only (future) | no |
+| Compositors with `ext-workspace-v1` (C backend scope) | not implemented | taglist only, experimental (future) | no | no |
 | GNOME / KDE | not planned | no | no | no |
 
 MangoWM exposes its own IPC; mbar does not rely on MangoWM implementing
 `ext-workspace` or `wlr-foreign-toplevel`.
 
-## Current scope (0.10.2) and adding a backend
+## Current scope (0.10.3) and adding a backend
 
-Shipped since 0.8.0 (current in 0.10.2): the `CompositorBackend` seam, with
-MangoWM IPC as the first backend; the documented Wayland-standard scope above
-remains future work.
+Shipped since 0.8.0 (current in 0.10.3): the `CompositorBackend` seam, with
+MangoWM IPC as the only compiled-in backend; since 0.10.3 a missing backend
+falls back to generic wlr-layer-shell mode using the bundled `lua:ipc_*`
+widgets, while the documented Wayland-standard C backend scope above remains
+future work.
 
 Adding a backend now:
 

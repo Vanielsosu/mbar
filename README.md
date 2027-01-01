@@ -2,11 +2,13 @@
 
 ![screenshot](docs/screenshot.png)
 
-A lightweight Wayland status bar for [MangoWM](https://github.com/mangowm/mango),
-written in C. Widget-based bars, several independent bars per output, a
-StatusNotifierItem tray host, a built-in notification server with popup toasts,
-a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
-(cairo / pango / gdk-pixbuf / dbus).
+A lightweight Wayland status bar built in C with native [MangoWM](https://github.com/mangowm/mango)
+IPC and multi-compositor `wlr-layer-shell` support (Sway, Hyprland, Niri, River
+via bundled Lua IPC widgets). Widget-based bars, several independent bars per
+output, a StatusNotifierItem tray host, a built-in notification server with
+popup toasts and history center, a drag-and-drop wallpaper engine and 17
+bundled Lua widgets — with no GUI toolkit dependency (cairo / pango /
+gdk-pixbuf / dbus).
 
 > [!WARNING]
 > **AI-assisted codebase:** Significant portions of mbar's code, tests and
@@ -14,6 +16,105 @@ a wallpaper engine and custom Lua widgets — with no GUI toolkit dependency
 > covered by automated C/Lua test suites and AddressSanitizer/UBSan checks,
 > please review the code before deploying it in sensitive environments and
 > report any bugs or edge cases you run into.
+
+## Widgets overview
+
+Enable built-in C widgets by name (e.g. `"clock"`, `"sysmon"`) and Lua widgets
+as `"lua:<name>"` in any bar's `left`, `center` or `right` list. Full options
+live in [Widget-Options](docs/guide/Widget-Options.md).
+
+### Built-in C widgets
+
+| Widget | Description |
+|---|---|
+| `taglist` | Workspace/tag indicators with hover minimap previews (MangoWM IPC) |
+| `taskbar` | Per-monitor or global window list with icons and hover previews (MangoWM IPC) |
+| `tray` | StatusNotifierItem (SNI) system tray host with optional collapsible pinning |
+| `clock` | Configurable date/time readout with interactive drop-down calendar |
+| `sysmon` | CPU, RAM, GPU, VRAM and temp in `text`, `bars` or `sparkline` style + Task Manager |
+| `notifications` | Unread badge bell, Do-Not-Disturb toggle and notification history center |
+| `keyboard` | Active keyboard layout indicator and switcher (MangoWM IPC) |
+| `weather` | Async weather readout and forecast drop-down |
+| `caffeine` | Wayland `idle-inhibit-unstable-v1` toggle to prevent screen sleep |
+| `pill-N` | Rounded container capsule grouping multiple widgets with shared styling |
+
+### Bundled Lua widgets (12)
+
+Installed to `/usr/share/mbar/modules/` (docs: [Bundled Lua Widgets](docs/guide/Bundled-Lua-Widgets.md)).
+
+| Widget | Purpose | Backend / Tool |
+|---|---|---|
+| `lua:audio` | Output volume, mute, sink picker and per-app mixer | `pactl` (PipeWire / PulseAudio) |
+| `lua:audio_mic` | Microphone volume, mute, source picker and recording mixer | `pactl` |
+| `lua:clock_extra` | Pure-Lua clock with seconds and 12 h / 24 h toggle | Pure Lua |
+| `lua:cpu_temp` | Zero-fork CPU package temperature and sensor drop-down | Linux `hwmon` sysfs |
+| `lua:hello` | Minimal starter template for writing custom Lua widgets | Pure Lua |
+| `lua:launcher` | Application launcher with configurable favorites menu | `rofi` (configurable) |
+| `lua:layout` | Per-tag layout switcher and picker | Native MangoWM C IPC |
+| `lua:mpris` | Media playback bar, artwork, seek slider and player switcher | `playerctl` / `gdbus` |
+| `lua:network` | Wi-Fi/Ethernet status, saved profiles and network scanner | `nmcli` |
+| `lua:pomodoro` | Drift-free 25/5 Pomodoro timer | Pure Lua |
+| `lua:power` | Session actions (Lock, Logout, Suspend, Reboot, Shutdown) + battery | `loginctl` / `systemctl` / sysfs |
+| `lua:quickmenu` | Drop-down keybinding cheatsheet template | Pure Lua |
+
+### Custom-IPC Lua widgets (5)
+
+Event-driven widgets for non-MangoWM compositors (docs: [Custom IPC (Lua)](docs/guide/Custom-IPC-Lua.md)).
+
+| Widget | Purpose | Supported compositors / tools |
+|---|---|---|
+| `lua:ipc_workspaces` | Workspace/tag indicators, cycling and picker | Hyprland, Sway, Niri, River |
+| `lua:ipc_taskbar` | Active window title, count and clickable window switcher | Hyprland, Sway, Niri, River |
+| `lua:ipc_layout` | Layout indicator and switcher | Hyprland, Sway, Niri, River |
+| `lua:ipc_keyboard` | Keyboard layout indicator and switcher | Hyprland, Sway, Niri, River |
+| `lua:ipc_tray` | Scriptable D-Bus / custom command tray widget | Any compositor (`gdbus` or custom hooks) |
+
+## Compositor compatibility matrix
+
+mbar renders panels, drop-downs, toasts and wallpapers over standard
+`wlr-layer-shell`. When no MangoWM IPC socket is present, mbar runs cleanly in
+generic `wlr-layer-shell` mode without polling or noisy warnings; pair it with
+the `lua:ipc_*` widgets for workspaces, taskbar, layout and keyboard state.
+
+| Feature | MangoWM | Sway | Hyprland | Niri | River |
+|---|---|---|---|---|---|
+| Multi-bar `wlr-layer-shell` & autohide | Native | Native | Native | Native | Native |
+| SNI tray (`tray`) & notifications / toasts | Native | Native | Native | Native | Native |
+| Wallpaper engine & drag-and-drop | Native | Native | Native | Native | Native |
+| System & media widgets (`clock`, `sysmon`, `weather`, `caffeine`, `lua:audio`, `lua:mpris`, `lua:network`, `lua:power`) | Native | Native | Native | Native | Native |
+| Workspaces / tags | Native (`taglist`) | `lua:ipc_workspaces` | `lua:ipc_workspaces` | `lua:ipc_workspaces` | `lua:ipc_workspaces` |
+| Taskbar / window switcher | Native (`taskbar`) | `lua:ipc_taskbar` | `lua:ipc_taskbar` | `lua:ipc_taskbar` | `lua:ipc_taskbar` |
+| Layout switcher | Native (`lua:layout`) | `lua:ipc_layout` | `lua:ipc_layout` | `lua:ipc_layout` | `lua:ipc_layout` |
+| Keyboard layout | Native (`keyboard`) | `lua:ipc_keyboard` | `lua:ipc_keyboard` | `lua:ipc_keyboard` | `lua:ipc_keyboard` |
+
+## What's new in 0.10.3
+
+`v0.10.3` adds ready-to-use starter presets, surfaces configuration and Lua
+reload failures as local notifications, and runs cleanly in generic
+wlr-layer-shell mode on non-Mango compositors. Full notes live in
+[CHANGELOG.md](CHANGELOG.md).
+
+### Features
+
+- **Starter config presets** — `minimal`, `telemetry` and `dual-monitor` are
+  installed in `/usr/share/mbar/presets/` and validated by the test suite;
+  copy one to `~/.config/mbar/config.toml` to start from a working layout.
+- **Reload error notifications** — a failed `SIGHUP` reload pushes a local
+  `Config reload failed` toast with the config path and error, and a failed
+  Lua module reload pushes a deduplicated `Lua widget reload failed` toast,
+  while the previous valid configuration stays active.
+- **Generic wlr-layer-shell mode** — when no MangoWM IPC socket is found, mbar
+  logs an info line instead of a warning, disables backend polling and watches,
+  and keeps bars, tray, wallpaper and bundled `lua:ipc_*` widgets working on
+  Sway, Hyprland, Niri and River.
+
+### Fixes & housekeeping
+
+- README widget overview, compositor compatibility matrix, presets and
+  installation instructions expanded; guides and architecture updated for
+  generic mode, presets and reload notifications.
+- Tests: **C 1003** (including preset load/validate checks), core 108,
+  bytebuf 100, **Lua 438**; warning-free and ASan/UBSan clean.
 
 ## What's new in 0.10.2
 
@@ -60,8 +161,8 @@ makepkg -si
 ```
 
 Prebuilt packages on the [releases page](https://github.com/Vanielsosu/mbar/releases):
-`mbar-0.10.2-1-x86_64.pkg.tar.zst`, `mbar_0.10.2_amd64.deb` and
-`mbar-0.10.2-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
+`mbar-0.10.3-1-x86_64.pkg.tar.zst`, `mbar_0.10.3_amd64.deb` and
+`mbar-0.10.3-1.x86_64.rpm`. Manual build: `make && sudo make install PREFIX=/usr`.
 
 Debian / Ubuntu, Fedora, dependencies and autostart are covered in
 [Installation](docs/guide/Installation.md); maintainer package builds live in
@@ -73,10 +174,33 @@ Debian / Ubuntu, Fedora, dependencies and autostart are covered in
 mbar -c ~/.config/mbar/config.toml
 ```
 
-Start it from MangoWM's `exec-once` list. A minimal example config is
-installed at `/usr/share/mbar/config.toml` (source: [config/config.toml](config/config.toml));
-every option is in [Widget-Options](docs/guide/Widget-Options.md). See
-[Configuration](docs/guide/Configuration.md) for sections, the panel menu,
+Start it from your compositor's autostart list (e.g. MangoWM `exec-once`).
+Reload configuration and Lua modules live with `killall -HUP mbar` (or via the
+bar right-click menu); if `config.toml` or a reloaded Lua module contains an
+error, mbar surfaces a toast notification with the file and line number while
+keeping the previous valid configuration running.
+
+### Starter config presets
+
+A baseline config is installed at `/usr/share/mbar/config.toml` (source:
+[config/config.toml](config/config.toml)), alongside three ready-to-use presets
+in `/usr/share/mbar/presets/` (source: `config/presets/`):
+
+| Preset | File | Layout |
+|---|---|---|
+| **Minimal** | [config/presets/minimal.toml](config/presets/minimal.toml) | Floating rounded top bar with `taglist`, `clock`, collapsible `tray` and `notifications` |
+| **Power-User Telemetry** | [config/presets/telemetry.toml](config/presets/telemetry.toml) | Pill-grouped bar with `sysmon` sparklines, `lua:cpu_temp`, `lua:network`, `lua:audio`, `lua:mpris` and `lua:power` |
+| **Dual-Monitor** | [config/presets/dual-monitor.toml](config/presets/dual-monitor.toml) | Full primary bar (`bar-1`) plus lean secondary bar (`bar-2`) |
+
+Copy any preset to get started:
+
+```sh
+mkdir -p ~/.config/mbar
+cp /usr/share/mbar/presets/telemetry.toml ~/.config/mbar/config.toml
+```
+
+Every option is documented in [Widget-Options](docs/guide/Widget-Options.md);
+see [Configuration](docs/guide/Configuration.md) for sections, the panel menu,
 `--log` diagnostics and `SIGHUP` live reload.
 
 ## Documentation

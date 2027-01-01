@@ -1,6 +1,6 @@
 # mbar architecture
 
-This page describes how mbar 0.10.2 is put together: the runtime layers, the
+This page describes how mbar 0.10.3 is put together: the runtime layers, the
 event/reload model, the widget and Lua hosts, the compositor backend seam, the
 internal build archives and the test strategy. It is meant for contributors
 who need to change the internals or reuse pieces of mbar.
@@ -163,11 +163,15 @@ state.
 
 1. Load a candidate `ConfigArena`. On failure log
    `mbar: reload: %s (keeping current config)` and destroy the candidate; the
-   running configuration is untouched.
+   running configuration is untouched. Reload failures are also pushed via
+   `notify_push_local()` as a `Config reload failed` local toast (and kept in
+   notification history) when notifications are available.
 2. Compute `config_diff(old, new)`.
 3. Tear down bars and the Lua state **before** freeing the old arena (both hold
    pointers into it), swap the arenas, then recreate bars/Wayland state from the
-   new config and republish monitor/client/keyboard/tray/notify state.
+   new config and republish monitor/client/keyboard/tray/notify state. A failed
+   Lua module reload triggers a deduplicated `Lua widget reload failed` local
+   notification from `lw_reload_one()`.
 4. Apply service changes: `[notifications]` enable/disable is synced at runtime
    (`app_notifications_sync()`); when notifications stay enabled and
    `CONFIG_DIFF_NOTIFICATIONS` is set, `notify_update_cfg()` updates sound and
@@ -488,6 +492,9 @@ src/
 └── generated/            build-time `wayland-scanner` protocol C/H files (gitignored)
 sounds/
 └── default, pop, chime, bell, alert (.wav)  synthesized notification presets
+config/
+├── config.toml          minimal example config
+└── presets/             minimal, telemetry and dual-monitor starter configs
 modules/
 ├── _util.lua             shared Lua helpers (quoting, trim, opt_bool/num, UTF-8 truncate, exec/exec_async/exec_detached, make_async_state)
 ├── _pactl.lua            shared PulseAudio/PipeWire factory for audio & audio_mic

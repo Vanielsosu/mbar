@@ -4879,6 +4879,28 @@ static void test_ctl_socket_and_roundtrip(void) {
           "ctl: ctl_server_destroy unlinked socket file");
 }
 
+static void test_config_presets(void) {
+    static const char *const presets[] = {
+        "config/presets/minimal.toml",
+        "config/presets/telemetry.toml",
+        "config/presets/dual-monitor.toml",
+    };
+    for (size_t i = 0; i < sizeof(presets) / sizeof(presets[0]); i++) {
+        ConfigArena ca;
+        char err[256] = "";
+        config_arena_init(&ca);
+        bool loaded = config_load(&ca, presets[i], err, sizeof(err));
+        CHECK(loaded, "preset %s loads cleanly (%s)", presets[i], err);
+        if (loaded) {
+            bool valid = config_validate(&ca.cfg, err, sizeof(err));
+            CHECK(valid, "preset %s validates cleanly (%s)", presets[i], err);
+            CHECK(ca.cfg.nbar >= 1, "preset %s defines at least one bar (got %d)",
+                  presets[i], ca.cfg.nbar);
+        }
+        config_arena_destroy(&ca);
+    }
+}
+
 int main(void) {
     test_parse_color();
     test_config();
@@ -4922,6 +4944,7 @@ int main(void) {
     test_pango_markup();
     test_inline_progress_and_sparkline();
     test_ctl_socket_and_roundtrip();
+    test_config_presets();
 
     icon_clear_cache();
 

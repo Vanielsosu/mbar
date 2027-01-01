@@ -45,6 +45,7 @@
  */
 
 #include "log.h"
+#include "notify.h"
 #include "lua_widget.h"
 
 #include <errno.h>
@@ -1692,7 +1693,8 @@ static void lw_clear_package_loaded_all(lua_State *ls) {
 
 /* Reload one live Lua widget instance in-place. Preserves/refreshes an open
  * dropdown if the reloaded module still provides M.dropdown(). */
-static void lw_reload_one(LuaWidgetData *d, long long now_ms) {
+static void lw_reload_one(LuaWidgetData *d, long long now_ms,
+                          char *last_err, size_t last_err_sz) {
     if (!d || !g_host.L) return;
     struct Widget *w = d->widget;
     bool had_open_dd = (w && w->bar &&
@@ -1762,6 +1764,12 @@ static void lw_reload_one(LuaWidgetData *d, long long now_ms) {
     char err[256] = "";
     if (!load_module(d, err, sizeof(err))) {
         lw_fail(d, "reload", err);
+        if (!last_err || strcmp(last_err, err) != 0) {
+            notify_push_local(notify_global(), "mbar", "Lua widget reload failed",
+                              err, 2, 8000);
+            if (last_err && last_err_sz > 0)
+                snprintf(last_err, last_err_sz, "%s", err);
+        }
         if (had_open_dd && w && w->bar &&
             bar_dropdown_is_open(w->bar) && bar_dropdown_owner(w->bar) == w) {
             bar_dropdown_close(w->bar);
@@ -1797,13 +1805,14 @@ int lua_widget_reload_module(const char *modname) {
     if (!g_host.L) return 0;
     long long now_ms = render_now_ms();
     int reloaded = 0;
+    char last_err[256] = "";
 
     if (!modname || modname[0] == '\0' || modname[0] == '_') {
         lw_clear_package_loaded_all(g_host.L);
         for (int i = 0; i < g_host.nwidgets; i++) {
             LuaWidgetData *d = g_host.widgets[i];
             if (!d) continue;
-            lw_reload_one(d, now_ms);
+            lw_reload_one(d, now_ms, last_err, sizeof(last_err));
             reloaded++;
         }
     } else {
@@ -1825,7 +1834,7 @@ int lua_widget_reload_module(const char *modname) {
             char wm[LUA_WIDGET_NAME_MAX + 8];
             lw_modname(d, wm, sizeof(wm));
             if (strcmp(wm, norm) == 0 || strcmp(d->name, modname) == 0) {
-                lw_reload_one(d, now_ms);
+                lw_reload_one(d, now_ms, last_err, sizeof(last_err));
                 reloaded++;
             }
         }

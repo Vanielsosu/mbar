@@ -1106,3 +1106,34 @@ void notify_popup_hide(Notify *n, int id) {
     n->items[idx].popup = false;
     notify_changed(n);
 }
+
+int notify_push_local(Notify *n, const char *app_name, const char *summary,
+                      const char *body, int urgency, int expire_ms) {
+    if (!n) return 0;
+    if (urgency < 0) urgency = 0;
+    if (urgency > 2) urgency = 2;
+
+    Notification nt;
+    memset(&nt, 0, sizeof(nt));
+    snprintf(nt.app_name, sizeof(nt.app_name), "%s",
+             (app_name && app_name[0]) ? app_name : "mbar");
+    snprintf(nt.summary, sizeof(nt.summary), "%s", summary ? summary : "");
+    /* Preserve plain-text diagnostic bodies verbatim (e.g. Lua `<eof>`). */
+    snprintf(nt.body, sizeof(nt.body), "%s", body ? body : "");
+    nt.urgency = urgency;
+    nt.time_ms = render_now_ms();
+
+    while (n->count >= history_limit(n))
+        remove_at(n, 0);
+    int idx = n->count++;
+
+    nt.id = n->next_id++;
+    if (expire_ms < 0) expire_ms = 5000;
+    nt.expire_at = expire_ms ? nt.time_ms + expire_ms : 0;
+    nt.popup = true;
+    nt.popup_until = expire_ms ? nt.time_ms + expire_ms : 0;
+    n->items[idx] = nt;
+
+    notify_changed(n);
+    return nt.id;
+}

@@ -1,5 +1,5 @@
 Name:           mbar
-Version:        0.10.2
+Version:        0.10.3
 Release:        1%{?dist}
 Summary:        Lightweight Wayland status bar for MangoWM
 License:        GPL-3.0-or-later
@@ -56,6 +56,13 @@ engine.
 /usr/share/mbar
 
 %changelog
+* Fri Jan 02 2027 mbar contributors <vanielsosu@users.noreply.github.com> - 0.10.3-1
+- Starter config presets (minimal, telemetry, dual-monitor) installed in `/usr/share/mbar/presets/` and validated by tests.
+- Reload failures surface as local toast notifications: config reload errors and deduplicated Lua widget reload errors, while keeping the previous config.
+- Generic wlr-layer-shell mode when no MangoWM IPC socket is available: no backend polling/warning; bundled `lua:ipc_*` widgets support other compositors.
+- Docs updated with widget overview, compatibility matrix, presets and reload notices.
+- Tests: C 1003, core 108, bytebuf 100, Lua 438; warning-free, ASan/UBSan clean. Packaging, guides and example `config.toml` updated for 0.10.3.
+
 * Tue Dec 29 2026 mbar contributors <vanielsosu@users.noreply.github.com> - 0.10.2-1
 - Wallpaper drag-and-drop from file managers: PNG/JPEG/WebP copied, other convertible formats converted to PNG via ffmpeg, async worker imports with unique atomic names, drag overlay with blurred backdrop/scrim/icon badge and `[wallpaper] drag-n-drop-icon` (global and per-monitor).
 - Drop-downs no longer auto-close when the pointer leaves; click- and keyboard-opened popups stay open until dismissed, while hover previews keep `preview-autohide-delay` (`0` disables).

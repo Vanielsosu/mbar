@@ -1,6 +1,6 @@
 CC ?= gcc
 PREFIX ?= /usr/local
-VERSION := 0.10.2
+VERSION := 0.10.3
 
 PKGS := cairo pangocairo gdk-pixbuf-2.0 wayland-client wayland-cursor xkbcommon dbus-1
 LUA_PKG := $(shell pkg-config --exists lua5.3 && echo lua5.3 || echo lua)
@@ -143,6 +143,8 @@ clean:
 install: $(BIN)
 	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/$(BIN)
 	install -Dm644 config/config.toml $(DESTDIR)$(PREFIX)/share/mbar/config.toml
+	install -d $(DESTDIR)$(PREFIX)/share/mbar/presets
+	install -m644 config/presets/*.toml $(DESTDIR)$(PREFIX)/share/mbar/presets/
 	install -d $(DESTDIR)$(PREFIX)/share/mbar/modules
 	install -m644 modules/*.lua $(DESTDIR)$(PREFIX)/share/mbar/modules/
 	install -d $(DESTDIR)$(PREFIX)/share/mbar/icons
@@ -153,6 +155,7 @@ install: $(BIN)
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN)
 	rm -f $(DESTDIR)$(PREFIX)/share/mbar/config.toml
+	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/presets
 	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/modules
 	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/icons
 	rm -rf $(DESTDIR)$(PREFIX)/share/mbar/sounds

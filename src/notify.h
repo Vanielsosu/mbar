@@ -84,6 +84,13 @@ int notify_popup_list(Notify *n, const Notification **out, int max);
 /* Hides the toast for id (keeps it in history); no NotificationClosed. */
 void notify_popup_hide(Notify *n, int id);
 
+/* Push an internal notification (e.g. SIGHUP config or Lua reload error)
+ * directly into the notification server so it appears as a transient toast
+ * and in history without requiring a D-Bus round-trip. Returns the assigned
+ * notification id (> 0), or 0 when n is NULL. */
+int notify_push_local(Notify *n, const char *app_name, const char *summary,
+                      const char *body, int urgency, int expire_ms);
+
 /* Icon for a notification (cached surface) or NULL. */
 cairo_surface_t *notify_notification_icon(Notify *n, const Notification *nt);
 

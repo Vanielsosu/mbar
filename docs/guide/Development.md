@@ -1,6 +1,6 @@
 # Development
 
-mbar 0.10.2 is a C11 Wayland client built around a small Reactor/StateBus
+mbar 0.10.3 is a C11 Wayland client built around a small Reactor/StateBus
 core with static archives, a `CompositorBackend` seam, a native capture cache
 and an embedded Lua widget host. The architecture is described in
 [Architecture](../ARCHITECTURE.md); release history and verification notes
@@ -13,7 +13,7 @@ for the complete file-by-file tree and static-archive breakdown:
 
 | Path | Contents |
 |---|---|
-| `src/main.c`, `src/version.h` | thin CLI entry point (flags documented in [Installation](Installation.md#configuration)) and `MBAR_VERSION` (`0.10.2`) |
+| `src/main.c`, `src/version.h` | thin CLI entry point (flags documented in [Installation](Installation.md#configuration)) and `MBAR_VERSION` (`0.10.3`) |
 | `src/core/` | `app`, `reactor` event loop, `arena` allocator, `statebus`, `bytebuf`, `dbus_glue` |
 | `src/platform/` | `CompositorBackend` vtable seam (`backend.h`) and MangoWM IPC socket backend (`mango_ipc.{c,h}`) |
 | `src/bar*.c`, `src/widget.{c,h}` | bar coordinator, pure layout/autohide engines, `src/bar_dropdown.c` and `src/bar_tooltip.c` (declarations in `src/bar_internal.h`), widget factory |
@@ -22,7 +22,7 @@ for the complete file-by-file tree and static-archive breakdown:
 | `src/` (services & gfx) | `config`, `ctl.{h,c}` runtime control socket, `log`, `wayland`, `render`, `theme`, `icon`, `capture`, `capture_cache`, `art_cache`, `notify`, `toast`, `tray`/`dbusmenu`, `wallpaper` |
 | `protocols/` | bundled `wlr-layer-shell-unstable-v1`, `idle-inhibit-unstable-v1`, `cursor-shape-v1` (MIT), `ext-foreign-toplevel-list-v1` (HPND), `ext-image-capture-source-v1` and `ext-image-copy-capture-v1` (Expat/MIT) protocol XMLs, compiled at build time into `src/generated/` |
 | `modules/` | shared helpers (`_ipc.lua`, `_util.lua`, `_pactl.lua`) and 12 bundled Lua widget modules |
-| `icons/`, `sounds/`, `config/` | 23 bundled PNG icons, 5 synthesized notification WAV presets, and the minimal example `config/config.toml` |
+| `icons/`, `sounds/`, `config/` | 23 bundled PNG icons, 5 synthesized notification WAV presets, the minimal example `config/config.toml` and starter presets in `config/presets/` |
 | `tests/` | C unit tests (`test_unit.c`), `core_selftest.c`, `bytebuf_selftest.c`, fixtures and offline Lua tests (`lua/test_modules.lua`) |
 | `docs/` | implementation specification ([SPEC.md](../SPEC.md)), [Architecture](../ARCHITECTURE.md) and this user guide (`docs/guide/`) |
 | `debian/`, `rpm/`, `packaging/`, `PKGBUILD` | Debian, RPM, `nfpm` and Arch Linux packaging metadata |
@@ -101,7 +101,7 @@ checks the pin against the tag's tarball. For end-user installation steps, see
 Version lives in `Makefile` (`VERSION`), `PKGBUILD` (`pkgver`), `rpm/mbar.spec`
 (`Version`), `packaging/nfpm.yaml` (`version`), `debian/changelog`,
 `src/version.h` (`MBAR_VERSION`) and the `config/config.toml` header comment
-(currently `0.10.2`); release docs (README, Installation, Backends, CHANGELOG)
+(currently `0.10.3`); release docs (README, Installation, Backends, CHANGELOG)
 use the same version in sections and artifact names.
 
 ## Continuous integration

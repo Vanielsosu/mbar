@@ -1,3 +1,20 @@
+mbar (0.10.3-1) unstable; urgency=medium
+
+  * Starter config presets (minimal, telemetry, dual-monitor) installed in
+    /usr/share/mbar/presets and validated by tests.
+  * Reload failures now surface as local toast notifications (config reload
+    errors and deduplicated Lua widget reload errors) while the previous
+    config stays active.
+  * Generic wlr-layer-shell mode when no MangoWM IPC socket is available:
+    no backend polling or warning; bundled lua:ipc_* widgets support Sway,
+    Hyprland, Niri and River.
+  * README and guides updated with widget overview, compatibility matrix,
+    presets, reload notifications and generic compositor mode.
+  * Tests: C 1003, core 108, bytebuf 100, Lua 438; warning-free, ASan/UBSan
+    clean. Packaging, guides and example config updated for 0.10.3.
+
+ -- mbar contributors <vanielsosu@users.noreply.github.com>  Fri, 02 Jan 2027 02:05:00 +0500
+
 mbar (0.10.2-1) unstable; urgency=medium
 
   * Wallpaper drag-and-drop: accept PNG/JPEG/WebP and ffmpeg-convertible

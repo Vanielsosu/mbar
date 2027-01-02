@@ -41,6 +41,10 @@ jobs:
         run: |
           ./mbar -v
           ./mbar -p -c config/config.toml
+          for preset in config/presets/*.toml; do
+            echo "Validating preset: $preset"
+            ./mbar -p -c "$preset"
+          done
 
   sanitizers:
     name: ASan + UBSan (ubuntu-24.04)
@@ -66,4 +70,9 @@ jobs:
           # target of this job; it checks memory errors and UB.
           ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-        run: make SANITIZE=1 test
+        run: |
+          make SANITIZE=1 test
+          ./mbar -p -c config/config.toml
+          for preset in config/presets/*.toml; do
+            ./mbar -p -c "$preset"
+          done
